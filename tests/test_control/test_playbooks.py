@@ -19,6 +19,7 @@ from streettracker.analysis.makemodel.archs import SUPPORTED_ARCHS
 from streettracker.control.introspect import ModelInfo
 from streettracker.control.jobs import JobRunner, JobSpec
 from streettracker.control.playbooks import (
+    PlaybookBusy,
     PlaybookContext,
     PlaybookRunner,
     Step,
@@ -138,6 +139,58 @@ async def test_cancel_playbook_stops_and_skips_rest() -> None:
     await pr.wait(pb.id)
     assert pb.status == "cancelled"
     assert pr.snapshot(pb)["steps"][1]["status"] == "skipped"
+
+
+async def test_a_repeat_of_a_queued_or_running_playbook_is_refused() -> None:
+    """Two enrich requests 36 ms apart once ran the whole playbook twice on one
+    session (2026-11-28). The second is refused while the first is queued or
+    running, and allowed again once it has finished."""
+    pr = _runner()
+    release = asyncio.Event()
+
+    async def hold() -> StepResult:
+        await release.wait()
+        return StepResult(True)
+
+    first = pr.submit("enrich", [Step("hold", action=hold)], label="Enrich s1", target="s1")
+    assert first.status == "queued"  # not started yet: the case of two requests together
+    with pytest.raises(PlaybookBusy) as busy:
+        pr.submit("enrich", [Step("hold", action=hold)], label="Enrich s1", target="s1")
+    assert busy.value.existing is first
+    assert "'Enrich s1' is already running" in str(busy.value) and first.id in str(busy.value)
+
+    await asyncio.sleep(0)  # let it start
+    assert first.status == "running"
+    with pytest.raises(PlaybookBusy):
+        pr.submit("enrich", [Step("hold", action=hold)], target="s1")
+
+    # Another session is not a repeat, nor is another playbook.
+    second = pr.submit("enrich", [Step("hold", action=hold)], target="s2")
+    third = pr.submit("reinfer", [Step("hold", action=hold)])
+    assert len(pr.list()) == 3
+
+    release.set()
+    for pb in (first, second, third):
+        await pr.wait(pb.id)
+    again = pr.submit("enrich", [Step("hold", action=hold)], target="s1")
+    await pr.wait(again.id)
+    assert again.status == "succeeded"
+
+
+async def test_a_playbook_without_a_target_runs_one_at_a_time() -> None:
+    pr = _runner()
+
+    async def boom() -> StepResult:
+        return StepResult(False, "nope")
+
+    first = pr.submit("roll", [Step("x", action=boom)])
+    with pytest.raises(PlaybookBusy):
+        pr.submit("roll", [Step("x", action=boom)])
+    await pr.wait(first.id)
+    assert first.status == "failed"
+    # A failed run doesn't block the next one.
+    retry = pr.submit("roll", [Step("x", action=boom)])
+    await pr.wait(retry.id)
 
 
 async def test_playbook_holds_wakelock_across_steps(monkeypatch: pytest.MonkeyPatch) -> None:

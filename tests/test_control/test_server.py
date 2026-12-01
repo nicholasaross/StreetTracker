@@ -7,6 +7,7 @@ to ``ssh``; the eager local scan populates state from tmp fixtures.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -17,7 +18,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from streettracker.cli.pull import RemoteInventory
-from streettracker.control import server
+from streettracker.control import playbooks, server
 from streettracker.control.orin import OrinStatus
 
 SESSION = "session_20260526_120000"
@@ -233,6 +234,33 @@ async def test_submit_enrich_dispatches_with_session(client: TestClient) -> None
     assert r.status == 200
     assert m.call_args.args[0] == "enrich"
     assert m.call_args.kwargs["session"] == SESSION
+
+
+async def test_a_second_enrich_of_the_same_session_is_refused(client: TestClient) -> None:
+    """Two requests together (a double click: 36 ms apart on 2026-11-28) start
+    the playbook once; the other gets a 409 that names the one running."""
+    release = asyncio.Event()
+
+    async def hold() -> playbooks.StepResult:
+        await release.wait()
+        return playbooks.StepResult(True)
+
+    def build(name: str, ctx: object, **kw: object) -> tuple[str, list[playbooks.Step]]:
+        return f"Enrich {kw['session']}", [playbooks.Step("hold", action=hold)]
+
+    body = {"name": "enrich", "session": SESSION}
+    with patch("streettracker.control.server.playbooks.build_playbook", side_effect=build):
+        r1, r2 = await asyncio.gather(
+            client.post("/api/playbooks", json=body), client.post("/api/playbooks", json=body)
+        )
+    assert sorted([r1.status, r2.status]) == [200, 409]
+    refused = r2 if r2.status == 409 else r1
+    assert f"'Enrich {SESSION}' is already running" in await refused.text()
+
+    runner = client.server.app[server.PLAYBOOKS]
+    assert len(runner.list()) == 1
+    release.set()
+    await runner.wait(runner.list()[0].id)
 
 
 async def test_submit_build_train_dispatches(client: TestClient) -> None:

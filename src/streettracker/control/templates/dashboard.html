@@ -531,10 +531,15 @@
       }
     }
     if (def.destructive) body.confirm = true;
+    // One request per click: a double click used to launch the playbook twice.
+    // The server refuses a repeat too (409), whatever sends it.
+    const btn = document.getElementById("pbRunBtn");
+    btn.disabled = true;
     try {
       await fetchJSON("/api/playbooks", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
       showToast("Launched " + name); pollNow();
     } catch(e){ showToast("Launch failed: " + e.message); }
+    finally { btn.disabled = false; }
   }
   async function cancelPlaybook(id){
     try { await fetchJSON("/api/playbooks/" + encodeURIComponent(id) + "/cancel", {method:"POST"}); pollNow(); }

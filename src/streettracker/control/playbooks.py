@@ -82,10 +82,13 @@ class Step:
 class Playbook:
     """A running (or finished) sequence of steps + its per-step state."""
 
-    def __init__(self, name: str, steps: list[Step], label: str = "") -> None:
+    def __init__(
+        self, name: str, steps: list[Step], label: str = "", target: str | None = None
+    ) -> None:
         self.id = uuid.uuid4().hex[:12]
         self.name = name
         self.label = label or name
+        self.target = target  # what it works on, for the duplicate check (see submit)
         self.steps = steps
         self.status = "queued"  # queued | running | succeeded | failed | cancelled
         self.created_at = time.time()
@@ -104,6 +107,17 @@ class Playbook:
             return None
         end = self.ended_at if self.ended_at is not None else time.time()
         return end - self.started_at
+
+
+class PlaybookBusy(Exception):
+    """The same playbook is already queued or running, so a second is refused."""
+
+    def __init__(self, existing: Playbook) -> None:
+        super().__init__(
+            f"'{existing.label}' is already running (playbook {existing.id}): "
+            "wait for it to finish, or cancel it first"
+        )
+        self.existing = existing
 
 
 def _action_prompt(pb: Playbook, step_label: str, message: str, *, cancelled: bool = False) -> str:
@@ -145,8 +159,29 @@ class PlaybookRunner:
         combined = [*history.prune_old(self._history), *(self.snapshot(pb) for pb in self.list())]
         return combined[-limit:]
 
-    def submit(self, name: str, steps: list[Step], label: str = "") -> Playbook:
-        pb = Playbook(name, steps, label)
+    def active(self, name: str, target: str | None = None) -> Playbook | None:
+        """The queued or running playbook with this name and target, if any."""
+        for pb in self.playbooks.values():
+            if pb.name == name and pb.target == target and pb.status in ("queued", "running"):
+                return pb
+        return None
+
+    def submit(
+        self, name: str, steps: list[Step], label: str = "", target: str | None = None
+    ) -> Playbook:
+        """Start a playbook, or raise :class:`PlaybookBusy` if it would repeat one.
+
+        Two playbooks are the same when they share a name and a ``target``: the
+        session, for enrich, which may run on several sessions in turn; ``None``
+        for every other playbook, so only one of each runs at a time. The check
+        and the registration have no ``await`` between them, so two requests
+        that arrive together can't both pass it (on 2026-11-28 two enrich
+        requests 36 ms apart ran the whole playbook twice on one session).
+        """
+        existing = self.active(name, target)
+        if existing is not None:
+            raise PlaybookBusy(existing)
+        pb = Playbook(name, steps, label, target)
         self.playbooks[pb.id] = pb
         self._order.append(pb.id)
         pb.task = asyncio.create_task(self._run(pb))
