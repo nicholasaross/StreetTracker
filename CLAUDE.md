@@ -28,12 +28,12 @@ that matches the task before starting.
 and append the dated account (numbers, method, what it replaced) to the matching file in
 `docs/history/`. Don't add a correction under an old claim here: replace the claim.
 
-## Current state (2026-11-14)
+## Current state (2026-12-01)
 
 ### Live on the Orin
 
-- **Code `e894211`**, pulled 2026-11-13 and started by a panel roll at 08:02 GMT. Rollback:
-  `git checkout 0b817b7` + restart. JetPack 6, Python 3.10.
+- **Code `e894211`**, pulled 2026-11-13 and started by a panel roll at 08:02 GMT (still running
+  it on 2026-12-01). Rollback: `git checkout 0b817b7` + restart. JetPack 6, Python 3.10.
 - **`session_20261110_171836`** is the first session recorded with the summary-page stall fix
   (see [Device runtime notes](#device-runtime-notes-orin-nano-8gb-super)). The fix is confirmed
   on it (2026-11-13): tracks ending at a rebuild are at chance level, 29 against 21 expected.
@@ -41,7 +41,10 @@ and append the dated account (numbers, method, what it replaced) to the matching
   (one sharpness measurement per track, the shutdown drain on the event loop, atomic
   end-of-session JSON). Its roll on 2026-11-14 was the first shutdown on that code and went as
   designed: `_hourly.json`, `_meta.json` and `_data.json` landed in that order, with every one of
-  its 1,276 finalised tracks in `_data.json`. The live session is `session_20261114_080909`.
+  its 1,276 finalised tracks in `_data.json`.
+- **The live session is `session_20261127_225136`**, started by a panel roll at 22:51 GMT on
+  2026-11-27. Every session before it has been pulled and enriched, up to
+  `session_20261121_132505`.
 - **Config.** `vehicle_classes = [0,1,2,3,5,7,16]` (person, bicycle, car, motorcycle, bus, truck,
   dog). The snap gate is the road polygon with six triggers, plus pipeline mode (400 ms, 15 per
   track) with per-direction bands. The live block is under
