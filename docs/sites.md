@@ -183,7 +183,13 @@ ctx, …)` dispatches, `PlaybookContext` carries paths + device config):
     `alpr-run` writing the same `_alpr.json`. Plates newly passing the gate
     cost DVSA lookups.
   - `/api/playbooks` routes (localhost submit/cancel; name + session validated,
-    destructive-confirm gated) + a **Playbooks** dashboard panel: step list with
+    destructive-confirm gated; a repeat of a queued or running playbook is
+    refused with a 409 naming it, where a repeat is the same name and, for
+    enrich, the same session. `PlaybookRunner.submit` checks and registers
+    with no `await` between, so two requests together can't both pass; the
+    Run button is also disabled while its request is in flight. Added
+    2026-12-01: on 2026-11-28 two enrich requests 36 ms apart ran the whole
+    playbook twice on one session) + a **Playbooks** dashboard panel: step list with
     live status, the running/failed step's job **inlined** (progress bar /
     training chart / copy-prompt), and Cancel. (Fixed a cancel race: a cancel
     landing during a job's spawn window now reaps the process once it exists.)

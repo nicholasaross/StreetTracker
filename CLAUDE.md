@@ -525,7 +525,9 @@ reference: [`docs/sites.md`](docs/sites.md).
 - **Playbooks** (`control/playbooks.py`): enrich, build-train, roll, promote, reinfer, guard,
   rescore, relabel and platecheck. **roll** (restarts the Orin service, then pulls the closed session) and
   **promote** (replaces the production model, then publishes the release) are destructive and
-  confirm-gated.
+  confirm-gated. The panel refuses (409) a playbook that repeats one already queued or running:
+  the same name, and for enrich the same session (2026-12-01, after a double click ran an enrich
+  twice).
 - **Promote needs a head-to-head.** The recommendation reads the run's `compare.json`; a run with
   no fresh report can't be promoted with one click.
 - **A failed job offers a "Copy Claude prompt" button** (`control/prompts.py`), and history

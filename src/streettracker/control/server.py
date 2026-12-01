@@ -356,7 +356,10 @@ async def _api_submit_playbook(request: web.Request) -> web.Response:  # noqa: C
     except ValueError as exc:
         raise web.HTTPBadRequest(text=str(exc)) from None
     runner = request.app[PLAYBOOKS]
-    pb = runner.submit(name, steps, label=label)
+    try:
+        pb = runner.submit(name, steps, label=label, target=kwargs.get("session"))
+    except playbooks.PlaybookBusy as exc:
+        raise web.HTTPConflict(text=str(exc)) from None
     return web.json_response(runner.snapshot(pb))
 
 
