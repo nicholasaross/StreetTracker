@@ -265,8 +265,8 @@ def test_lookup_plate_empty_string_returns_none(dvsa_config: DvsaConfig) -> None
 
 
 def test_lookup_plate_returns_none_on_404(dvsa_config: DvsaConfig) -> None:
-    """Plate not on the MOT register (vehicle < 3 years old, exported,
-    or DVSA simply has no record). Caller logs and skips."""
+    """No vehicle on file under the plate (usually an OCR misread).
+    Caller logs and skips."""
     session = MagicMock(spec=requests.Session)
     session.post.return_value = _token_response()
     session.get.return_value = _err_response(404)

@@ -654,8 +654,8 @@ def test_main_is_incremental_by_default(tmp_path: Path) -> None:
 
 def test_main_re_label_flag_overwrites_existing(tmp_path: Path) -> None:
     """``--re-label`` forces re-query of every plate, including ones
-    previously recorded as unknown (e.g. a car just turned 3 years old
-    and is now MOT-eligible)."""
+    previously recorded as unknown (e.g. a private plate since put on
+    a vehicle)."""
     session = _write_minimal_session(tmp_path)
     cfg_path = tmp_path / "dvsa.json"
 

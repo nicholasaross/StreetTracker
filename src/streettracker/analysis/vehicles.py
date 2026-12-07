@@ -23,8 +23,8 @@ Output schema (per vehicle):
       "colors":     {"white": 2},
       "make": "FORD",                       # from the DVSA MOT label;
       "model": "FOCUS",                     #   null if plate unread,
-      "year": 2017,                         #   <3yr car, or dvsa-label
-      "make_model_source": "dvsa",          #   not run
+      "year": 2017,                         #   not on the register, or
+      "make_model_source": "dvsa",          #   dvsa-label not run
       "visits": [
         {
           "track_id": 42,
@@ -151,9 +151,9 @@ class Vehicle:
     plate_variants: list[tuple[str, float]] = field(default_factory=list)
     # Make/model/year from the DVSA MOT label harvest
     # (``<session>_dvsa_labels.json``, produced by ``streettracker
-    # dvsa-label``). Ground truth for readable, >=3yr-old plates; None
-    # when no DVSA label exists (plate unread, <3yr car not yet on the
-    # MOT register, or dvsa-label not run). ``make_model_source``
+    # dvsa-label``). Ground truth for correctly read plates, new cars
+    # included; None when no DVSA label exists (plate unread, a misread
+    # the register doesn't hold, or dvsa-label not run). ``make_model_source``
     # records provenance ("dvsa") so a later CNN path can populate the
     # same fields without ambiguity about where a value came from.
     make: str | None = None

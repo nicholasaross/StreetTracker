@@ -247,11 +247,18 @@ class DvsaClient:
     # Public API.
 
     def lookup_plate(self, registration: str) -> MotLookupResult | None:
-        """Look up a UK registration. Returns ``None`` for 404 (plate
-        not on file -- vehicle < 3 years old, exported, or DVSA simply
-        has no record). Raises for any other non-2xx response so a
-        broken pipeline / wrong credentials surface immediately rather
-        than silently producing empty labels.
+        """Look up a UK registration. Returns ``None`` for 404 (no
+        vehicle on file under that registration). Raises for any other
+        non-2xx response so a broken pipeline / wrong credentials
+        surface immediately rather than silently producing empty labels.
+
+        A 404 does not mean the vehicle is too new for an MOT: the API
+        returns make and model for new vehicles too (by 2026-12-07 the
+        harvests held 1,729 plates registered from September 2023 on,
+        27 of them on 76 plates). Most 404s are OCR misreads: of the
+        12,188 unknown plates then, 1,312 carried an age identifier that
+        has never been issued and 43 % were one character away from a
+        plate that did match.
         """
         vrm = registration.upper().replace(" ", "")
         if not vrm:

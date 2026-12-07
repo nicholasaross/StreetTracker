@@ -50,8 +50,7 @@ revision](#revision-2026-10-04).
    loses by 43 pp" result.
 6. **Confirmed gap: the CNN heads are scored on plated cars but used on
    unplated ones.** Evaluation uses plated, mostly daytime, near cars. The CNN
-   is only *used* where DVSA is absent: unplated, night, far and oblique cars,
-   and cars under three years old, which DVSA never labels.
+   is only *used* where DVSA is absent: unplated, night, far and oblique cars.
 7. **Hypothesis, analytics: counts are read as rates.** Stats have no
    observation-time denominator (IR periods, gaps, partial days). The tracker
    has never been checked against a hand count. Speed and the jogger split use
@@ -318,8 +317,6 @@ per-track trajectory. So the offset can't be fitted from existing sessions.
 - **Deployment:** the CNN only decides anything where DVSA doesn't:
   - unplated tracks, which skew to night (dark read rate ~17 %), far, blurred
     and oblique;
-  - cars **under three years old** (DVSA 404, so never in training; newest body
-    styles and EVs);
   - makes below `min_cars_per_make`, which are forced into one of 62 classes
     because there is no reject class.
 - The confidence thresholds (make 0.4, colour 0.5) are uncalibrated softmax
