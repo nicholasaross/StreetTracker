@@ -1,4 +1,5 @@
 <title>StreetTracker Architecture</title>
+<meta name="claude:search" content="A one-page system architecture for a street-camera vehicle and pedestrian tracker: hardware, the live edge pipeline, offline enrichment, model training, storage and web apps. Each component has a number-plate-style discussion ID and opens a pop-up with its specs, files and related parts. Dark technical layout with a sticky ID index and flow diagrams; also called a system map or architecture diagram.">
 <meta name="description" content="System architecture of StreetTracker: hardware, live Orin pipeline, offline enrichment, training, storage and web apps, with discussion IDs.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -829,7 +830,7 @@ const N = {
   files: ['src/streettracker/analysis/alpr/gate.py', 'src/streettracker/analysis/alpr/base.py', 'configs/alpr.json'], rel: ['en-dvsa', 'en-rescore', 'en-colour'] },
 'en-dvsa': { pid: 'EN-6', kind: 'Enrichment · ground truth', title: 'dvsa-label → dvsa-apply',
   lead: 'Looks up gated plates in the DVSA MOT History API and folds make, model, year and colour onto each track record.',
-  specs: sp([['API', '<code>history.mot.api.gov.uk</code> (key in <code>configs/dvsa.json</code>)'], ['Coverage', 'cars ≥ 3 years old; newer cars have no MOT record'], ['Rows', '29,747 label rows across 49 sessions'], ['Cost control', 'labels cached; gate H needed only 581 new lookups'], ['Apply', 'rewrites <code>data.json</code> + <code>events.jsonl</code>; clears stale labels (R13 fix)']]),
+  specs: sp([['API', '<code>history.mot.api.gov.uk</code> (key in <code>configs/dvsa.json</code>)'], ['Coverage', 'every registered car, new ones included; most 404s are OCR misreads'], ['Rows', '29,747 label rows across 49 sessions'], ['Cost control', 'labels cached; gate H needed only 581 new lookups'], ['Apply', 'rewrites <code>data.json</code> + <code>events.jsonl</code>; clears stale labels (R13 fix)']]),
   files: ['src/streettracker/analysis/dvsa.py', 'src/streettracker/analysis/dvsa_apply.py', 'src/streettracker/cli/dvsa_label.py'], rel: ['ext-dvsa', 'en-vehicles', 'ml-build'] },
 'en-vehicles': { pid: 'EN-7', kind: 'Enrichment · identity', title: 'vehicles (plate-anchored aggregation)',
   lead: 'Folds tracks into one record per physical car, keyed by canonical plate, within a session and across sessions.',
@@ -912,7 +913,7 @@ const N = {
 /* ---------------- external ---------------- */
 'ext-dvsa': { pid: 'EXT-1', kind: 'External · API', title: 'DVSA MOT History API',
   lead: 'The UK MOT history service. Given a plate it returns make, model, first-use date, primary colour and fuel type.',
-  specs: sp([['Endpoint', '<code>https://history.mot.api.gov.uk</code>'], ['Blind spot', 'cars under 3 years old (no MOT yet)'], ['Use', 'ground-truth labels for tracks and training']]),
+  specs: sp([['Endpoint', '<code>https://history.mot.api.gov.uk</code>'], ['Blind spot', 'misread plates (404); cars too new for an MOT are still returned'], ['Use', 'ground-truth labels for tracks and training']]),
   html: '<p>The only outbound data flow besides git. Only gated, UK-shaped plates are queried, so OCR garbage doesn\'t cost calls.</p>', rel: ['en-dvsa'] },
 'ext-wheels': { pid: 'EXT-2', kind: 'External · packages', title: 'jetson-ai-lab wheel index',
   lead: 'Community PyTorch wheels built for the Orin\'s sm_87 GPU; PyPI\'s CUDA wheels skip sm_87 and fail at kernel launch.',

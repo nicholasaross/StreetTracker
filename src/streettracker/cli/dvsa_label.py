@@ -18,11 +18,12 @@ gate re-attributes tracks from the cached labels without new lookups.
 
 Re-running is idempotent: by default, plates already present in the
 output file are skipped. Pass ``--re-label`` to overwrite all entries
-(useful if the DVSA register has updated, e.g. a new MOT lifted a
-"not on record" plate into the dataset). Plates that returned 404
-are remembered under the ``"unknown"`` list and not retried unless
-``--re-label`` is set -- a 3-year-old vehicle does not become MOT-
-eligible mid-session.
+(useful if the DVSA register has changed since, e.g. a private plate
+moved to another vehicle). Plates that returned 404 are remembered
+under the ``"unknown"`` list and not retried unless ``--re-label`` is
+set. A 404 is usually an OCR misread, not a vehicle too new for an
+MOT (the API returns new vehicles too; see
+:meth:`DvsaClient.lookup_plate`), and a misread stays a misread.
 
 The accumulator is the ground-truth source for the in-house
 make/model classifier's regression test (see the planning doc at
