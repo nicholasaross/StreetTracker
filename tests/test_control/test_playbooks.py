@@ -281,10 +281,25 @@ def test_enrich_steps_chain() -> None:
 
 
 def test_build_playbook_enrich(tmp_path: Path) -> None:
-    label, steps = build_playbook("enrich", _ctx(tmp_path), session="session_x")
+    ctx = _ctx(tmp_path)
+    d = ctx.output_root / "session_x"
+    d.mkdir(parents=True)
+    (d / "session_x_data.json").write_text("[]")
+    label, steps = build_playbook("enrich", ctx, session="session_x")
     assert "session_x" in label
     assert steps[0].job.kind == "alpr-run"  # type: ignore[union-attr]
     assert "session_x" in steps[0].job.args[0]  # type: ignore[union-attr]
+
+
+def test_enrich_refuses_a_session_that_has_not_ended(tmp_path: Path) -> None:
+    """A pull of the live session has every file but ``_data.json``. Enriching
+    one ran 89 minutes of steps before ``vehicles`` failed (2026-12-11)."""
+    ctx = _ctx(tmp_path)
+    d = ctx.output_root / "session_x"
+    d.mkdir(parents=True)
+    (d / "session_x_events.jsonl").write_text("")
+    with pytest.raises(ValueError, match="session_x is not finalised"):
+        build_playbook("enrich", ctx, session="session_x")
 
 
 def test_build_playbook_build_train_generates_dated_dirs(tmp_path: Path) -> None:
@@ -595,10 +610,12 @@ async def test_playbook_history_persists_and_survives_restart(tmp_path: Path) ->
     assert any(s["status"] == "succeeded" for s in reborn.snapshots())
 
 
-def _alpr_session(out: Path, label: str, stamp: dict | None) -> Path:
+def _alpr_session(out: Path, label: str, stamp: dict | None, *, finalised: bool = True) -> Path:
     d = out / label
     d.mkdir(parents=True)
     (d / f"{label}_alpr.json").write_text("[]")
+    if finalised:
+        (d / f"{label}_data.json").write_text("[]")
     if stamp is not None:
         (d / f"{label}_static_plates.json").write_text(json.dumps(stamp))
     return d
@@ -718,3 +735,26 @@ def test_platecheck_colours_every_session_before_any_dvsa(
     assert steps[-1].action is not None  # the showcase refresh
     # Shares the GPU lane with alpr-run so the two never write one _alpr.json.
     assert _lane_for("alpr-colour") == "gpu"
+
+
+@pytest.mark.parametrize(
+    ("playbook", "stamp"),
+    [
+        ("rescore", {"crop_mode": "fullframe"}),
+        ("relabel", {"ocr_conf": "min_char"}),
+        ("platecheck", {"ocr_conf": "min_char"}),
+    ],
+)
+def test_an_unfinished_session_does_not_stop_the_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, playbook: str, stamp: dict
+) -> None:
+    """``vehicles`` can't run on a session with no ``_data.json``, and a failed
+    step skips the rest: newest first, it would have skipped every session."""
+    from streettracker.analysis.alpr import base
+
+    monkeypatch.setattr(base, "PLATE_CONF_CONFIG", tmp_path / "alpr.json")
+    ctx = _ctx(tmp_path)
+    done = _alpr_session(ctx.output_root, "session_20260101_000000", stamp)
+    _alpr_session(ctx.output_root, "session_20260102_000000", stamp, finalised=False)
+    _label, steps = build_playbook(playbook, ctx)
+    assert {s.job.args[0] for s in steps if s.job} == {str(done)}

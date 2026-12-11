@@ -45,6 +45,7 @@ from streettracker.analysis.snap_assets import (
     resolve_bbox_hint_window as _resolve_bbox_hint_window,
 )
 from streettracker.common.fileio import atomic_write_text
+from streettracker.common.recover import needs_recovery, not_finalised_reason
 
 # Default location for the bespoke detector weights. The repo's
 # top-level ``.gitignore`` carries ``*.pt`` so anything under here stays
@@ -234,6 +235,11 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
     session_dir: Path = args.session_dir
     if not session_dir.is_dir():
         print(f"not a directory: {session_dir}", file=sys.stderr)
+        return 2
+
+    # A folder of loose snaps is fine; a session that hasn't ended is not.
+    if needs_recovery(session_dir):
+        print(f"[alpr] {not_finalised_reason(session_dir)}", file=sys.stderr)
         return 2
 
     snaps = _discover_snaps(session_dir)

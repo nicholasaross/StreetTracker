@@ -191,6 +191,9 @@ class SessionInfo:
     n_persons: int
     n_vehicle_snaps: int  # vehicle_*_main_*.jpg count on disk
     n_person_snaps: int  # person_*_main_*.jpg count on disk
+    # Whether the session has its _data.json. A pull of the session the
+    # device is still recording doesn't, and enrich refuses it.
+    finalised: bool
     # Enrichment progress: which post-process passes have run for this session.
     has_alpr: bool
     # Crop path that produced the ALPR results, from the provenance stamp
@@ -378,6 +381,7 @@ def session_info(session_dir: Path) -> SessionInfo:
         n_persons=counts["n_persons"],
         n_vehicle_snaps=_count_snaps(session_dir, "vehicle"),
         n_person_snaps=_count_snaps(session_dir, "person"),
+        finalised=files.data.is_file(),
         has_alpr=files.alpr_by_track.is_file(),
         alpr_crop_mode=alpr_stamp(session_dir, "crop_mode"),
         alpr_ocr_conf=alpr_stamp(session_dir, "ocr_conf"),

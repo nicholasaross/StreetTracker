@@ -13,6 +13,7 @@ from streettracker.common.recover import (
     ir_periods_from_events,
     meta_from_summary_html,
     needs_recovery,
+    not_finalised_reason,
     recover_session,
 )
 from streettracker.common.schema import SessionMeta, TrackRecord
@@ -159,3 +160,16 @@ def test_cli_recovers_and_skips(
     assert "rebuilt" in capsys.readouterr().out
     assert recover_cli.main([str(d)]) == 0
     assert "nothing to do (already has _data.json)" in capsys.readouterr().out
+
+
+def test_a_session_without_its_data_json_is_not_finalised(
+    tmp_path: Path, sample_track: TrackRecord
+) -> None:
+    d = _session(tmp_path, [_track(2, sample_track)])
+    reason = not_finalised_reason(d)
+    assert reason is not None
+    assert LABEL in reason and "_data.json" in reason
+    assert "roll" in reason and "pull it again" in reason  # what to do, for either cause
+
+    recover_session(d)
+    assert not_finalised_reason(d) is None

@@ -956,3 +956,24 @@ def test_rollup_counts_agreeing_snaps_and_sorts_by_track() -> None:
 
 def test_rollup_of_nothing() -> None:
     assert alpr_run._rollup_by_track([]) == {"tracks": []}
+
+
+def test_a_session_still_being_recorded_is_refused(
+    session: Path, models: _SceneModels, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Pulled mid-recording, a session has its events log but no ``_data.json``,
+    so there are no car boxes or directions to read plates with. On 2026-12-11
+    such a run took 86 minutes and its output had to be thrown away."""
+    (session / "session_scene_data.json").unlink()
+    (session / "session_scene_events.jsonl").write_text("{}\n", encoding="utf-8")
+    assert alpr_run.main([str(session)]) == 2
+    assert "session_scene is not finalised" in capsys.readouterr().err
+    assert models.current is None  # refused before any snap was read
+    assert not (session / "session_scene_alpr.json").exists()
+
+
+def test_a_folder_of_loose_snaps_still_runs(session: Path, models: _SceneModels) -> None:
+    """No events log either: not a session, so nothing to wait for."""
+    (session / "session_scene_data.json").unlink()
+    assert alpr_run.main([str(session)]) == 0
+    assert len(_load(session, "alpr")) == _N_SNAPS

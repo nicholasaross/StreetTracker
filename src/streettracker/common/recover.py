@@ -12,11 +12,11 @@ kernel panic or SIGKILL skips that step and leaves just:
   finalise, so it embeds the session meta (frame size, snap stats, frame
   count) as of a few seconds before the crash.
 
-Every offline tool keys off ``_data.json``: ``vehicles`` fails without it,
-the showcase and ``/stats`` skip the session, and ``alpr-run`` quietly loses
-its per-snap bbox hints, track directions and the sub-stream frame size (the
-last lives in the meta). So a crashed session is invisible to enrichment
-until these files are rebuilt. Surfaced 2026-10-23: the Orin lost power
+Every offline tool keys off ``_data.json``: the showcase and ``/stats`` skip
+a session without it, and ``alpr-run`` (which would lose its per-snap bbox
+hints, track directions and the sub-stream frame size) and ``vehicles``
+refuse it (:func:`not_finalised_reason`). So a crashed session is invisible
+to enrichment until these files are rebuilt. Surfaced 2026-10-23: the Orin lost power
 39.5 h into ``session_20261021_161948``, whose 1,885 finalised tracks then
 sat unusable behind a missing ``_data.json``.
 """
@@ -40,6 +40,7 @@ __all__ = [
     "ir_periods_from_events",
     "meta_from_summary_html",
     "needs_recovery",
+    "not_finalised_reason",
     "recover_session",
 ]
 
@@ -79,6 +80,26 @@ def needs_recovery(session_dir: Path) -> bool:
     return (session_dir / f"{label}_events.jsonl").is_file() and not (
         session_dir / f"{label}_data.json"
     ).exists()
+
+
+def not_finalised_reason(session_dir: Path) -> str | None:
+    """Why the session can't be enriched yet, or ``None`` when it can.
+
+    Enrichment needs ``_data.json``, which the tracker writes when a session
+    ends. A pull of the session the device is still recording has every other
+    file, so it looks ready: on 2026-12-11 the panel enriched one, and it spent
+    86 minutes reading plates with no car positions or directions (so the
+    parked-plate and plate-colour checks caught almost nothing) before
+    ``vehicles`` failed on the missing file.
+    """
+    label = session_dir.name
+    if (session_dir / f"{label}_data.json").is_file():
+        return None
+    return (
+        f"{label} is not finalised: it has no _data.json, which the tracker writes when a "
+        "session ends. If the Orin is still recording it, roll the session first (the panel's "
+        "roll playbook). If it ended in a power cut or crash, pull it again to rebuild the file."
+    )
 
 
 def meta_from_summary_html(text: str) -> dict[str, Any] | None:

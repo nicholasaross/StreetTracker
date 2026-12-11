@@ -293,7 +293,7 @@
     s.forEach((x,i)=>{
       rows += `<tr>
         <td class="muted">${s.length - i}</td>
-        <td class="mono">${esc(x.label)}</td>
+        <td class="mono">${esc(x.label)}${x.finalised === false ? ' <span class="muted" title="No _data.json: pulled while the device was still recording it, or cut short by a crash. Roll (or re-pull) the session before enriching it.">(not finalised)</span>' : ""}</td>
         <td>${fmtDate(x.start_unix)}</td>
         <td>${fmtDur(x.duration_s)}</td>
         <td>${fmtInt(x.n_tracks)} <span class="muted">(${fmtInt(x.n_cars)} cars · ${fmtInt(x.n_persons)} people)</span></td>
@@ -491,22 +491,26 @@
     if (capIn) capIn.style.display = def.takesCap ? "" : "none";
   }
   // (Re)fill the enrich session picker from the current status: newest first,
-  // newest pre-selected, the operator's choice preserved. Rebuilds only when the
-  // set of sessions changes, so it never clobbers an open dropdown. Reads the
+  // newest pre-selected, the operator's choice preserved. A session that hasn't
+  // ended can't be enriched (the server refuses it), so it is listed but can't
+  // be picked. Rebuilds only when the list changes, so it never clobbers an
+  // open dropdown. Reads the
   // module-scoped `__last` directly — a top-level `let` binding is not a property
   // of the global object, so reading it off `window` returned undefined and left
   // the picker empty (the bug this replaces).
   function fillSessionSelect(){
     const sel = document.getElementById("pbSession");
     if (!sel) return;
-    const labels = ((__last && __last.local && __last.local.sessions) || [])
-      .map(x=>x.label).filter(Boolean);
-    const key = labels.join("|");
+    const sessions = ((__last && __last.local && __last.local.sessions) || []).filter(x=>x.label);
+    const labels = sessions.filter(x=>x.finalised !== false).map(x=>x.label);
+    const key = sessions.map(x=>x.label + (x.finalised === false ? "*" : "")).join("|");
     if (sel.dataset.key === key) return;
     sel.dataset.key = key;
     const prev = sel.value;
-    sel.innerHTML = labels.length
-      ? labels.map(s=>`<option value="${esc(s)}">${esc(s)}</option>`).join("")
+    sel.innerHTML = sessions.length
+      ? sessions.map(x=> x.finalised === false
+          ? `<option value="" disabled>${esc(x.label)} (not finalised)</option>`
+          : `<option value="${esc(x.label)}">${esc(x.label)}</option>`).join("")
       : `<option value="">no sessions pulled yet</option>`;
     sel.value = (prev && labels.includes(prev)) ? prev : (labels[0] || "");
   }

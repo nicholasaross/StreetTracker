@@ -226,6 +226,16 @@ async def test_submit_enrich_requires_valid_session(client: TestClient) -> None:
     assert bad.status == 400
 
 
+async def test_submit_enrich_refuses_a_session_still_recording(
+    client: TestClient, env: dict[str, Path]
+) -> None:
+    (env["out"] / SESSION / f"{SESSION}_data.json").unlink()
+    r = await client.post("/api/playbooks", json={"name": "enrich", "session": SESSION})
+    assert r.status == 400
+    assert f"{SESSION} is not finalised" in await r.text()  # the dashboard shows this
+    assert client.server.app[server.PLAYBOOKS].list() == []
+
+
 async def test_submit_enrich_dispatches_with_session(client: TestClient) -> None:
     with patch(
         "streettracker.control.server.playbooks.build_playbook", return_value=("Enrich", [])

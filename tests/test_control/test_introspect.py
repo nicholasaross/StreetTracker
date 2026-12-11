@@ -54,6 +54,7 @@ def test_session_info_counts_and_span(tmp_path: Path) -> None:
     assert info.start_unix == 990.0  # meta wins over first track
     assert info.end_unix == 1020.0
     assert info.duration_s == 30.0
+    assert info.finalised is True
     # No enrichment files written yet.
     assert info.has_alpr is False
     assert info.alpr_crop_mode is None
@@ -140,6 +141,7 @@ def test_session_info_events_fallback(tmp_path: Path) -> None:
     info = introspect.session_info(d)
     assert info.n_tracks == 2
     assert info.n_cars == 1
+    assert info.finalised is False  # the picker won't offer it to enrich
 
 
 def test_discover_and_list_sessions_newest_first(tmp_path: Path) -> None:
