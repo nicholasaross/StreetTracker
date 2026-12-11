@@ -43,10 +43,8 @@ and append the dated account (numbers, method, what it replaced) to the matching
   designed: `_hourly.json`, `_meta.json` and `_data.json` landed in that order, with every one of
   its 1,276 finalised tracks in `_data.json`.
 - **The live session is `session_20261211_132425`**, started by a panel roll at 13:24 GMT on
-  2026-12-11. Every session before it has been pulled, and enriched up to
-  `session_20261127_225136`. `session_20261204_112538` is pulled whole but needs enriching again:
-  its plate reads and DVSA labels were made while it was still recording (see "Roll before you
-  enrich" under [Operator control panel](#operator-control-panel)).
+  2026-12-11. Every session before it has been pulled and enriched, up to
+  `session_20261204_112538`.
 - **Config.** `vehicle_classes = [0,1,2,3,5,7,16]` (person, bicycle, car, motorcycle, bus, truck,
   dog). The snap gate is the road polygon with six triggers, plus pipeline mode (400 ms, 15 per
   track) with per-direction bands. The live block is under
