@@ -50,6 +50,7 @@ from typing import Any
 import aiohttp
 
 from streettracker.common.fileio import atomic_write_json
+from streettracker.common.recover import not_finalised_reason
 from streettracker.control import history, introspect, orin, prompts
 from streettracker.control.jobs import JobRunner, JobSpec
 
@@ -708,6 +709,18 @@ def guard_steps(ctx: PlaybookContext) -> list[Step]:
     return steps
 
 
+def sessions_with_alpr(output_root: Path) -> list[Path]:
+    """Finalised sessions with plate reads: what the playbooks that re-run
+    ``vehicles`` over every session work through. A session pulled while the
+    device still records it is left out, because ``vehicles`` can't run on it
+    and a failed step skips every session after it."""
+    return [
+        d
+        for d in introspect.discover_session_dirs(output_root)
+        if (d / f"{d.name}_alpr.json").is_file() and not_finalised_reason(d) is None
+    ]
+
+
 def sessions_needing_rescore(output_root: Path) -> list[Path]:
     """Sessions with ALPR output whose read confidences predate the
     2026-09-28 fix (no ``ocr_conf`` stamp -- the old value was ~1.0 for
@@ -716,9 +729,8 @@ def sessions_needing_rescore(output_root: Path) -> list[Path]:
 
     return [
         d
-        for d in introspect.discover_session_dirs(output_root)
-        if (d / f"{d.name}_alpr.json").is_file()
-        and introspect.alpr_stamp(d, "ocr_conf") != OCR_CONF_METHOD
+        for d in sessions_with_alpr(output_root)
+        if introspect.alpr_stamp(d, "ocr_conf") != OCR_CONF_METHOD
     ]
 
 
@@ -755,9 +767,8 @@ def sessions_rescored(output_root: Path) -> list[Path]:
 
     return [
         d
-        for d in introspect.discover_session_dirs(output_root)
-        if (d / f"{d.name}_alpr.json").is_file()
-        and introspect.alpr_stamp(d, "ocr_conf") == OCR_CONF_METHOD
+        for d in sessions_with_alpr(output_root)
+        if introspect.alpr_stamp(d, "ocr_conf") == OCR_CONF_METHOD
     ]
 
 
@@ -799,11 +810,7 @@ def platecheck_steps(ctx: PlaybookContext) -> list[Step]:
     dvsa-apply -> vehicles per session, then a showcase refresh. Plates newly
     passing the gate cost DVSA lookups; cached plates cost none. Raises
     ``ValueError`` when no session has ALPR output."""
-    sessions = [
-        d
-        for d in introspect.discover_session_dirs(ctx.output_root)
-        if (d / f"{d.name}_alpr.json").is_file()
-    ]
+    sessions = sessions_with_alpr(ctx.output_root)
     if not sessions:
         raise ValueError("nothing to check: no session has ALPR output yet")
     steps = [
@@ -880,12 +887,17 @@ def build_playbook(
 
     The server supplies ``ctx`` (paths + device config) and resolves any live
     state (e.g. the current session for ``roll``) before calling. Raises
-    :class:`ValueError` for an unknown name or a missing required param.
+    :class:`ValueError` for an unknown name, a missing required param, or
+    work that can't be done (enriching a session that hasn't ended).
     """
     if name == "enrich":
         if not session:
             raise ValueError("enrich requires a session")
-        return f"Enrich {session}", enrich_steps(str(ctx.output_root / session))
+        session_dir = ctx.output_root / session
+        reason = not_finalised_reason(session_dir)
+        if reason is not None:
+            raise ValueError(reason)
+        return f"Enrich {session}", enrich_steps(str(session_dir))
     if name == "build-train":
         if max_per_car is not None and (
             isinstance(max_per_car, bool) or not isinstance(max_per_car, int) or max_per_car < 1

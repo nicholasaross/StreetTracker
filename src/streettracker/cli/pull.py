@@ -135,8 +135,8 @@ def recover_if_crashed(host: str, user: str, key: str, session: str, local_sessi
     finalised (power cut, crash), so enrichment can run on it.
 
     A session the device is still recording legitimately has no
-    ``_data.json`` yet and is left alone; the device writes the real files
-    when it ends, and a later pull fetches them.
+    ``_data.json`` yet and is left alone, with a note saying so; the device
+    writes the real files when it ends, and a later pull fetches them.
     """
     if not needs_recovery(local_session):
         return
@@ -149,6 +149,10 @@ def recover_if_crashed(host: str, user: str, key: str, session: str, local_sessi
         )
         return
     if session in live:
+        print(
+            f"[pull] NOTE: the device is still recording {session}, so it has no _data.json "
+            f"yet and can't be enriched; roll the session, which ends it and pulls the rest"
+        )
         return
     result = recover_session(local_session)
     print(

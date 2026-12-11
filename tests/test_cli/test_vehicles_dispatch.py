@@ -66,3 +66,15 @@ def test_vehicles_cli_dispatch_writes_output_json(
     assert len(data) == 1
     assert data[0]["plate"] == "AB12CDE"
     assert data[0]["n_visits"] == 1
+
+
+def test_vehicles_explains_an_unfinished_session(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Without ``_data.json`` it used to die on a bare FileNotFoundError."""
+    session = tmp_path / "session_test"
+    session.mkdir()
+    (session / "session_test_events.jsonl").write_text("")
+    assert cli_main(["vehicles", str(session)]) == 2
+    assert "session_test is not finalised" in capsys.readouterr().err
+    assert not (session / "session_test_vehicles.json").exists()

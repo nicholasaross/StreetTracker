@@ -150,6 +150,15 @@ ctx, …)` dispatches, `PlaybookContext` carries paths + device config):
     corpus manifest); a capped run writes `uk_crops_MMDD_576_capN` /
     `uk_make_MMDD_b6_capN`, so it never overwrites the same day's uncapped
     build.
+    **enrich refuses a session with no `_data.json`** (400, and the session
+    picker lists it as "not finalised" without offering it): a pull of the
+    session the Orin is still recording has every file but that one. On
+    2026-12-11 one was enriched: `alpr-run` spent 86 minutes with no car
+    positions or directions (598 reads rejected as parked plates and none by
+    the plate-colour check, against 5,013 and 1,427 in the session before),
+    then `vehicles` failed on the missing file. `alpr-run` and `vehicles`
+    refuse it too, `pull` says when the session is still recording, and
+    rescore, relabel and platecheck leave it out so it can't stop them.
   - **roll** (action: `orin.restart_service` finalises the live session + starts
     a new one, verifies the handover + counts finalised tracks → then a `pull`
     job of the closed session) and **promote** (action: back up `makemodel_b0.pt`

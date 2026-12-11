@@ -80,6 +80,7 @@ from streettracker.analysis.parked import (
     normalize_plate,
 )
 from streettracker.common.fileio import atomic_write_json
+from streettracker.common.recover import not_finalised_reason
 from streettracker.common.session_files import SessionFiles
 
 # Minimum confidence-weighted vote share for a track's CNN make
@@ -1140,6 +1141,10 @@ def main(argv: list[str] | None = None) -> int:
     session_dir: Path = args.session_dir
     if not session_dir.is_dir():
         print(f"not a directory: {session_dir}", file=sys.stderr)
+        return 2
+    reason = not_finalised_reason(session_dir)
+    if reason is not None:
+        print(f"[vehicles] {reason}", file=sys.stderr)
         return 2
 
     vehicles = build_vehicles(

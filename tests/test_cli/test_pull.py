@@ -895,11 +895,20 @@ def test_recover_if_crashed_rebuilds_a_closed_session(
     assert "error" not in out.lower()
 
 
-def test_recover_if_crashed_leaves_the_live_session_alone(tmp_path: Path) -> None:
+def test_recover_if_crashed_leaves_the_live_session_alone(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """It says so, too: a silent pull of the live session looks complete, and
+    on 2026-12-11 the next click was to enrich it."""
+    from streettracker.control.prompts import summarize_issue
+
     d = _crashed_session(tmp_path)
     with patch("streettracker.cli.pull.live_sessions", return_value={d.name}):
         pull.recover_if_crashed("orin", "u", "/k", d.name, d)
     assert not (d / f"{d.name}_data.json").exists()
+    out = capsys.readouterr().out
+    assert f"still recording {d.name}" in out and "roll" in out
+    assert summarize_issue(0, out.splitlines()) is None  # a note, not a problem with the pull
 
 
 def test_recover_if_crashed_asks_the_operator_when_the_device_cannot_say(
