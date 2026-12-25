@@ -53,12 +53,13 @@ and append the dated account (numbers, method, what it replaced) to the matching
   monochrome and the runtime skips inference, so the tracker is blind (it was for 41.7 % of
   September). Don't return the camera to automatic day/night, or add an IR illuminator, without
   an IR-mode inference option (review R16).
-- **Slow since the reboot of 2026-06-28** (found 2026-12-25): 82-112 ms a frame in the 46 sessions
-  since, against 55-67 ms in the 21 before, so the tracker skips about 8 % of the camera's frames
-  and fires each snap later. Most likely cause: a reboot frees the clocks that `jetson_clocks`
-  locks, and nothing locked them again. The fix, `streettracker-clocks.service`, still has to be
-  installed on the Orin ([Clock lock](docs/deployment.md#clock-lock)). Don't compare read rates or
-  tune bands across that reboot, or across the fix, as if nothing had changed.
+- **Slow from 2026-06-28 to 2026-12-25 15:31 GMT.** A reboot freed the clocks that `jetson_clocks`
+  locks, and nothing locked them again: 82-112 ms a frame instead of 55-67, so the tracker missed
+  13 % of the frames while a car was in view and fired each snap later. Locking them by hand on
+  2026-12-25 brought it back at once (59 ms, 9.90 frames a second), but only until the next
+  reboot: `streettracker-clocks.service` still has to be installed on the Orin
+  ([Clock lock](docs/deployment.md#clock-lock)). Don't compare read rates or tune bands across
+  either date as if nothing had changed. `session_20261221_162917` is part slow, part fast.
 - **Retention.** The Orin deletes 4K snaps after 7 days and keeps tiles, HQ crops and JSON. Pull a
   session within the week.
 - **Fields by recording date.** A session recorded before a deploy lacks that deploy's fields;

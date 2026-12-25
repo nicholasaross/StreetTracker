@@ -554,17 +554,26 @@ at set-up. That lock ends at a reboot, and nothing locked the clocks again after
 the reboot of 2026-06-28 07:35 (the Orin's own log has boots on 21 May, 28 June
 and 23 October). Nothing failed either, so it went unnoticed for six months.
 
-| Sessions | Time per frame | Frames per second |
-| --- | --- | --- |
-| 21 before the reboot (to `session_20260622_190439`) | 55-67 ms, median 62 | 9.85-9.93, median 9.92 |
-| 46 since (from `session_20260628_073521`) | 82-112 ms, median 94 | 8.77-9.89, median 9.16 |
+| Sessions | Time per frame | Frames per second | Detections a second, car in view |
+| --- | --- | --- | --- |
+| 21 before the reboot (to `session_20260622_190439`) | 55-67 ms, median 62 | 9.85-9.93, median 9.92 | median 10.01 (24,503 cars) |
+| 46 since (from `session_20260628_073521`) | 82-112 ms, median 94 | 8.77-9.89, median 9.16 | median 8.67 (125,282 cars) |
 
-(From every `_meta.json`. `avg_infer_ms` there is a running average over about
-the last second of a session, so one value is noisy; the two groups still don't
-overlap. The 9.89 is a session that spent 15 of its 17 hours in IR mode, where
-nothing is inferred.) The camera sends 10 frames a second, so a tracker that
-needs 94 ms on average has no slack: whenever a frame takes longer than 100 ms
-the next ones queue, and the queue drops its oldest beyond two.
+(The first two figures are from every `_meta.json`. `avg_infer_ms` there is a
+running average over about the last second of a session, so one value is noisy;
+the two groups still don't overlap. The 9.89 is a session that spent 15 of its
+17 hours in IR mode, where nothing is inferred.) The camera sends 10 frames a
+second, so a tracker that needs 94 ms on average has no slack: whenever a frame
+takes longer than 100 ms the next ones queue, and the queue drops its oldest
+beyond two.
+
+The last column is the sharpest test of the tracker's speed, and it works on any
+session: `num_detections / duration_visible` of the car tracks seen for 2 s or
+more. A tracker that keeps up detects a car in all 10 frames of a second. Of the
+sessions with 50 such cars or more, every one before the reboot has a median of
+10.00-10.03 and every one since of 8.50-8.89. So with a car in view the tracker
+missed 13 % of the frames, more than the all-day average suggests. Only 0.6 % of
+the cars since reach 9.5, so a few cars settle whether it keeps up.
 
 Snaps therefore fire later. Comparing the sessions of 19 and 22 June with those
 of 7 to 30 July, which ran the same bands, the plate sat 137 px (L→R) and 225 px
@@ -588,12 +597,23 @@ What changed:
 - The control panel warns on the Orin card while the clocks are free, and marks
   a session that missed 3 % or more of the camera's frames.
 
+**The proof (2026-12-25).** The clocks were locked by hand at 15:31:43 GMT with
+`sudo jetson_clocks`, in the middle of `session_20261221_162917` and with nothing
+else changed. The tracker kept running.
+
+| The same session | Before the lock | After it (15:33 to 16:00) |
+| --- | --- | --- |
+| Time per frame, from the page | 108 ms (at 15:11) | 58.5-61.8 ms (12 readings) |
+| Frames a second | 9.07 (since the session's start) | 9.90 |
+| Detections a second, people in view for 5 s or more that day | median 8.53 (141 people) | median 9.82 (24 people) |
+
+(No car passed in that half hour, so people stand in for them.) The hottest
+sensor read 55 °C after 35 minutes, against 54 °C before.
+
 Checked: the Orin's own systemd accepts the unit (`systemd-analyze verify`), the
 panel's probe reads the real device, and the set-up script was dry-run with a
 stand-in for `sudo`. **Not yet done:** installing it. That needs the Orin's admin
-account. The proof that the clocks were the cause is still to come too: the
-first session recorded with them locked should be back at about 62 ms a frame
-with next to no frames dropped.
+account, and until then the next reboot frees the clocks again.
 
 Not changed: the power mode. The 25 W mode would let the GPU run at 918 MHz but
 cap the CPU at 1,344 instead of 1,498 MHz, so it needs measuring first.
