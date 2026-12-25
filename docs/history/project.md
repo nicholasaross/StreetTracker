@@ -546,3 +546,59 @@ run spends lookups and rewrites a session's labels file.
 
 The running panel reads the count after its next restart; until then the
 new lines only appear in the job's log.
+
+## The Orin's clocks were never locked again (found 2026-12-25)
+
+From the December 2026 code review. `setup_orin.sh` runs `jetson_clocks` once,
+at set-up. That lock ends at a reboot, and nothing locked the clocks again after
+the reboot of 2026-06-28 07:35 (the Orin's own log has boots on 21 May, 28 June
+and 23 October). Nothing failed either, so it went unnoticed for six months.
+
+| Sessions | Time per frame | Frames per second |
+| --- | --- | --- |
+| 21 before the reboot (to `session_20260622_190439`) | 55-67 ms, median 62 | 9.85-9.93, median 9.92 |
+| 46 since (from `session_20260628_073521`) | 82-112 ms, median 94 | 8.77-9.89, median 9.16 |
+
+(From every `_meta.json`. `avg_infer_ms` there is a running average over about
+the last second of a session, so one value is noisy; the two groups still don't
+overlap. The 9.89 is a session that spent 15 of its 17 hours in IR mode, where
+nothing is inferred.) The camera sends 10 frames a second, so a tracker that
+needs 94 ms on average has no slack: whenever a frame takes longer than 100 ms
+the next ones queue, and the queue drops its oldest beyond two.
+
+Snaps therefore fire later. Comparing the sessions of 19 and 22 June with those
+of 7 to 30 July, which ran the same bands, the plate sat 137 px (L→R) and 225 px
+(R→L) further along in a track's first snap, and daytime reads (10-16 h) fell
+from 84.7 to 75.8 % of cars L→R and from 86.2 to 84.1 % R→L. It is not a clean
+comparison: the camera's own reply time also rose by about 50 ms.
+
+A read-only check on 2026-12-25 found the device in its 15 W mode (mode 0, the
+lowest of three) with the GPU free to run between 306 and 612 MHz.
+
+What changed:
+
+- `scripts/systemd/streettracker-clocks.service` runs `jetson_clocks` at every
+  boot, after `nvpmodel.service` has set the power mode. It is a unit of its own
+  because it has to run as root, and `streettracker.service` starts with a
+  `PATH` whose first folder its own user can write to.
+  `setup_orin.sh --clocks-only` installs it and locks the clocks at once.
+- The runtime counts the frames it drops and records them, with the clock
+  limits, in `_meta.json`. It warns in the journal when a session starts with
+  free clocks.
+- The control panel warns on the Orin card while the clocks are free, and marks
+  a session that missed 3 % or more of the camera's frames.
+
+Checked: the Orin's own systemd accepts the unit (`systemd-analyze verify`), the
+panel's probe reads the real device, and the set-up script was dry-run with a
+stand-in for `sudo`. **Not yet done:** installing it. That needs the Orin's admin
+account. The proof that the clocks were the cause is still to come too: the
+first session recorded with them locked should be back at about 62 ms a frame
+with next to no frames dropped.
+
+Not changed: the power mode. The 25 W mode would let the GPU run at 918 MHz but
+cap the CPU at 1,344 instead of 1,498 MHz, so it needs measuring first.
+
+Found on the way, and not fixed: the same queue drops frames when
+`streettracker batch` reads a video file faster than the detector can follow (58
+of 120 in a test at three times the detector's speed), although `FileSource`
+promises every frame. `frames_dropped` now shows it.

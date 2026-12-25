@@ -107,6 +107,7 @@
         <span class="pill"><span class="dot ${dotc}"></span>service ${esc(o.service_active||"unknown")}</span>
         <span class="muted" id="orinChecked">checked ${fmtAgo(o.checked_at, now)}</span>
       </div>
+      ${clocksWarning(o)}
       <div class="kv"><span class="k muted">live session</span> <span class="mono wrap">${esc(o.live_session||"—")}</span></div>
       <div class="metrics" style="margin-top:12px">
         <div class="metric"><div class="k">running for</div><div class="v" id="orinRuntime">${fmtDur(runtime)}</div></div>
@@ -116,6 +117,17 @@
     h += pullEstLine(o.live_session, now);
     h += remoteSessionsHtml(o);
     return h;
+  }
+
+  // A reboot unlocks the Orin's clocks. Nothing fails when that happens: the
+  // tracker only gets slower than the camera, so this is where it shows.
+  function clocksWarning(o){
+    if (o.clocks_locked !== false) return "";  // locked, or not known
+    const c = o.clocks;
+    return `<div style="margin-top:12px"><b class="warn">Clocks not locked</b>
+      <span class="muted">(GPU ${fmtInt(c.gpu_min_mhz)}–${fmtInt(c.gpu_max_mhz)} MHz). The tracker runs slower than the camera and skips frames.
+      To lock them, now and after every reboot, run this from the Orin's admin account:</span>
+      <div class="mono wrap" style="margin-top:4px">sudo ~streettracker/streettracker/scripts/setup_orin.sh --clocks-only</div></div>`;
   }
 
   // Sessions on the device, with what's already local. Before this existed the
@@ -283,6 +295,10 @@
       return `<span class="tag stale" title="Plate reads carry the old confidence score, which was ~1.0 for every read, so the DVSA lookup let misreads through. Run the 'Re-score plate confidence' playbook (fast: no GPU detection) to fix.">Plates v2</span>`;
     return `<span class="tag stale" title="ALPR ran with the superseded hint-crop pipeline — R→L reads are mostly missing and parked-plate contamination is unfiltered. Re-run the enrich playbook (or alpr-run) to upgrade.">Plates v1</span>`;
   }
+  function slowTag(x){
+    if (!x.slow) return "";
+    return ` <span class="tag stale" title="The tracker was slower than the camera and skipped these frames, so its 4K snaps landed later than planned. Usual cause: the Orin's clocks are not locked (the Orin card says so while that is the case).">missed ${Math.round(x.missed_share*100)} % of frames</span>`;
+  }
   function sessionsHtml(local){
     const s = local.sessions || [], t = local.totals || {};
     document.getElementById("sessTotals").textContent =
@@ -295,7 +311,7 @@
         <td class="muted">${s.length - i}</td>
         <td class="mono">${esc(x.label)}${x.finalised === false ? ' <span class="muted" title="No _data.json: pulled while the device was still recording it, or cut short by a crash. Roll (or re-pull) the session before enriching it.">(not finalised)</span>' : ""}</td>
         <td>${fmtDate(x.start_unix)}</td>
-        <td>${fmtDur(x.duration_s)}</td>
+        <td>${fmtDur(x.duration_s)}${slowTag(x)}</td>
         <td>${fmtInt(x.n_tracks)} <span class="muted">(${fmtInt(x.n_cars)} cars · ${fmtInt(x.n_persons)} people)</span></td>
         <td>${fmtInt(x.n_vehicle_snaps)} <span class="muted">veh</span> · ${fmtInt(x.n_person_snaps)} <span class="muted">ppl</span></td>
         <td class="enr">

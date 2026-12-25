@@ -33,7 +33,7 @@ and append the dated account (numbers, method, what it replaced) to the matching
 ### Live on the Orin
 
 - **Code `e894211`**, pulled 2026-11-13 and started by a panel roll at 08:02 GMT (still running
-  it on 2026-12-01). Rollback: `git checkout 0b817b7` + restart. JetPack 6, Python 3.10.
+  it on 2026-12-25). Rollback: `git checkout 0b817b7` + restart. JetPack 6, Python 3.10.
 - **`session_20261110_171836`** is the first session recorded with the summary-page stall fix
   (see [Device runtime notes](#device-runtime-notes-orin-nano-8gb-super)). The fix is confirmed
   on it (2026-11-13): tracks ending at a rebuild are at chance level, 29 against 21 expected.
@@ -42,9 +42,9 @@ and append the dated account (numbers, method, what it replaced) to the matching
   end-of-session JSON). Its roll on 2026-11-14 was the first shutdown on that code and went as
   designed: `_hourly.json`, `_meta.json` and `_data.json` landed in that order, with every one of
   its 1,276 finalised tracks in `_data.json`.
-- **The live session is `session_20261211_132425`**, started by a panel roll at 13:24 GMT on
-  2026-12-11. Every session before it has been pulled and enriched, up to
-  `session_20261204_112538`.
+- **The live session is `session_20261221_162917`**, started by a panel roll at 16:29 GMT on
+  2026-12-21. Every session before it has been pulled and enriched, up to
+  `session_20261217_074836`.
 - **Config.** `vehicle_classes = [0,1,2,3,5,7,16]` (person, bicycle, car, motorcycle, bus, truck,
   dog). The snap gate is the road polygon with six triggers, plus pipeline mode (400 ms, 15 per
   track) with per-direction bands. The live block is under
@@ -53,6 +53,12 @@ and append the dated account (numbers, method, what it replaced) to the matching
   monochrome and the runtime skips inference, so the tracker is blind (it was for 41.7 % of
   September). Don't return the camera to automatic day/night, or add an IR illuminator, without
   an IR-mode inference option (review R16).
+- **Slow since the reboot of 2026-06-28** (found 2026-12-25): 82-112 ms a frame in the 46 sessions
+  since, against 55-67 ms in the 21 before, so the tracker skips about 8 % of the camera's frames
+  and fires each snap later. Most likely cause: a reboot frees the clocks that `jetson_clocks`
+  locks, and nothing locked them again. The fix, `streettracker-clocks.service`, still has to be
+  installed on the Orin ([Clock lock](docs/deployment.md#clock-lock)). Don't compare read rates or
+  tune bands across that reboot, or across the fix, as if nothing had changed.
 - **Retention.** The Orin deletes 4K snaps after 7 days and keeps tiles, HQ crops and JSON. Pull a
   session within the week.
 - **Fields by recording date.** A session recorded before a deploy lacks that deploy's fields;
@@ -342,6 +348,11 @@ snaps, thumbnails) and the append-only logs write in place.
   before naming the session; `--clock-sync-timeout-s` (0 = off). A restart
   on a synced device doesn't wait. Fitting an RTC backup battery would avoid
   the wait.
+- **The clocks have to stay locked**, or the tracker falls behind the camera without failing at
+  anything. A reboot or a change of power mode frees them; `setup_orin.sh --clocks-only`, run from
+  the Orin's admin account, locks them now and at every boot. The runtime logs a warning when a
+  session starts with free clocks and records them in `_meta.json` (`device_clocks`), with the
+  frames it had no time for (`frames_dropped`). The panel warns about both.
 - **The summary page is written off the event loop** (since `0b817b7`, 2026-11-10). The runtime
   keeps the page's rows ready (`common.summary.SummaryRows`, one row serialised per kept track at
   finalise) and writes the files from a worker thread (`runtime.start_html_write`). Before the

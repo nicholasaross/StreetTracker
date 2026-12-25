@@ -11,7 +11,9 @@ The architecture is as of **2026-10-26** (PRs up to #140); the figures are as of
 been brought up to date (2026-11-14, the stationary-vehicle guard of PR #156; published as
 version 4), and the `EN-6` / `EXT-1` DVSA coverage lines corrected: the MOT history API returns
 new cars too, and its 404s are mostly misreads (2026-12-07, PR #166; published as version 6, which
-also added the page's `claude:search` meta tag).
+also added the page's `claude:search` meta tag). `HW-2`, `WEB-3` and the `SessionMeta` list in
+`ST-2` were updated on 2026-12-25 for the Orin's clock lock. That is **not published yet**: first
+install the lock and put the speed it brings into `HW-2`.
 
 ## Files
 

@@ -45,6 +45,7 @@ import logging
 import signal
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -58,7 +59,7 @@ from streettracker.common.door_zone import DoorZone
 from streettracker.common.fileio import atomic_write_json
 from streettracker.common.hourly import build_hourly_rollup
 from streettracker.common.output import EventLog, IREventLog, format_wall, save_json
-from streettracker.common.schema import IRPeriod, SessionMeta, TrackRecord
+from streettracker.common.schema import DeviceClocks, IRPeriod, SessionMeta, TrackRecord
 from streettracker.common.session_files import SessionFiles
 from streettracker.common.summary import (
     SummaryRows,
@@ -68,6 +69,7 @@ from streettracker.common.summary import (
 )
 from streettracker.device.dashboard import Dashboard, start_dashboard
 from streettracker.device.ir_detector import IRDetector
+from streettracker.device.jetson import read_clocks
 from streettracker.device.snap_planner import (
     RoadGateConfig,
     SnapPlanner,
@@ -168,6 +170,9 @@ class SessionContext:
     # config edit and can't crash-loop the service.
     door_zone: DoorZone | None = None
 
+    # The Jetson's clock limits when the session started, for the metadata.
+    device_clocks: DeviceClocks | None = None
+
     # Output accumulators -- written to disk at session end.
     records: list[TrackRecord] = field(default_factory=list)
     ir_periods: list[IRPeriod] = field(default_factory=list)
@@ -181,6 +186,7 @@ class SessionContext:
     # Counters / housekeeping.
     frames_processed: int = 0
     frames_inferred: int = 0
+    frames_dropped: int = 0  # arrived while the tracker was busy; see _produce_frames
     raw_track_count: int = 0  # pre min-duration filter, for parity with NanoTracker
     html_dirty: bool = False
     html_writes: int = 0
@@ -333,6 +339,8 @@ def build_session_meta(ctx: SessionContext) -> SessionMeta:
         # sub-stream coords on the TrackRecord) into the 4K snap's coord
         # system. ``[0, 0]`` only if the session never saw a frame.
         frame_size=[ctx.frame_w, ctx.frame_h] if ctx.frame_w and ctx.frame_h else None,
+        frames_dropped=ctx.frames_dropped,
+        device_clocks=ctx.device_clocks,
     )
 
 
@@ -996,6 +1004,7 @@ def _produce_frames(
     *,
     is_file: bool,
     max_backoff_s: float = 30.0,
+    on_drop: Callable[[], None] = lambda: None,
 ) -> None:
     """Background-thread frame producer.
 
@@ -1004,6 +1013,9 @@ def _produce_frames(
     the generator returning is treated as a disconnect and we reopen
     with exponential backoff. Pushes ``None`` as a sentinel before
     returning so the consumer breaks out of ``await queue.get()``.
+
+    ``on_drop`` is called on the event loop for every frame thrown away
+    because the consumer couldn't keep up.
     """
     backoff = 1.0
 
@@ -1014,6 +1026,7 @@ def _produce_frames(
             if queue.full():
                 with contextlib.suppress(asyncio.QueueEmpty):
                     queue.get_nowait()
+                    on_drop()
             queue.put_nowait(item)
 
         loop.call_soon_threadsafe(_put)
@@ -1159,6 +1172,15 @@ async def run_session(
     if door_zone is not None:
         logger.info("door zone loaded: %d vertices", len(door_zone.polygon_frac))
 
+    clocks = read_clocks()
+    if clocks is not None and not clocks.locked:
+        logger.warning(
+            "[runtime] the GPU clock is not locked (%d to %d MHz), so each frame takes "
+            "longer; scripts/setup_orin.sh --clocks-only locks it, now and at every boot",
+            clocks.gpu_min_mhz,
+            clocks.gpu_max_mhz,
+        )
+
     ctx = SessionContext(
         config=config,
         output_dir=paths["dir"],
@@ -1173,7 +1195,11 @@ async def run_session(
         ir_events_log=IREventLog(paths["ir_events_jsonl"]),
         trajectory_log=EventLog(paths["trajectories_jsonl"]),
         door_zone=door_zone,
+        device_clocks=clocks,
     )
+
+    def _count_dropped_frame() -> None:
+        ctx.frames_dropped += 1
 
     loop = asyncio.get_running_loop()
     shutdown_event = asyncio.Event()
@@ -1221,7 +1247,7 @@ async def run_session(
         producer_thread = threading.Thread(
             target=_produce_frames,
             args=(source, queue, loop, producer_stop),
-            kwargs={"is_file": ctx.is_file_source},
+            kwargs={"is_file": ctx.is_file_source, "on_drop": _count_dropped_frame},
             name="frame-producer",
             daemon=True,
         )
@@ -1257,9 +1283,10 @@ async def run_session(
             producer_thread.join(timeout=2.0)
 
     logger.info(
-        "[runtime] session ended: %d frames, %d records kept (of %d raw), "
+        "[runtime] session ended: %d frames (%d more dropped), %d records kept (of %d raw), "
         "%d html writes, %d IR periods",
         ctx.frames_processed,
+        ctx.frames_dropped,
         len(ctx.records),
         ctx.raw_track_count,
         ctx.html_writes,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from streettracker.common.schema import (
+    DeviceClocks,
     IRPeriod,
     SessionMeta,
     TrackRecord,
@@ -98,6 +99,26 @@ def test_session_meta_frame_size_round_trip() -> None:
     older = {"session_label": "s", "session_start_unix": 0.0}
     back_older = SessionMeta.from_json_dict(older)
     assert back_older.frame_size is None
+
+
+def test_session_meta_speed_fields_round_trip() -> None:
+    """What says a session ran slow. Older files have neither, and read as
+    "not known" rather than as no frames dropped."""
+    meta = SessionMeta(
+        session_label="s",
+        session_start_unix=0.0,
+        frames_dropped=12,
+        device_clocks=DeviceClocks(306, 612, power_mode=0),
+    )
+    d = json.loads(json.dumps(meta.to_json_dict()))
+    assert d["device_clocks"] == {"gpu_min_mhz": 306, "gpu_max_mhz": 612, "power_mode": 0}
+    back = SessionMeta.from_json_dict(d)
+    assert back == meta
+    assert back.device_clocks is not None and not back.device_clocks.locked
+
+    older = SessionMeta.from_json_dict({"session_label": "s", "session_start_unix": 0.0})
+    assert older.frames_dropped is None
+    assert older.device_clocks is None
 
 
 def test_session_meta_round_trip(sample_session_meta: SessionMeta) -> None:

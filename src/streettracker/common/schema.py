@@ -147,6 +147,31 @@ class IRPeriod:
 
 
 @dataclass(slots=True)
+class DeviceClocks:
+    """What the Jetson's GPU clock may do: its limits, in MHz.
+
+    The Jetson lowers its CPU, GPU and memory clocks when it isn't busy.
+    ``jetson_clocks`` locks all three at the top of the power mode's range,
+    until the next reboot or change of power mode. The GPU's limits show
+    which of the two it is.
+    """
+
+    gpu_min_mhz: int
+    gpu_max_mhz: int
+    power_mode: int | None = None  # nvpmodel's mode number, None if not known
+
+    @classmethod
+    def from_hz(cls, low: str, high: str, *, power_mode: int | None = None) -> DeviceClocks:
+        """From the text of the kernel's ``min_freq`` and ``max_freq``.
+        Raises ``ValueError`` when either isn't a number."""
+        return cls(int(low) // 1_000_000, int(high) // 1_000_000, power_mode)
+
+    @property
+    def locked(self) -> bool:
+        return self.gpu_min_mhz == self.gpu_max_mhz
+
+
+@dataclass(slots=True)
 class SessionMeta:
     session_label: str
     session_start_unix: float
@@ -173,6 +198,13 @@ class SessionMeta:
     # snap's actual pixel size is read from the JPEG at load time, so
     # different mainstream resolutions are handled transparently).
     frame_size: list[int] | None = None
+    # Frames the camera sent that the tracker had no time for, because it was
+    # still busy with earlier ones. ``frames_processed`` leaves them out.
+    # ``None`` for sessions recorded before they were counted (2026-12).
+    frames_dropped: int | None = None
+    # The clock limits when the session started. ``None`` away from a Jetson
+    # and for sessions recorded before 2026-12.
+    device_clocks: DeviceClocks | None = None
 
     def to_json_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -182,6 +214,7 @@ class SessionMeta:
     @classmethod
     def from_json_dict(cls, d: dict[str, Any]) -> SessionMeta:
         ir = [IRPeriod(**p) for p in d.get("ir_periods", [])]
+        clocks = d.get("device_clocks")
         return cls(
             session_label=d["session_label"],
             session_start_unix=d["session_start_unix"],
@@ -191,6 +224,8 @@ class SessionMeta:
             ir_periods=ir,
             snap_stats=d.get("snap_stats"),
             frame_size=d.get("frame_size"),
+            frames_dropped=d.get("frames_dropped"),
+            device_clocks=DeviceClocks(**clocks) if clocks else None,
         )
 
 

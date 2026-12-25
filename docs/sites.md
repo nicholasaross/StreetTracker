@@ -86,6 +86,12 @@ pwsh -NoProfile -File scripts/control_panel.ps1      # detached launcher (opens 
   rescan local `output/`+`runs/` (~30 s); model metadata is read sidecar-first
   (`makemodel_b0.meta.json`, written at promotion) then a one-off torch fallback.
   Introspection reads are mtime-cached so a closed session is parsed once.
+- **A slow tracker shows in two places** (2026-12-25). The Orin card warns while
+  the device's clocks are not locked, which is how a reboot leaves them, and
+  names the command that locks them. A row in the session table says "missed
+  N % of frames" when the tracker had no time for 3 % or more of the frames the
+  camera sent (`introspect.SLOW_MISSED_SHARE`). Sessions recorded before the
+  runtime counted those frames show nothing, slow or not.
 
 **Phase 1 — decision radiator (shipped, read-only).** Orin live-session status
 (service state, live session, runtime, images banked, on-demand pull size/ETA via

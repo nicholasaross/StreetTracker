@@ -7,10 +7,13 @@ non-fatal / timeout degradation without touching the network.
 
 from __future__ import annotations
 
+import json
 import subprocess
 import time
 from typing import Any
 from unittest.mock import patch
+
+import pytest
 
 from streettracker.cli.pull import RemoteInventory
 from streettracker.control import orin
@@ -42,6 +45,35 @@ def test_live_snapshot_active_session() -> None:
     assert st.session_start_unix is not None
     # Active + a past start -> a positive runtime is computed client-of-the-poll.
     assert st.session_runtime_s is not None and st.session_runtime_s > 0
+
+
+@pytest.mark.parametrize(
+    ("line", "limits", "locked"),
+    [
+        ("GPU 306000000 612000000\n", (306, 612), False),  # after a reboot
+        ("GPU 612000000 612000000\n", (612, 612), True),
+        ("GPU \n", None, None),  # no GPU to ask
+        ("GPU 306000000\n", None, None),
+        ("GPU not numbers\n", None, None),
+        ("", None, None),
+    ],
+)
+def test_live_snapshot_reports_the_clocks(
+    line: str, limits: tuple[int, int] | None, locked: bool | None
+) -> None:
+    """Free clocks slow the tracker without failing anything, so the panel
+    warns. It must not warn when it can't tell."""
+    out = f"ACTIVE active\n{line}SESSION session_20200101_000000\nVEH 1\nPPL 2\n"
+    with patch("streettracker.control.orin.subprocess.run", return_value=_completed(out)) as run:
+        st = orin.orin_live_snapshot()
+    assert "/sys/class/devfreq/" in run.call_args.args[0][-1]
+    d = json.loads(json.dumps(st.to_json_dict()))
+    assert d["clocks_locked"] is locked
+    if limits is None:
+        assert d["clocks"] is None
+    else:
+        assert (d["clocks"]["gpu_min_mhz"], d["clocks"]["gpu_max_mhz"]) == limits
+    assert st.vehicle_snaps == 1  # the rest is read either way
 
 
 def test_live_snapshot_inactive_has_no_runtime() -> None:

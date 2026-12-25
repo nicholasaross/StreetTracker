@@ -31,6 +31,7 @@ import json
 import logging
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
@@ -42,7 +43,7 @@ from streettracker.common import summary as summary_mod
 from streettracker.common.config import StreetTrackerConfig
 from streettracker.common.door_zone import DoorZone
 from streettracker.common.output import EventLog, read_trajectories_jsonl
-from streettracker.common.schema import TrackRecord
+from streettracker.common.schema import DeviceClocks, TrackRecord
 from streettracker.common.types import Detection
 from streettracker.device import runtime as runtime_mod
 from streettracker.device.ir_detector import IRDetector
@@ -815,6 +816,67 @@ async def test_produce_frames_file_eof_emits_sentinel() -> None:
     assert items[-1] is None
     assert src.opens == 1
     assert src.closes == 1
+
+
+class _LiveBurst(_FakeSource):
+    """A live source that sends its frames, then stops the producer.
+    ``wait`` runs after each frame, on the producer's thread."""
+
+    def __init__(self, n: int, stop: threading.Event, wait: Callable[[], object]) -> None:
+        super().__init__([(i, i / 10, _frame()) for i in range(n)], is_file=False)
+        self._stop, self._wait = stop, wait
+
+    def frames(self):  # type: ignore[no-untyped-def]
+        for item in self._frames:
+            yield item
+            self._wait()
+        self._stop.set()
+
+
+async def test_produce_frames_reports_each_frame_it_drops() -> None:
+    """Nobody takes a frame, so five frames and the sentinel compete for the
+    queue's two places: the oldest four frames go, and each is reported."""
+    loop = asyncio.get_running_loop()
+    q: asyncio.Queue[Any] = asyncio.Queue(maxsize=2)
+    stop = threading.Event()
+    dropped_on: list[asyncio.AbstractEventLoop] = []
+    thread = threading.Thread(
+        target=_produce_frames,
+        args=(_LiveBurst(5, stop, lambda: None), q, loop, stop),
+        kwargs={
+            "is_file": False,
+            "on_drop": lambda: dropped_on.append(asyncio.get_running_loop()),
+        },
+    )
+    thread.start()
+    thread.join(timeout=3.0)
+    assert not thread.is_alive()
+    await asyncio.sleep(0)
+    last_frame, sentinel = _drain_queue(q)
+    assert last_frame[0] == 4
+    assert sentinel is None
+    assert dropped_on == [loop] * 4  # on the loop, so counting needs no lock
+
+
+async def test_produce_frames_drops_nothing_when_the_tracker_keeps_up() -> None:
+    loop = asyncio.get_running_loop()
+    q: asyncio.Queue[Any] = asyncio.Queue(maxsize=2)
+    stop = threading.Event()
+    taken = threading.Semaphore(0)
+    dropped: list[int] = []
+    thread = threading.Thread(
+        target=_produce_frames,
+        args=(_LiveBurst(5, stop, lambda: taken.acquire(timeout=3.0)), q, loop, stop),
+        kwargs={"is_file": False, "on_drop": lambda: dropped.append(1)},
+    )
+    thread.start()
+    seen = []
+    while (item := await asyncio.wait_for(q.get(), timeout=3.0)) is not None:
+        seen.append(item[0])
+        taken.release()
+    thread.join(timeout=3.0)
+    assert seen == [0, 1, 2, 3, 4]
+    assert dropped == []
 
 
 async def test_produce_frames_reopens_rtsp_on_disconnect() -> None:
@@ -1826,6 +1888,68 @@ async def _run_one_frame_session(tmp_path: Path) -> Path:
     assert rc == 0
     (session_dir,) = (tmp_path / "out").iterdir()
     return session_dir
+
+
+async def test_run_session_records_how_slow_it_ran(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A live session on a device with free clocks and a tracker that can't
+    keep up: the journal warns at the start, and the metadata accounts for
+    every frame the camera sent."""
+    from streettracker.device.runtime import run_session
+
+    frames = [(i, i / 10, _colour_frame()) for i in range(20)]
+    loop = asyncio.get_running_loop()
+    shutdown: list[asyncio.Event] = []
+
+    class _SlowYolo(_StubYolo):
+        """Needs longer per frame than the source leaves it. Asks the session
+        to stop at the last frame, which is never dropped, so that every other
+        frame has been processed or dropped by then."""
+
+        def track(self, frame: np.ndarray) -> list[Detection]:
+            time.sleep(0.02)
+            if frame is frames[-1][2]:
+                loop.call_soon_threadsafe(shutdown[0].set)
+            return super().track(frame)
+
+    def _capture_shutdown(_loop: asyncio.AbstractEventLoop, event: asyncio.Event) -> None:
+        shutdown.append(event)
+
+    monkeypatch.setattr(runtime_mod, "install_signal_handlers", _capture_shutdown)
+    monkeypatch.setattr(runtime_mod, "read_clocks", lambda: DeviceClocks(306, 612, power_mode=0))
+    with caplog.at_level(logging.WARNING, logger="streettracker.device.runtime"):
+        await run_session(
+            _load_example_config(),
+            cast("Any", _FakeSource(frames, is_file=False)),
+            output_root=tmp_path / "out",
+            yolo=_SlowYolo(),
+            ir_detector=IRDetector(),
+            enable_snapshotter=False,
+            enable_dashboard=False,
+            shutdown_grace_s=5.0,
+        )
+    (session_dir,) = (tmp_path / "out").iterdir()
+    files = session_paths(session_dir.parent, session_dir.name)
+    meta = json.loads(files["meta_json"].read_text(encoding="utf-8"))
+    assert meta["frames_dropped"] > 0
+    assert meta["frames_processed"] + meta["frames_dropped"] == len(frames)
+    assert meta["device_clocks"] == {"gpu_min_mhz": 306, "gpu_max_mhz": 612, "power_mode": 0}
+    assert "GPU clock is not locked (306 to 612 MHz)" in caplog.text
+    assert "--clocks-only" in caplog.text
+
+
+@pytest.mark.parametrize("clocks", [DeviceClocks(612, 612, power_mode=0), None])
+async def test_run_session_is_quiet_about_locked_or_unknown_clocks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    clocks: DeviceClocks | None,
+) -> None:
+    monkeypatch.setattr(runtime_mod, "read_clocks", lambda: clocks)
+    with caplog.at_level(logging.WARNING, logger="streettracker.device.runtime"):
+        await _run_one_frame_session(tmp_path)
+    assert "clock" not in caplog.text
 
 
 async def test_run_session_drains_active_tracks_on_the_loop(
