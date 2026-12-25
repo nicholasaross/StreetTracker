@@ -768,13 +768,32 @@ the review, not approved).
   snaps return from. It now gives the time so far. Don't average `pipeline_ms` over a session read
   before this without leaving out the zeros. It covers masking, detection and reading, not opening
   the picture.
-- **The Orin's hourly snap clean-up** listed every file of every session ever recorded: 2.1 s for
-  1.03 million snaps on the PC, not timed on the Orin. It now remembers, in memory, each folder that
-  held no 4K snap and lists it again only when the folder's date changes. It never goes by a
-  session's age, because snaps left from before a week with the Orin off still have to be deleted.
+- **The Orin's hourly snap clean-up** listed every file of every session ever recorded. It now
+  remembers, in memory, each folder that held no 4K snap and lists it again only when the folder's
+  date changes. It never goes by a session's age, because snaps left from before a week with the
+  Orin off still have to be deleted. Timed on the Orin beside the live tracker, with deleting
+  switched off: 3.8 s the old way, 2.0 s for the first sweep after a start and 0.2 s for each one
+  after it. Of its 97 session folders 94 hold no 4K snap.
 - **The panel's start-up line** always said "0 snaps": it asked for a total that doesn't exist.
 - **The panel's recommendation cards** had dead buttons promising "one-click actions in Phase 2".
   They now name the playbook that does the job.
 - **Descriptions** at the top of the panel's modules, the snapshotter and the showcase brought up to
   date. A showcase refresh takes about 20 s, not 60-90 s (68 sessions, 4,694 cars: 28 s for the
-  first build, then 19 and 21 s).
+  first build, then 19 and 21 s; 19 and 20 s on the live site).
+
+Merged as `04ecf47` (pull request 176). The panel and the showcase were restarted on it at 19:31 GMT.
+The Orin pulled it at 20:01 GMT, and a panel roll at 20:43 GMT started it, closing
+`session_20261225_162805` and opening `session_20261225_204312`. The shutdown took 2 s.
+
+**The closed session, checked.** It ran for 4 h 15 min with the clocks locked: 9.97 frames a second
+against 9.1-9.3 in the four sessions before it, and 44 of 152,638 frames skipped (0.03 %).
+All 40 kept tracks are in `_data.json`. Its 141 4K pictures and 67 vehicle crops match the Orin by
+name and size, with none damaged. It holds only 6 car tracks, about five cars: it was the evening of
+Christmas Day. Looked at one by one, the vehicle tracks it dropped are the car parked on the drive,
+dogs, garden shapes, and extra pieces of the cars that were kept (all within seconds of one), so no
+car that the tracker saw was lost.
+
+**Its enrich** was the first real one through `classify`, and the first with the corrected plate
+times: 37 s for 27 vehicle snaps, every step and file in order, and no `pipeline_ms` of 0. No plate
+passed the gate, as expected in the dark. It is far too small to test the 25 minutes estimated for
+8,083 snaps, so the first full-size enrich still has to be timed.
