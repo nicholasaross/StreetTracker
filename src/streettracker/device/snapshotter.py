@@ -39,6 +39,7 @@ import asyncio
 import dataclasses
 import logging
 import os
+import stat
 import time
 import urllib.parse
 from collections import deque
@@ -260,8 +261,8 @@ def cleanup_old_snaps(
     older than ``keep_days``. Returns number of files deleted.
 
     Sync function -- callers in async contexts wrap it via
-    :func:`asyncio.to_thread`. Swallows per-file ``OSError`` so one bad
-    path doesn't abort the whole sweep.
+    :func:`asyncio.to_thread`. Swallows ``OSError`` per file and per folder,
+    so one bad path doesn't abort the whole sweep.
 
     ``snapless`` carries what one sweep learns to the next: the folders that
     held no 4K snap, each with its modification time then. Adding a file
@@ -278,17 +279,17 @@ def cleanup_old_snaps(
     cutoff = now - keep_days * 86400.0
     n_deleted = 0
     try:
-        with os.scandir(parent_dir) as entries:
-            session_dirs = [entry.path for entry in entries if entry.is_dir()]
+        names = os.listdir(parent_dir)
     except OSError:
         return 0
-    for session_dir in session_dirs:
+    for name in names:
+        session_dir = os.path.join(parent_dir, name)
         try:
             # Read before the listing: a snap landing during it then shows as a change.
             changed = os.stat(session_dir)
         except OSError:
             continue
-        if snapless.get(session_dir) == changed.st_mtime_ns:
+        if not stat.S_ISDIR(changed.st_mode) or snapless.get(session_dir) == changed.st_mtime_ns:
             continue
         deleted, empty = _clean_session(session_dir, cutoff)
         n_deleted += deleted

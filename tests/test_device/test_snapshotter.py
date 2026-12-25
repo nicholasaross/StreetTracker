@@ -431,7 +431,7 @@ def _write_aged(path: Path, days: float) -> None:
     os.utime(path, (then, then))
 
 
-def _age_folder(folder: Path, days: float = 1.0) -> None:
+def _age_folder(folder: Path, days: float = 1) -> None:
     then = time.time() - days * 86400
     os.utime(folder, (then, then))
 
@@ -478,11 +478,12 @@ def test_cleanup_keeps_looking_at_a_folder_that_holds_a_snap(
     snap = sess / "vehicle_1_main_1.jpg"
     _write_aged(snap, 5)
     _age_folder(sess, 5)
+    folder_date = sess.stat().st_mtime_ns
     snapless: dict[str, int] = {}
     assert cleanup_old_snaps(tmp_path, 7, snapless=snapless) == 0
     then = time.time() - 8 * 86400
     os.utime(snap, (then, then))
-    _age_folder(sess, 5)
+    os.utime(sess, ns=(folder_date, folder_date))  # to the nanosecond: nothing changed
     assert cleanup_old_snaps(tmp_path, 7, snapless=snapless) == 1
     assert not snap.exists()
     assert listed == ["session_old"] * 2
@@ -506,6 +507,29 @@ def test_cleanup_keeps_looking_after_a_delete_fails(
         assert cleanup_old_snaps(tmp_path, 7, snapless=snapless) == 0
     assert cleanup_old_snaps(tmp_path, 7, snapless=snapless) == 1
     assert not snap.exists()
+
+
+def test_cleanup_goes_on_past_what_it_cannot_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One bad folder, or a file beside the sessions, doesn't end the sweep."""
+    (tmp_path / "a_file.json").write_text("{}")
+    snaps = []
+    for name in ("session_a", "session_b", "session_c"):
+        (tmp_path / name).mkdir()
+        snaps.append(tmp_path / name / "vehicle_1_main_1.jpg")
+        _write_aged(snaps[-1], 10)
+    real = os.stat
+
+    def refuse_first(path: str, *args: object, **kwargs: object) -> os.stat_result:
+        if str(path).endswith("session_a"):
+            raise PermissionError(path)
+        return real(path, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(snapshotter.os, "stat", refuse_first)
+        assert cleanup_old_snaps(tmp_path, 7) == 2
+    assert [snap.exists() for snap in snaps] == [True, False, False]
 
 
 def test_cleanup_does_not_remember_a_folder_that_just_changed(

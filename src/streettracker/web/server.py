@@ -17,10 +17,10 @@ Design:
   gallery is rebuilt in full every time. The result is cached in a
   :class:`_State` holder on the app. ``POST /api/refresh`` re-aggregates
   *in place* (so we never mutate the app mapping after start, which aiohttp
-  deprecates) to pick up newly pulled
-  sessions. Because that rebuild is slow, the refresh handler runs it in a
-  worker thread (:meth:`_State.reaggregate_async`) and publishes the finished
-  view atomically, so the site keeps serving cached pages meanwhile; a lock
+  deprecates) to pick up newly pulled sessions. Because that rebuild is slow,
+  the refresh handler runs it in a worker thread
+  (:meth:`_State.reaggregate_async`) and publishes the finished view
+  atomically, so the site keeps serving cached pages meanwhile; a lock
   serialises concurrent refreshes. Startup still rebuilds synchronously (no
   event loop yet).
 * **Metadata merged per request.** The (small) plate-keyed metadata file is
