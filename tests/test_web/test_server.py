@@ -8,7 +8,9 @@ and that the HTML pages render.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 from collections.abc import AsyncIterator
 from dataclasses import asdict
 from pathlib import Path
@@ -17,6 +19,8 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from streettracker.common.schema import TrackRecord
+from streettracker.common.session_files import SessionFiles
+from streettracker.web import server
 from streettracker.web.aggregate import ShowcaseCar
 from streettracker.web.server import _apply_make_override, _gather_meta, build_app
 
@@ -297,7 +301,10 @@ async def test_header_shows_data_freshness_and_refresh(client: TestClient) -> No
         assert "refreshData" in html
 
 
-async def test_status_and_stale_indicator(client: TestClient, output_root: Path) -> None:
+async def test_status_and_stale_indicator(
+    client: TestClient, output_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(server, "_DISK_STATE_TTL_S", 0.0)  # look every time
     # Freshly aggregated -> nothing newer on disk, badge hidden.
     s = await (await client.get("/api/status")).json()
     assert s["stale"] is False
@@ -319,6 +326,74 @@ async def test_status_and_stale_indicator(client: TestClient, output_root: Path)
     await client.post("/api/refresh")
     s3 = await (await client.get("/api/status")).json()
     assert s3["stale"] is False
+
+
+@pytest.mark.parametrize(
+    "path",
+    SessionFiles(Path(SESSION)).json_files(),
+    ids=lambda path: path.name.removeprefix(SESSION),
+)
+def test_a_change_to_any_session_file_is_noticed(output_root: Path, path: Path) -> None:
+    before = server._disk_state(output_root)
+    (output_root / path).write_text('{"changed": true}')
+    assert server._disk_state(output_root) != before
+
+
+def test_a_new_picture_is_not_a_change(output_root: Path) -> None:
+    before = server._disk_state(output_root)
+    (output_root / SESSION / "vehicle_2_main_1.jpg").write_bytes(_FAKE_JPEG)
+    assert server._disk_state(output_root) == before
+
+
+async def test_pages_and_polls_share_one_look_at_the_disk(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    looks = 0
+    real = server._disk_state
+
+    def counted(root: Path) -> server._DiskState:
+        nonlocal looks
+        looks += 1
+        return real(root)
+
+    monkeypatch.setattr(server, "_disk_state", counted)
+    replies = await asyncio.gather(*(client.get("/api/status") for _ in range(5)))
+    replies.append(await client.get("/people"))
+    assert [r.status for r in replies] == [200] * 6
+    assert looks == 1
+
+    # Once it is too old, the next caller looks again.
+    monkeypatch.setattr(server, "_DISK_STATE_TTL_S", 0.0)
+    await client.get("/api/status")
+    assert looks == 2
+
+
+async def test_a_refresh_discards_the_look_taken_before_it(
+    client: TestClient, output_root: Path
+) -> None:
+    await client.get("/api/status")
+    (output_root / SESSION / f"{SESSION}_people.json").write_text("{}")
+    await client.post("/api/refresh")
+    # Compared with the earlier look, the session would seem to have changed.
+    assert (await (await client.get("/api/status")).json())["stale"] is False
+
+
+async def test_the_server_answers_while_it_looks_at_the_disk(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    looking, answered = threading.Event(), threading.Event()
+
+    def slow_look(root: Path) -> server._DiskState:
+        looking.set()
+        assert answered.wait(5), "nothing else was answered during the look"
+        return {}
+
+    monkeypatch.setattr(server, "_disk_state", slow_look)
+    status = asyncio.create_task(client.get("/api/status"))
+    assert await asyncio.to_thread(looking.wait, 5)
+    assert (await client.get("/api/cars")).status == 200
+    answered.set()
+    assert (await status).status == 200
 
 
 # ----------------------------------------------------------------------

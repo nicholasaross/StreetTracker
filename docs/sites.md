@@ -38,6 +38,13 @@ uv run streettracker showcase --output-root output   # http://127.0.0.1:8090/
   personal tags). `--host 0.0.0.0` opts into LAN exposure. `POST /api/refresh`
   re-aggregates in place after new sessions are pulled. Images are served from
   the output root through a `.jpg`-only, single-segment-validated route.
+- **"New on disk" badge.** Every page, and a 45 s poll from each open tab, asks
+  whether a session was added or changed since the last refresh
+  (`_State.stale_sessions`). The answer comes from the state of the JSON files a
+  session can have, by name (`SessionFiles.json_files`); it is worked out in a
+  worker thread and shared for 5 s, so the badge can lag by that much. Until
+  2026-12-25 it listed every session folder, pictures included, which held up
+  each page, and every other request, for 1.3-2.6 s. It now takes about 0.1 s.
 - **Statistics page** (`/stats`, `web/stats.build_stats`) — each session's
   contribution is computed once and kept until one of that session's files
   changes (`_tally_session`, `common/filememo.py`), so a refresh re-reads only

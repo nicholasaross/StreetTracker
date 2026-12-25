@@ -41,6 +41,7 @@ import contextlib
 import json
 import re
 import sys
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -50,6 +51,8 @@ import jinja2
 from aiohttp import web
 
 from streettracker.analysis.alpr.gate import resolve_plate_gate
+from streettracker.common.filememo import FileStamp, file_stamp
+from streettracker.common.session_files import SessionFiles
 from streettracker.web.aggregate import ShowcaseCar, build_showcase, discover_sessions
 from streettracker.web.classify import BUCKETS
 from streettracker.web.metadata import DEFAULT_FILENAME, MetadataStore, is_tagged
@@ -75,34 +78,31 @@ _BRAND_MAX_SLUG = 32
 _BRANDS_DIR = Path(__file__).resolve().parent / "static" / "brands"
 
 
-def _session_fingerprint(output_root: Path) -> dict[str, float]:
-    """``{session_name: newest *.json mtime}`` over the discovered sessions.
+# Each session's JSON files as they stood on disk at one moment.
+_DiskState = dict[str, tuple[FileStamp, ...]]
 
-    A cheap disk signature for staleness detection: a newly pulled session adds
-    a key, and a re-enriched one bumps its value (any file write updates that
-    file's mtime, so the max over the session's JSON sidecars moves). Compared
-    against the signature captured at the last aggregation to tell whether the
-    on-disk data has moved ahead of the cached view. One ``glob`` + a handful of
-    ``stat`` calls per session -- only ever run on an HTML page render or a
-    status poll, both human-paced."""
-    fp: dict[str, float] = {}
-    for d in discover_sessions(output_root):
-        newest = 0.0
-        for p in d.glob("*.json"):
-            try:
-                m = p.stat().st_mtime
-            except OSError:
-                continue
-            newest = max(newest, m)
-        fp[d.name] = newest
-    return fp
+# How long one look at the disk answers for. Pages opened in quick succession,
+# and several open tabs polling, share it.
+_DISK_STATE_TTL_S = 5.0
+
+
+def _disk_state(output_root: Path) -> _DiskState:
+    """The state of every session's JSON files, to tell whether the disk has
+    moved ahead of the cached view.
+
+    A newly pulled session adds a key; a file written, replaced or removed
+    changes its session's value. The files a session can have are checked by
+    name. Listing the directories to find them took over a second, because
+    they also hold every picture (1.8 million in December 2026)."""
+    return {
+        d.name: tuple(file_stamp(path) for path in SessionFiles(d).json_files())
+        for d in discover_sessions(output_root)
+    }
 
 
 # The aggregation result, published atomically: cars, plate index, session
-# names, stats, and the disk fingerprint that produced them.
-_Aggregate = tuple[
-    list[ShowcaseCar], dict[str, ShowcaseCar], set[str], "Stats | None", dict[str, float]
-]
+# names, stats, and the state of the disk that produced them.
+_Aggregate = tuple[list[ShowcaseCar], dict[str, ShowcaseCar], set[str], "Stats | None", _DiskState]
 
 
 @dataclass
@@ -120,9 +120,13 @@ class _State:
     cars_by_plate: dict[str, ShowcaseCar] = field(default_factory=dict)
     sessions: set[str] = field(default_factory=set)
     stats: Stats | None = None
-    # Disk fingerprint (see _session_fingerprint) captured when the cached view
-    # was built; staleness = the disk has moved on from this.
-    _disk_fp: dict[str, float] = field(default_factory=dict, repr=False)
+    # The disk (see _disk_state) as it was when the cached view was built;
+    # staleness = the disk has moved on from this.
+    _built_from: _DiskState = field(default_factory=dict, repr=False)
+    # The latest look at the disk and when it was taken, shared by every page
+    # and poll for _DISK_STATE_TTL_S.
+    _last_look: tuple[float, _DiskState] | None = field(default=None, repr=False)
+    _look_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     # Serialises refreshes so two overlapping POSTs can't run duplicate
     # (~60-90 s) rebuilds or publish over each other.
     _refresh_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
@@ -144,29 +148,40 @@ class _State:
 
         Touches no shared state, so it's safe to run in a worker thread -- it
         can't publish a half-built view. Caller applies the result via
-        :meth:`_publish`. The disk fingerprint is captured *first* so that any
+        :meth:`_publish`. The state of the disk is captured *first* so that any
         file landing during the (~60-90 s) aggregation is seen as staleness on
         the next check rather than being silently folded in as up-to-date."""
-        fp = _session_fingerprint(self.output_root)
+        built_from = _disk_state(self.output_root)
         cars = build_showcase(self.output_root, merge_map=self._merge_map())
         return (
             cars,
             {c.plate: c for c in cars},
             {d.name for d in discover_sessions(self.output_root)},
             build_stats(self.output_root, m_per_px=self.m_per_px),
-            fp,
+            built_from,
         )
 
     def _publish(self, result: _Aggregate) -> None:
         """Swap a freshly computed view in atomically (single-threaded on the
         event loop, or synchronously at startup)."""
-        self.cars, self.cars_by_plate, self.sessions, self.stats, self._disk_fp = result
+        self.cars, self.cars_by_plate, self.sessions, self.stats, self._built_from = result
+        self._last_look = None  # may predate this view: look again
 
-    def stale_sessions(self) -> list[str]:
+    async def stale_sessions(self) -> list[str]:
         """Session names added or changed on disk since the cached view was
-        built -- i.e. what a refresh would pick up. Empty when up to date."""
-        current = _session_fingerprint(self.output_root)
-        return sorted(name for name, mtime in current.items() if self._disk_fp.get(name) != mtime)
+        built -- i.e. what a refresh would pick up. Empty when up to date.
+
+        The look at the disk runs in a worker thread, so other requests are
+        answered meanwhile. Callers arriving during it, or within
+        ``_DISK_STATE_TTL_S`` after it, share its result."""
+        async with self._look_lock:
+            look = self._last_look
+            if look is None or time.monotonic() - look[0] >= _DISK_STATE_TTL_S:
+                look = (time.monotonic(), await asyncio.to_thread(_disk_state, self.output_root))
+                self._last_look = look
+        return sorted(
+            name for name, files in look[1].items() if files != self._built_from.get(name)
+        )
 
     def reaggregate(self) -> None:
         """Synchronous full rebuild. Used at startup, before the event loop
@@ -368,14 +383,14 @@ def _data_through(state: _State) -> str | None:
     return max(seens)[:10] if seens else None
 
 
-def _render(request: web.Request, template: str, **ctx: Any) -> web.Response:
+async def _render(request: web.Request, template: str, **ctx: Any) -> web.Response:
     # The header (base.html) shows a data-freshness flag + refresh button on
     # every page, so inject the "data through" date + the stale-sessions count
     # into every render unless a handler set them explicitly. The header also
     # polls /api/status to keep these live without a reload.
     state = request.app[STATE]
     ctx.setdefault("data_through", _data_through(state))
-    ctx.setdefault("stale_count", len(state.stale_sessions()))
+    ctx.setdefault("stale_count", len(await state.stale_sessions()))
     tmpl = request.app[JINJA].get_template(template)
     # ``no-store`` keeps browsers from serving a stale HTML page across server
     # restarts -- a real wart after a code change, since the embedded JS (e.g.
@@ -393,7 +408,7 @@ async def _gallery(request: web.Request) -> web.Response:
     store = request.app[META_STORE].load()
     cars = _merge_all(request.app[STATE].cars, store)
     regulars = [c for c in cars if c["kind"] == "different-day"]
-    return _render(request, "gallery.html", cars=cars, regulars=regulars, stats=_stats(cars))
+    return await _render(request, "gallery.html", cars=cars, regulars=regulars, stats=_stats(cars))
 
 
 async def _car_page(request: web.Request) -> web.Response:
@@ -402,7 +417,7 @@ async def _car_page(request: web.Request) -> web.Response:
     if car is None:
         raise web.HTTPNotFound(text=f"unknown plate: {plate}")
     store = request.app[META_STORE].load()
-    return _render(request, "car.html", car=_merge(car, store))
+    return await _render(request, "car.html", car=_merge(car, store))
 
 
 async def _api_cars(request: web.Request) -> web.Response:
@@ -437,7 +452,7 @@ async def _api_set_metadata(request: web.Request) -> web.Response:
 
 async def _stats_page(request: web.Request) -> web.Response:
     stats = request.app[STATE].stats
-    return _render(
+    return await _render(
         request,
         "stats.html",
         stats=stats.to_json_dict() if stats else {},
@@ -447,7 +462,7 @@ async def _stats_page(request: web.Request) -> web.Response:
 
 async def _people_page(request: web.Request) -> web.Response:
     stats = request.app[STATE].stats
-    return _render(
+    return await _render(
         request,
         "people.html",
         stats=stats.to_json_dict() if stats else {},
@@ -456,7 +471,7 @@ async def _people_page(request: web.Request) -> web.Response:
 
 async def _schedule_page(request: web.Request) -> web.Response:
     stats = request.app[STATE].stats
-    return _render(
+    return await _render(
         request,
         "schedule.html",
         stats=stats.to_json_dict() if stats else {},
@@ -472,7 +487,7 @@ async def _api_status(request: web.Request) -> web.Response:
     """Lightweight freshness probe the header polls: the most-recent-data date
     and whether newer/changed sessions sit on disk (a refresh would pick up)."""
     state = request.app[STATE]
-    stale = state.stale_sessions()
+    stale = await state.stale_sessions()
     return web.json_response(
         {
             "data_through": _data_through(state),
