@@ -57,10 +57,11 @@ and append the dated account (numbers, method, what it replaced) to the matching
 - **Slow from 2026-06-28 to 2026-12-25 15:31 GMT.** A reboot freed the clocks that `jetson_clocks`
   locks, and nothing locked them again: 82-112 ms a frame instead of 55-67, so the tracker missed
   13 % of the frames while a car was in view and fired each snap later. Locking them by hand on
-  2026-12-25 brought it back at once (59 ms, 9.90 frames a second), but only until the next
-  reboot: `streettracker-clocks.service` still has to be installed on the Orin
-  ([Clock lock](docs/deployment.md#clock-lock)). Don't compare read rates or tune bands across
-  either date as if nothing had changed. `session_20261221_162917` is part slow, part fast.
+  2026-12-25 brought it back at once (59 ms, 9.90 frames a second), and
+  `streettracker-clocks.service`, installed the same day, locks them at every boot
+  ([Clock lock](docs/deployment.md#clock-lock)). No reboot has tested it yet. Don't compare read
+  rates or tune bands across either date as if nothing had changed. `session_20261221_162917` is
+  part slow, part fast.
 - **Retention.** The Orin deletes 4K snaps after 7 days and keeps tiles, HQ crops and JSON. Pull a
   session within the week.
 - **Fields by recording date.** A session recorded before a deploy lacks that deploy's fields;

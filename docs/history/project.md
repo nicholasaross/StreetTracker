@@ -634,8 +634,9 @@ read. The frame rate can be had without one: sample the GPU's `load` file every
 
 Checked: the Orin's own systemd accepts the unit (`systemd-analyze verify`), the
 panel's probe reads the real device, and the set-up script was dry-run with a
-stand-in for `sudo`. **Not yet done:** installing it. That needs the Orin's admin
-account, and until then the next reboot frees the clocks again.
+stand-in for `sudo`. The service was installed from the Orin's admin account the
+same day, at 16:41 GMT: it is enabled, ran once without an error, and did not
+disturb the running tracker. **Not yet seen:** a reboot.
 
 Not changed: the power mode. The 25 W mode would let the GPU run at 918 MHz but
 cap the CPU at 1,344 instead of 1,498 MHz, so it needs measuring first.
