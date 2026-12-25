@@ -3,7 +3,9 @@
 ``session_infer`` holds what the three commands have in common; these tests
 run each command end to end on a small synthetic session with a tiny
 random-init checkpoint (no training, no hub download), and pin what the
-commands print and write, since the control panel and ``/stats`` read it.
+commands print and write, since the control panel and ``/stats`` read it. The
+last part runs all three in one pass (``classify``) and holds it to the same
+files.
 
 torch isn't in CI's main job, so the module is skipped there and runs in the
 ``test-torch`` job.
@@ -23,11 +25,13 @@ from PIL import Image
 torch = pytest.importorskip("torch")
 pytest.importorskip("torchvision")
 
-from streettracker.analysis import stationary, vehicle_locator  # noqa: E402
+from streettracker.analysis import snap_assets, stationary, vehicle_locator  # noqa: E402
 from streettracker.analysis.makemodel import (  # noqa: E402
     bodytype_infer,
+    classify,
     colour_infer,
     infer,
+    session_infer,
 )
 from streettracker.analysis.makemodel.bodytype_infer import BodyTypeClassifier  # noqa: E402
 from streettracker.analysis.makemodel.colour_infer import ColourClassifier  # noqa: E402
@@ -418,9 +422,9 @@ def test_the_panel_reads_progress_from_each_commands_output(
     it, must move the progress bar to the end. Until 2026-11 the panel matched
     none of these commands' progress lines, and no test joined the two."""
     command = {
-        "makemodel": infer._MakeInference,
-        "bodytype": bodytype_infer._BodyTypeInference,
-        "colour": colour_infer._ColourInference,
+        "makemodel": infer.MakeInference,
+        "bodytype": bodytype_infer.BodyTypeInference,
+        "colour": colour_infer.ColourInference,
     }[kind]
     monkeypatch.setattr(command, "progress_every", 2)  # several lines from five snaps
     sess = _session(tmp_path)
@@ -442,7 +446,7 @@ def test_the_panel_reads_progress_from_each_commands_output(
 
 @pytest.mark.parametrize(
     ("module", "private_class", "every"),
-    [(infer, "_MakeInference", 100), (bodytype_infer, "_BodyTypeInference", 200)],
+    [(infer, "MakeInference", 100), (bodytype_infer, "BodyTypeInference", 200)],
 )
 def test_progress_is_printed_at_a_fixed_interval_and_at_the_end(
     tmp_path: Path,
@@ -457,7 +461,7 @@ def test_progress_is_printed_at_a_fixed_interval_and_at_the_end(
 
     monkeypatch.setattr(command, "progress_every", 2)
     sess = _session(tmp_path)
-    make = command is infer._MakeInference
+    make = command is infer.MakeInference
     ckpt = _make_checkpoint(tmp_path) if make else _body_checkpoint(tmp_path)
     assert module.main([str(sess), "--model", str(ckpt), "--cpu"]) == 0  # type: ignore[attr-defined]
     progress = [line for line in capsys.readouterr().out.splitlines() if "classified" in line]
@@ -772,3 +776,276 @@ def test_a_session_with_no_vehicle_snaps_is_refused(
     assert main([str(sess), "--model", str(checkpoint(tmp_path)), "--cpu"]) == 1
     assert capsys.readouterr().out == f"[{tag}] no vehicle_*_main_*.jpg snaps in {sess}\n"
     assert not list(sess.glob("*.json"))
+
+
+# ----------------------------------------------------------------------
+# All three in one pass: ``classify``. Every snap here is different, so a crop
+# or a row that ended up with the wrong snap would show.
+
+_SCENE: dict[tuple[int, int], list[tuple[float, float, float, float, float]]] = {
+    # The van stands there for tracks 1 to 5. Tracks 2 and 4 have a car of their
+    # own, further from where they were expected than the van is.
+    (1, 1): [_VAN],
+    (2, 1): [_VAN, (20.0, 100.0, 130.0, 190.0, 0.8)],
+    (3, 1): [_VAN],
+    (4, 1): [_VAN, (40.0, 90.0, 140.0, 200.0, 0.8)],
+    (5, 1): [_VAN],
+    (6, 1): [],  # no vehicle in view
+    (8, 1): [(120.0, 80.0, 230.0, 170.0, 0.9)],
+    (8, 2): [(180.0, 80.0, 290.0, 175.0, 0.9)],
+}
+_UNREADABLE = "vehicle_7_main_1.jpg"
+
+
+def _snap_name(track: int, index: int) -> str:
+    return f"vehicle_{track}_main_{index}.jpg"
+
+
+def _scene(folder: Path) -> Path:
+    sess = folder / "session_x"
+    sess.mkdir(parents=True)
+    records: dict[int, dict] = {}
+    for number, (track, index) in enumerate(_SCENE, 1):
+        tiles = np.random.default_rng(number).integers(0, 256, (15, 20, 3), dtype=np.uint8)
+        pixels = tiles.repeat(20, axis=0).repeat(20, axis=1)
+        pixels[:16, :16] = number * 20  # which snap this is, for the stub detector
+        Image.fromarray(pixels).save(sess / _snap_name(track, index), quality=95)
+        record = records.setdefault(
+            track,
+            {
+                "track_id": track,
+                "main_snaps": [],
+                "main_snap_bboxes": [],
+                "main_snap_fire_unix": [],
+            },
+        )
+        record["main_snaps"].append(index)
+        record["main_snap_bboxes"].append([320, 60, 448, 156])  # beside the van, not on it
+        record["main_snap_fire_unix"].append(1000.0 + 60.0 * track + index)
+    (sess / _UNREADABLE).write_bytes(b"")
+    (sess / "session_x_data.json").write_text(json.dumps(list(records.values())))
+    (sess / "session_x_meta.json").write_text(json.dumps({"frame_size": [640, 360]}))
+    return sess
+
+
+def _answer_from_the_pixels(net: MakeModelNet, crop: torch.Tensor) -> dict:
+    """In place of the network's own answer, which is the same for every crop
+    until it is trained: how bright each upright strip of the crop is."""
+    return {
+        head: torch.stack([part.mean(dim=(1, 2, 3)) for part in crop.tensor_split(n, dim=3)], 1)
+        for head, n in net.head_sizes.items()
+    }
+
+
+@pytest.fixture
+def heads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The three production checkpoints, small, with crops of their own size,
+    and a detector that knows each snap's vehicles. Returns its call log."""
+    monkeypatch.setattr(MakeModelNet, "forward", _answer_from_the_pixels)
+    calls: list[int] = []
+
+    def factory(*_args: object, **_kwargs: object) -> Callable[[np.ndarray], list]:
+        def detect(image: np.ndarray) -> list:
+            number = round(float(image[4:12, 4:12].mean()) / 20)
+            calls.append(number)
+            return list(_SCENE.values())[number - 1]
+
+        return detect
+
+    monkeypatch.setattr(vehicle_locator, "yolo_vehicle_detector", factory)
+    clean = {"crop_mode": "plate", "crop_pad_frac": 0.1}
+    make = _checkpoint(tmp_path, "make", _MAKES, kind="uk_make", **{**clean, "input_size": 256})
+    monkeypatch.setattr(infer, "DEFAULT_MODEL", make)
+    monkeypatch.setattr(bodytype_infer, "DEFAULT_MODEL", _body_checkpoint(tmp_path, **clean))
+    colour = _colour_checkpoint(tmp_path, **{**clean, "crop_pad_frac": 0.2})
+    monkeypatch.setattr(colour_infer, "DEFAULT_MODEL", colour)
+    return calls
+
+
+def _args(sess: Path) -> list[str]:
+    return [str(sess), "--cpu", "--road-polygon", str(sess / "no_road_polygon.txt")]
+
+
+def _files(sess: Path) -> dict[str, bytes]:
+    return {path.name: path.read_bytes() for path in sorted(sess.glob("*.json"))}
+
+
+def _record_opened(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    opened: list[str] = []
+    read_image = snap_assets.read_image
+
+    def record(path: Path) -> np.ndarray | None:
+        opened.append(Path(path).name)
+        return read_image(path)
+
+    monkeypatch.setattr(snap_assets, "read_image", record)
+    return opened
+
+
+def test_one_pass_writes_what_the_three_commands_write(tmp_path: Path, heads: list[int]) -> None:
+    apart, together = _scene(tmp_path / "apart"), _scene(tmp_path / "together")
+    for _tag, _head, main in _HEADS:
+        assert main(_args(apart)) == 0
+    assert classify.main(_args(together)) == 0
+    assert _files(together) == _files(apart)
+    assert len(_files(apart)) == 2 + 6 + 2  # the session's own, the results, and the boxes
+
+    # The scene tests something: each crop gives its own answer, and the van
+    # is the crop of nobody who was only passing it.
+    rows = _load(together, "colour")
+    assert [r["has_bbox"] for r in rows] == [
+        True,
+        True,
+        False,
+        True,
+        True,
+        False,
+        False,
+        True,
+        True,
+    ]
+    assert len({r["conf"] for r in rows if r["conf"] is not None}) == 6
+    assert rows[1]["box"] == [20, 100, 130, 190] and rows[3]["box"] == [40, 90, 140, 200]
+    assert heads == [1, 2, 3, 4, 5, 6, 7, 8] * 2  # one search a snap, for all three commands
+
+
+def test_one_pass_opens_a_snap_once(
+    tmp_path: Path, heads: list[int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sess = _scene(tmp_path)
+    opened = _record_opened(monkeypatch)
+    assert classify.main(_args(sess)) == 0
+    every_snap = sorted([*(_snap_name(*key) for key in _SCENE), _UNREADABLE])
+    # The second look opens again only the snaps that have another crop now.
+    assert sorted(opened) == sorted([*every_snap, _snap_name(2, 1), _snap_name(4, 1)])
+
+    # With the boxes cached, no command opens a snap that has nothing to crop.
+    before = _files(sess)
+    with_a_crop = [name for name in every_snap if name not in (_snap_name(3, 1), _snap_name(6, 1))]
+    for main in (classify.main, infer.main, bodytype_infer.main, colour_infer.main):
+        opened.clear()
+        assert main(_args(sess)) == 0
+        assert sorted(opened) == with_a_crop
+    assert _files(sess) == before
+    assert len(heads) == 8
+
+
+def test_one_pass_output(
+    tmp_path: Path,
+    heads: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(infer.MakeInference, "progress_every", 4)
+    sess = _scene(tmp_path)
+    assert classify.main(_args(sess)) == 0
+    lines = capsys.readouterr().out.splitlines()
+
+    header = "9 snaps; 8 per-snap bboxes; device=cpu"
+    assert lines[:3] == [
+        f"[makemodel] {header}; 3 makes (make-only); input=256px; crop=fullframe pad=0.1",
+        f"[bodytype] {header}; 3 classes; input=224px; crop=fullframe pad=0.1",
+        f"[colour] {header}; 4 classes; input=224px; crop=fullframe pad=0.2",
+    ]
+    assert lines[3:6] == ["  4/9 classified", "  8/9 classified", "  9/9 classified"]
+    assert lines[6] == "[classify] stationary vehicles: 3 crops refused (1 snaps left with no crop)"
+    assert lines[7:13] == [
+        f"[{tag}] wrote {sess / f'session_x_{tag}{suffix}.json'}"
+        for tag in ("makemodel", "bodytype", "colour")
+        for suffix in ("", "_by_track")
+    ]
+    assert lines[13].startswith("[makemodel] 5 tracks classified, ")
+    assert lines[14].startswith("[bodytype] 5 tracks, ")
+    assert lines[15].startswith("[colour] 5 tracks, ")
+    assert re.fullmatch(r"\[classify\] 9 snaps in \d+ s \([\d.]+ a second\)", lines[16])
+    assert len(lines) == 17
+
+    # The panel follows the count and keeps the line about the whole pass.
+    parser = make_parser("classify")
+    counts = []
+    for line in lines:
+        parser.feed(line)
+        counts.append((parser.progress.current, parser.progress.total))
+    assert (4, 9) in counts and counts[-1] == (9, 9)
+    assert parser.progress.summary == lines[-1]
+
+
+def test_one_pass_applies_the_guard_to_an_older_session(
+    tmp_path: Path,
+    heads: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    sess = _scene(tmp_path)
+    for tag, _head, main in _HEADS:
+        _infer_before_the_guard(sess, tag, main, _args(sess))
+    # Colour was never done, and body type's saved answers can be told apart
+    # from fresh ones (no spot check, which would replace them all here).
+    (sess / "session_x_colour.json").unlink()
+    rows = _load(sess, "bodytype")
+    (sess / "session_x_bodytype.json").write_text(
+        json.dumps([{**r, "conf": 0.1234} if r["conf"] else r for r in rows])
+    )
+    monkeypatch.setattr(session_infer, "SPOT_CHECKS", 0)
+    capsys.readouterr()
+
+    assert classify.main([*_args(sess), "--only-changed"]) == 0
+    out = capsys.readouterr().out
+    # Tracks 2 and 4 have another crop now, track 3 none, and track 7 can't be read.
+    for tag in ("makemodel", "bodytype"):
+        assert f"[{tag}] kept 5 saved rows whose crop is unchanged; 4 snaps to classify" in out
+    assert "[colour] no saved rows in session_x_colour.json; classifying every snap" in out
+    assert "  9/9 classified" in out
+    kept = [r["conf"] == 0.1234 for r in _load(sess, "bodytype")]
+    assert kept == [True, False, False, False, True, False, False, True, True]
+
+    # The rest is what a full pass gives.
+    patched = _files(sess)
+    assert classify.main(_args(sess)) == 0
+    full = _files(sess)
+    assert {name for name in full if full[name] != patched[name]} == {
+        "session_x_bodytype.json",
+        "session_x_bodytype_by_track.json",
+    }
+
+
+def test_one_pass_refusals(
+    tmp_path: Path,
+    heads: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    missing = tmp_path / "missing"
+    assert classify.main([str(missing)]) == 2
+    assert capsys.readouterr().out == f"[classify] not a directory: {missing}\n"
+
+    empty = tmp_path / "session_empty"
+    empty.mkdir()
+    assert classify.main(_args(empty)) == 1
+    assert capsys.readouterr().out == f"[classify] no vehicle_*_main_*.jpg snaps in {empty}\n"
+
+    # One command's own settings belong to that command.
+    sess = _scene(tmp_path)
+    for option in ("--model", "--conf-threshold", "--pad-frac", "--crop-mode", "--top-k"):
+        with pytest.raises(SystemExit):
+            classify.main([*_args(sess), option, "1"])
+    assert "unrecognized arguments" in capsys.readouterr().err
+
+    # A checkpoint trained on other crops can't share the pass.
+    legacy = tmp_path / "legacy"
+    legacy.mkdir()
+    monkeypatch.setattr(colour_infer, "DEFAULT_MODEL", _colour_checkpoint(legacy))
+    assert classify.main(_args(sess)) == 1
+    assert capsys.readouterr().out == (
+        "[classify] the checkpoints need different crops (makemodel fullframe, "
+        "bodytype fullframe, colour hint): run them one by one\n"
+    )
+
+    monkeypatch.setattr(bodytype_infer, "DEFAULT_MODEL", tmp_path / "nope.pt")
+    assert classify.main(_args(sess)) == 1
+    assert capsys.readouterr().out == (
+        f"[bodytype] checkpoint not found: {tmp_path / 'nope.pt'}\n"
+        f"           train one (`makemodel-train-uk ... --target body_type`) and copy its "
+        f"best.pt here.\n"
+    )
+    assert not list(sess.glob("*_by_track.json"))

@@ -5,7 +5,8 @@ with a different head: read a closed session's vehicle 4K snaps, crop each to
 the tracked car, run a fine-tuned EfficientNet over the crop, and write a
 per-image file and a per-track file. Until 2026-11 each command carried its
 own copy of that (:mod:`infer`, :mod:`bodytype_infer`, :mod:`colour_infer`,
-about 85 % the same), so a fix had to be made three times.
+about 85 % the same), so a fix had to be made three times. ``streettracker
+classify`` (:mod:`classify`) does all three in one pass.
 
 This module holds the common parts:
 
@@ -14,8 +15,10 @@ This module holds the common parts:
 * :class:`TopOneClassifier`: a single softmax head with named classes (body
   type, colour), giving the top class per crop;
 * :func:`aggregate_top_one`: the per-track vote for such a head;
-* :class:`SessionInference`: the command itself, from argument parsing to
-  the files written, with the head-specific steps left to a subclass.
+* :class:`SessionInference`: one command, with the steps that depend on its
+  head left to a subclass;
+* :func:`run_commands`: the pass over a session's snaps, for one command or
+  for several that share it, from checking the arguments to the files written.
 
 What each command prints is read by the control panel, and what it writes is
 read by ``/stats`` and the showcase, so the three commands' output is kept
@@ -42,6 +45,8 @@ import argparse
 import json
 import time
 from collections import defaultdict
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, TypeVar
 
@@ -54,6 +59,7 @@ from streettracker.analysis.makemodel.model import load_checkpoint
 from streettracker.analysis.snap_assets import (
     discover_vehicle_snaps,
     image_size,
+    read_ahead,
     read_image,
     snap_rate,
 )
@@ -68,6 +74,7 @@ _STD = torch.tensor(IMAGENET_STD).view(3, 1, 1)
 
 Box = tuple[int, int, int, int]
 Snap = tuple[Path, int, int, str]
+Row = dict[str, Any]
 
 # The keys every per-image row starts with; the head's own fields follow.
 _ROW_HEAD = ("track_id", "snap_index", "image", "has_bbox", "crop_source", "box")
@@ -228,12 +235,37 @@ def aggregate_top_one(
 C = TypeVar("C", bound=SnapClassifier)
 
 
+def shared_arguments() -> argparse.ArgumentParser:
+    """The arguments that mean the same to every inference command, and are
+    the only ones ``classify`` takes. For ``ArgumentParser(parents=...)``."""
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("session_dir", type=Path, help="closed session directory")
+    parser.add_argument(
+        "--road-polygon",
+        type=Path,
+        default=Path(".claude/triggers_proposal.json"),
+        help="road outline (vertices_frac) for the fullframe on-road filter",
+    )
+    parser.add_argument("--limit", type=int, default=0, help="first N snaps only (0=all)")
+    parser.add_argument("--cpu", action="store_true", help="force CPU even if CUDA present")
+    parser.add_argument(
+        "--only-changed",
+        action="store_true",
+        help="keep the saved per-image rows whose crop is unchanged and classify only the "
+        "other snaps (how the stationary-vehicle guard is applied to a session inferred "
+        "before it); every snap is classified when there are no saved rows or a spot "
+        "check finds they came from another checkpoint",
+    )
+    return parser
+
+
 class SessionInference(abc.ABC, Generic[C]):
     """One inference command: ``streettracker <tag> <session_dir>``.
 
-    :meth:`main` is the whole command. A subclass says how to load its
-    classifier, what a snap's row holds, how rows become tracks and how to
-    sum the run up; everything else is here.
+    A subclass says how to load its classifier, what a snap's row holds, how
+    rows become tracks and how to sum the run up. :meth:`main` runs the
+    command alone; :func:`run_commands` is what it runs, and can take several
+    commands through the same pass.
 
     The lines printed are an interface: the control panel shows the
     ``[tag] wrote ...`` lines and scans the rest for trouble. Don't reword
@@ -297,8 +329,9 @@ class SessionInference(abc.ABC, Generic[C]):
     # ---- the command --------------------------------------------------
 
     def build_parser(self) -> argparse.ArgumentParser:
-        parser = argparse.ArgumentParser(prog=f"streettracker {self.tag}")
-        parser.add_argument("session_dir", type=Path, help="closed session directory")
+        parser = argparse.ArgumentParser(
+            prog=f"streettracker {self.tag}", parents=[shared_arguments()]
+        )
         parser.add_argument(
             "--model", type=Path, default=self.default_model(), help="checkpoint .pt"
         )
@@ -313,135 +346,57 @@ class SessionInference(abc.ABC, Generic[C]):
             "on (fullframe for plate-anchored corpora, legacy hint otherwise); fullframe = "
             "plate-anchored / nearest on-road vehicle; hint = stale fire-time bbox",
         )
-        parser.add_argument(
-            "--road-polygon",
-            type=Path,
-            default=Path(".claude/triggers_proposal.json"),
-            help="road outline (vertices_frac) for the fullframe on-road filter",
-        )
         parser.add_argument("--input-size", type=int, default=None, help=self.input_size_help)
-        parser.add_argument("--limit", type=int, default=0, help="first N snaps only (0=all)")
-        parser.add_argument("--cpu", action="store_true", help="force CPU even if CUDA present")
-        parser.add_argument(
-            "--only-changed",
-            action="store_true",
-            help="keep the saved per-image rows whose crop is unchanged and classify only the "
-            "other snaps (how the stationary-vehicle guard is applied to a session inferred "
-            "before it); every snap is classified when there are no saved rows or a spot "
-            "check finds they came from another checkpoint",
-        )
         return parser
 
     def main(self, argv: list[str] | None = None) -> int:
-        args = self.build_parser().parse_args(argv)
-        tag = f"[{self.tag}]"
+        return run_commands([(self, self.build_parser().parse_args(argv))], self.tag)
 
-        if not args.session_dir.is_dir():
-            print(f"{tag} not a directory: {args.session_dir}")
-            return 2
-        if not args.model.exists():
-            print(
-                f"{tag} checkpoint not found: {args.model}\n"
-                f"{' ' * len(tag)} train one (`{self.train_command}`) and copy its "
-                f"best.pt here, or pass --model <path>."
-            )
-            return 1
+    def begin(
+        self, clf: C, locator: SnapVehicleLocator, snaps: list[Snap], args: argparse.Namespace
+    ) -> tuple[list[Row | None], set[int]]:
+        """The rows to start from, one per snap (``None`` for those with no
+        row yet), and the positions of the snaps to classify."""
+        if args.only_changed:
+            img_path = self._image_file(args.session_dir)
+            saved = _saved_rows(img_path)
+            if saved is not None:
+                return self._keep_unchanged(clf, locator, snaps, saved)
+            print(f"[{self.tag}] no saved rows in {img_path.name}; classifying every snap")
+        return [None] * len(snaps), set(range(len(snaps)))
 
-        device = "cuda" if (torch.cuda.is_available() and not args.cpu) else "cpu"
-        clf = self.load(args, device)
-
-        snaps = discover_vehicle_snaps(args.session_dir)
-        if not snaps:
-            print(f"{tag} no vehicle_*_main_*.jpg snaps in {args.session_dir}")
-            return 1
-        if args.limit > 0:
-            snaps = snaps[: args.limit]
-        locator = SnapVehicleLocator(
-            args.session_dir,
-            clf.crop_mode,
-            road_polygon_frac=(
-                load_road_polygon(args.road_polygon, log_prefix=tag)
-                if clf.crop_mode == "fullframe"
-                else None
-            ),
-        )
-        print(
-            f"{tag} {len(snaps)} snaps; {locator.n_bboxes} per-snap bboxes; device={device}; "
-            f"{self.describe(clf)}; input={clf.input_size}px; "
-            f"crop={clf.crop_mode} pad={clf.pad_frac}"
-        )
-
-        label = args.session_dir.name
-        img_path = args.session_dir / f"{label}_{self.tag}.json"
-        track_path = args.session_dir / f"{label}_{self.tag}_by_track.json"
-
-        saved = _saved_rows(img_path) if args.only_changed else None
-        rows: list[dict[str, Any] | None]
-        if saved is not None:
-            rows, todo = self._keep_unchanged(clf, locator, snaps, saved)
-        else:
-            if args.only_changed:
-                print(f"{tag} no saved rows in {img_path.name}; classifying every snap")
-            rows, todo = [None] * len(snaps), list(range(len(snaps)))
-        start = time.perf_counter()
-        self._classify(clf, locator, snaps, rows, todo)
-        took = time.perf_counter() - start
-
-        # Which vehicles are stopped in the road is only known once every
-        # snap's boxes are in. Classify again the few snaps whose crop that
-        # changes (none, when an earlier command already filled the cache).
-        again = set(locator.settle())
-        for i, (path, tid, snap_index, _cls) in enumerate(snaps):
-            if (tid, snap_index) in again:
-                rows[i] = self._row(clf, locator, path, tid, snap_index)
-        if locator.n_refused:
-            print(
-                f"{tag} stationary vehicles: {locator.n_refused} crops refused "
-                f"({locator.n_left_without} snaps left with no crop)"
-            )
-
-        locator.close()
-        per_image = [row for row in rows if row is not None]
-        n_no_box = sum(1 for row in per_image if not row["has_bbox"])
-        by_track = self.aggregate(per_image, args.conf_threshold)
-
-        stamp = {} if locator.rule is None else {"stationary_guard": locator.rule}
-        atomic_write_text(img_path, json.dumps(per_image, indent=2))
-        atomic_write_text(track_path, json.dumps({**stamp, "tracks": by_track}, indent=2))
-
-        print(f"{tag} wrote {img_path}")
-        print(f"{tag} wrote {track_path}")
-        if todo:
-            print(f"{tag} {snap_rate(len(todo), took)}")
-        print(f"{tag} {self.summary(by_track, args.conf_threshold, n_no_box, locator)}")
-        return 0
-
-    def _classify(
-        self,
-        clf: C,
-        locator: SnapVehicleLocator,
-        snaps: list[Snap],
-        rows: list[dict[str, Any] | None],
-        todo: list[int],
-    ) -> None:
-        """Classify the snaps at the positions in ``todo`` into ``rows``,
-        printing progress as it goes."""
-        for n, i in enumerate(todo, 1):
-            path, tid, snap_index, _cls = snaps[i]
-            rows[i] = self._row(clf, locator, path, tid, snap_index)
-            if n % self.progress_every == 0 or n == len(todo):
-                print(f"  {n}/{len(todo)} classified")
-
-    def _row(
-        self, clf: C, locator: SnapVehicleLocator, path: Path, track_id: int, snap_index: int
-    ) -> dict[str, Any]:
-        """One snap's row of the per-image file."""
-        image = read_image(path)
-        box, source = locator.locate(path, track_id, snap_index, image)
+    def row(
+        self, clf: C, snap: Snap, crop: tuple[Box | None, str | None], image: np.ndarray | None
+    ) -> Row:
+        """One snap's row of the per-image file. ``crop`` is the locator's
+        answer for it: the car's box, and the rule that chose it."""
+        path, track_id, snap_index, _cls = snap
+        box, source = crop
         return {
             **_row_head(path, track_id, snap_index, box, source),
             **self.predict(clf, image, box),
         }
+
+    def write(
+        self, rows: list[Row | None], locator: SnapVehicleLocator, args: argparse.Namespace
+    ) -> str:
+        """Write the per-image and the per-track file. Returns the line that
+        sums the run up."""
+        per_image = [row for row in rows if row is not None]
+        n_no_box = sum(1 for row in per_image if not row["has_bbox"])
+        by_track = self.aggregate(per_image, args.conf_threshold)
+
+        img_path = self._image_file(args.session_dir)
+        track_path = args.session_dir / f"{args.session_dir.name}_{self.tag}_by_track.json"
+        stamp = {} if locator.rule is None else {"stationary_guard": locator.rule}
+        atomic_write_text(img_path, json.dumps(per_image, indent=2))
+        atomic_write_text(track_path, json.dumps({**stamp, "tracks": by_track}, indent=2))
+        print(f"[{self.tag}] wrote {img_path}")
+        print(f"[{self.tag}] wrote {track_path}")
+        return f"[{self.tag}] {self.summary(by_track, args.conf_threshold, n_no_box, locator)}"
+
+    def _image_file(self, session_dir: Path) -> Path:
+        return session_dir / f"{session_dir.name}_{self.tag}.json"
 
     # ---- --only-changed -----------------------------------------------
 
@@ -450,17 +405,17 @@ class SessionInference(abc.ABC, Generic[C]):
         clf: C,
         locator: SnapVehicleLocator,
         snaps: list[Snap],
-        saved: dict[tuple[int, int], dict[str, Any]],
-    ) -> tuple[list[dict[str, Any] | None], list[int]]:
+        saved: dict[tuple[int, int], Row],
+    ) -> tuple[list[Row | None], set[int]]:
         """The saved rows whose crop is unchanged (``None`` for the others),
         and the positions of the snaps to classify."""
-        rows: list[dict[str, Any] | None] = []
-        todo: list[int] = []
+        rows: list[Row | None] = []
+        todo: set[int] = set()
         for i, (path, tid, snap_index, _cls) in enumerate(snaps):
             row = self._unchanged(locator, saved.get((tid, snap_index)), path, tid, snap_index)
             rows.append(row)
             if row is None:
-                todo.append(i)
+                todo.add(i)
 
         tag = f"[{self.tag}]"
         differ, checked = self._spot_check(clf, locator, snaps, rows)
@@ -469,7 +424,7 @@ class SessionInference(abc.ABC, Generic[C]):
                 f"{tag} {differ} of {checked} saved rows checked differ from this "
                 f"checkpoint's; classifying every snap"
             )
-            return rows, list(range(len(snaps)))
+            return rows, set(range(len(snaps)))
         print(
             f"{tag} kept {len(snaps) - len(todo)} saved rows whose crop is unchanged; "
             f"{len(todo)} snaps to classify"
@@ -479,11 +434,11 @@ class SessionInference(abc.ABC, Generic[C]):
     def _unchanged(
         self,
         locator: SnapVehicleLocator,
-        saved: dict[str, Any] | None,
+        saved: Row | None,
         path: Path,
         track_id: int,
         snap_index: int,
-    ) -> dict[str, Any] | None:
+    ) -> Row | None:
         """A snap's saved row, if the crop it was made from is the snap's
         crop now (read from the cached vehicle boxes), else ``None``."""
         if saved is None:
@@ -511,7 +466,7 @@ class SessionInference(abc.ABC, Generic[C]):
         clf: C,
         locator: SnapVehicleLocator,
         snaps: list[Snap],
-        rows: list[dict[str, Any] | None],
+        rows: list[Row | None],
     ) -> tuple[int, int]:
         """Classify up to :data:`SPOT_CHECKS` kept rows again, spread over
         the session, and replace them. Returns how many differed, of how
@@ -521,7 +476,8 @@ class SessionInference(abc.ABC, Generic[C]):
         differ = 0
         for i in (kept[k * len(kept) // n] for k in range(n)):
             path, tid, snap_index, _cls = snaps[i]
-            fresh = self._row(clf, locator, path, tid, snap_index)
+            image = read_image(path)
+            fresh = self.row(clf, snaps[i], locator.locate(path, tid, snap_index, image), image)
             old = rows[i]
             if old is None or not _same_prediction(self.top_one(old), self.top_one(fresh)):
                 differ += 1
@@ -529,9 +485,131 @@ class SessionInference(abc.ABC, Generic[C]):
         return differ, n
 
 
+@dataclass(slots=True)
+class _Part:
+    """One command's part in a pass over the snaps."""
+
+    command: SessionInference[Any]
+    args: argparse.Namespace
+    clf: SnapClassifier
+    #: One per snap, ``None`` until it is classified.
+    rows: list[Row | None] = field(default_factory=list)
+    #: The positions of the snaps still to classify.
+    todo: set[int] = field(default_factory=set)
+
+
+def run_commands(
+    commands: Sequence[tuple[SessionInference[Any], argparse.Namespace]], tag: str
+) -> int:
+    """Take ``commands``, each with its parsed arguments, through one pass
+    over a session's snaps. Returns the exit code.
+
+    A snap is opened once, and its car found once, however many commands
+    there are, and each writes the two files it writes when run alone. The
+    lines about the pass as a whole carry ``tag``, the others their command's.
+    """
+    shared = commands[0][1]  # the arguments of `shared_arguments` are the same in all
+    session_dir: Path = shared.session_dir
+    if not session_dir.is_dir():
+        print(f"[{tag}] not a directory: {session_dir}")
+        return 2
+    for command, args in commands:
+        if not args.model.exists():
+            print(_no_checkpoint(command, args.model, alone=len(commands) == 1))
+            return 1
+
+    device = "cuda" if (torch.cuda.is_available() and not shared.cpu) else "cpu"
+    parts = [_Part(command, args, command.load(args, device)) for command, args in commands]
+    crop_mode = parts[0].clf.crop_mode
+    if any(part.clf.crop_mode != crop_mode for part in parts):
+        wants = ", ".join(f"{part.command.tag} {part.clf.crop_mode}" for part in parts)
+        print(f"[{tag}] the checkpoints need different crops ({wants}): run them one by one")
+        return 1
+
+    snaps = discover_vehicle_snaps(session_dir)
+    if not snaps:
+        print(f"[{tag}] no vehicle_*_main_*.jpg snaps in {session_dir}")
+        return 1
+    if shared.limit > 0:
+        snaps = snaps[: shared.limit]
+    locator = SnapVehicleLocator(
+        session_dir,
+        crop_mode,
+        road_polygon_frac=(
+            load_road_polygon(shared.road_polygon, log_prefix=f"[{tag}]")
+            if crop_mode == "fullframe"
+            else None
+        ),
+    )
+    for part in parts:
+        print(
+            f"[{part.command.tag}] {len(snaps)} snaps; {locator.n_bboxes} per-snap bboxes; "
+            f"device={device}; {part.command.describe(part.clf)}; "
+            f"input={part.clf.input_size}px; crop={crop_mode} pad={part.clf.pad_frac}"
+        )
+    for part in parts:
+        part.rows, part.todo = part.command.begin(part.clf, locator, snaps, part.args)
+
+    start = time.perf_counter()
+    every = min(part.command.progress_every for part in parts)
+    n_classified = _classify(parts, locator, snaps, progress_every=every)
+    took = time.perf_counter() - start
+
+    # Which vehicles are stopped in the road is only known once every
+    # snap's boxes are in. Classify again the few snaps whose crop that
+    # changes (none, when an earlier command already filled the cache).
+    again = set(locator.settle())
+    changed = {i for i, (_path, tid, n, _cls) in enumerate(snaps) if (tid, n) in again}
+    for part in parts:
+        part.todo = changed
+    _classify(parts, locator, snaps)
+    if locator.n_refused:
+        print(
+            f"[{tag}] stationary vehicles: {locator.n_refused} crops refused "
+            f"({locator.n_left_without} snaps left with no crop)"
+        )
+
+    locator.close()
+    summaries = [part.command.write(part.rows, locator, part.args) for part in parts]
+    speed = [f"[{tag}] {snap_rate(n_classified, took)}"] if n_classified else []
+    # The panel shows the last line as the job's summary: a command's own when
+    # it ran alone, the one about the whole pass when it did not.
+    print("\n".join([*speed, *summaries] if len(parts) == 1 else [*summaries, *speed]))
+    return 0
+
+
+def _classify(
+    parts: list[_Part], locator: SnapVehicleLocator, snaps: list[Snap], *, progress_every: int = 0
+) -> int:
+    """Open each snap that a part has yet to classify, and give every such
+    part its row. Prints progress every ``progress_every`` snaps (0: never)
+    and after the last. Returns the number of snaps."""
+    positions = sorted(set[int]().union(*(part.todo for part in parts)))
+    pictures = read_ahead(
+        None if locator.nothing_to_crop(*snaps[i][:3]) else snaps[i][0] for i in positions
+    )
+    for n, (i, image) in enumerate(zip(positions, pictures, strict=True), 1):
+        crop = locator.locate(*snaps[i][:3], image)
+        for part in parts:
+            if i in part.todo:
+                part.rows[i] = part.command.row(part.clf, snaps[i], crop, image)
+        if progress_every and (n % progress_every == 0 or n == len(positions)):
+            print(f"  {n}/{len(positions)} classified")
+    return len(positions)
+
+
+def _no_checkpoint(command: SessionInference[Any], model: Path, *, alone: bool) -> str:
+    tag = f"[{command.tag}]"
+    return (
+        f"{tag} checkpoint not found: {model}\n"
+        f"{' ' * len(tag)} train one (`{command.train_command}`) and copy its best.pt here"
+        f"{', or pass --model <path>' if alone else ''}."
+    )
+
+
 def _row_head(
     path: Path, track_id: int, snap_index: int, box: Box | None, source: str | None
-) -> dict[str, Any]:
+) -> Row:
     return {
         "track_id": track_id,
         "snap_index": snap_index,
@@ -548,7 +626,7 @@ def _as_box(value: Any) -> Box | None:
     return (int(value[0]), int(value[1]), int(value[2]), int(value[3]))
 
 
-def _saved_rows(path: Path) -> dict[tuple[int, int], dict[str, Any]] | None:
+def _saved_rows(path: Path) -> dict[tuple[int, int], Row] | None:
     """A per-image file's rows by ``(track_id, snap_index)``, or ``None``
     when there is no readable file."""
     data = read_json(path)

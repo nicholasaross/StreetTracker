@@ -236,6 +236,46 @@ def test_extract_crops_from_synthetic_session(tmp_path: Path) -> None:
     assert all((out / s["path"]).exists() for s in manifest["samples"])
 
 
+def test_extract_crops_cuts_each_crop_from_its_own_snap(tmp_path: Path) -> None:
+    """The snaps are opened ahead of the cutting, and one can't be read."""
+    import cv2
+
+    sess = tmp_path / "session_t"
+    sess.mkdir()
+    grey = {(1, 1): 40, (1, 2): 80, (2, 1): 120, (2, 2): 160, (3, 1): 200, (3, 2): 240}
+    for (track, n), level in grey.items():
+        picture = np.full((300, 400, 3), level, np.uint8)
+        cv2.imwrite(str(sess / f"vehicle_{track}_main_{n}.jpg"), picture)
+    (sess / "vehicle_2_main_1.jpg").write_bytes(b"")
+    hint = [60, 40, 200, 180]
+    (sess / "session_t_data.json").write_text(
+        json.dumps(
+            [
+                {"track_id": t, "main_snaps": [1, 2], "main_snap_bboxes": [hint, hint]}
+                for t in (1, 2, 3)
+            ]
+        )
+    )
+    (sess / "session_t_meta.json").write_text(json.dumps({"frame_size": [640, 360]}))
+    plates = {1: "AB12CDE", 2: "CD34EFG", 3: "EF56GHJ"}
+    (sess / "session_t_dvsa_labels.json").write_text(
+        json.dumps(
+            {"labels": {plate: {"make": "Ford", "track_ids": [t]} for t, plate in plates.items()}}
+        )
+    )
+
+    out = tmp_path / "uk_crops"
+    assert extract_crops([sess], out, min_cars_per_make=1)["n_crops"] == 5
+    seen = {}
+    for sample in json.loads((out / "manifest.json").read_text())["samples"]:
+        _make_and_plate, _session, _label, track, n = Path(sample["path"]).stem.split("_")
+        assert sample["car"] == plates[int(track)]
+        with Image.open(out / sample["path"]) as im:
+            seen[int(track), int(n)] = int(np.asarray(im.convert("L")).max())
+    assert seen.keys() == grey.keys() - {(2, 1)}
+    assert all(abs(level - grey[key]) < 5 for key, level in seen.items())
+
+
 def test_extract_crops_drops_makes_below_threshold(tmp_path: Path) -> None:
     sess = tmp_path / "session_t"
     sess.mkdir()

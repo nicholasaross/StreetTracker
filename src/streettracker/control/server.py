@@ -120,6 +120,7 @@ ALLOWED_JOB_KINDS = frozenset(
         "dvsa-apply",
         "vehicles",
         "people",
+        "classify",
         "makemodel",
         "bodytype",
         "colour",

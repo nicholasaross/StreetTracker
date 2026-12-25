@@ -493,6 +493,47 @@ def test_hint_mode_locates_without_pixels(tmp_path: Path) -> None:
     assert loc.unguarded(3, 1) == got
 
 
+def test_a_snap_known_to_give_no_crop_need_not_be_opened(tmp_path: Path) -> None:
+    sess = _street(tmp_path)
+    per_snap = _van_and_mover()
+    per_snap[2] = [_VAN]  # track 3: only the stopped van, which it is passing
+    per_snap[3] = []  # track 4: no vehicle at all
+    _warm_cache(sess, per_snap)
+    loc = SnapVehicleLocator(sess, "fullframe")
+    known = [loc.nothing_to_crop(_snap_path(sess, track), track, 1) for track in range(1, 6)]
+    assert known == [False, False, True, True, False]
+
+    # The answer locate gives with the pixels, and the snaps still count.
+    full = SnapVehicleLocator(sess, "fullframe")
+    for track, nothing in enumerate(known, 1):
+        path = _snap_path(sess, track)
+        box, source = full.locate(path, track, 1, _IMG)
+        assert (box is None) is nothing
+        assert loc.locate(path, track, 1, None if nothing else _IMG) == (box, source)
+    assert loc.settle() == full.settle() == []
+    assert (loc.n_refused, loc.n_left_without) == (full.n_refused, full.n_left_without) == (2, 1)
+    assert dict(loc.source_counts) == dict(full.source_counts) == {"trajectory": 3, "none": 2}
+
+
+def test_a_snap_must_be_opened_unless_its_boxes_say_otherwise(tmp_path: Path) -> None:
+    sess = _street(tmp_path)
+    loc = SnapVehicleLocator(sess, "fullframe")
+    assert loc.nothing_to_crop(_snap_path(sess, 3), 3, 1) is False  # no boxes cached
+
+    _warm_cache(sess, [[]] * 5)
+    _snap_path(sess, 3).write_bytes(b"")
+    loc = SnapVehicleLocator(sess, "fullframe")
+    assert loc.nothing_to_crop(_snap_path(sess, 2), 2, 1) is True
+    assert loc.nothing_to_crop(_snap_path(sess, 3), 3, 1) is False  # not readable any more
+
+
+def test_in_hint_mode_a_snap_with_no_hint_need_not_be_opened(tmp_path: Path) -> None:
+    sess = _street(tmp_path, records={2: {"main_snap_bboxes": [None]}})
+    loc = SnapVehicleLocator(sess, "hint")
+    assert loc.nothing_to_crop(_snap_path(sess, 1), 1, 1) is False
+    assert loc.nothing_to_crop(_snap_path(sess, 2), 2, 1) is True
+
+
 def test_plate_mode_cannot_locate_without_pixels(tmp_path: Path) -> None:
     sess = _street(tmp_path)
     with pytest.raises(ValueError, match="plate mode needs the pixels"):

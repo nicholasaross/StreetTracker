@@ -16,8 +16,8 @@ next), so the lane model only matters for *other* concurrent work.
 Shipped playbooks are pure job-chains:
 
 * **enrich** — ``alpr-run`` → ``dvsa-label`` → ``dvsa-apply`` → ``vehicles`` →
-  ``makemodel`` → ``bodytype`` → ``colour`` → ``people`` on one pulled session
-  (the documented enrichment order).
+  ``classify`` → ``people`` on one pulled session (the documented enrichment
+  order).
 * **build-train** — ``makemodel-build-uk`` → ``makemodel-train-uk``.
 * **rescore** — ``alpr-rescore`` → ``dvsa-label`` → ``dvsa-apply`` →
   ``vehicles`` on every session whose plate reads still carry the pre-2026-09-28
@@ -318,9 +318,7 @@ def enrich_steps(session_dir: str) -> list[Step]:
         Step("DVSA make/model lookup", job=JobSpec("dvsa-label", [session_dir])),
         Step("Apply DVSA labels", job=JobSpec("dvsa-apply", [session_dir])),
         Step("Per-vehicle aggregation", job=JobSpec("vehicles", [session_dir])),
-        Step("Make/model classifier", job=JobSpec("makemodel", [session_dir])),
-        Step("Body-type classifier", job=JobSpec("bodytype", [session_dir])),
-        Step("Colour classifier", job=JobSpec("colour", [session_dir])),
+        Step("Make, body type and colour", job=JobSpec("classify", [session_dir])),
         Step("People enrichment", job=JobSpec("people", [session_dir])),
     ]
 
@@ -644,7 +642,7 @@ def reinfer_steps(ctx: PlaybookContext) -> list[Step]:
 
 
 #: The classifier commands the stationary-vehicle guard shapes, in the
-#: order the enrich playbook runs them, with the step labels' names.
+#: order ``classify`` takes them, with the step labels' names.
 GUARDED_COMMANDS = {"makemodel": "Make/model", "bodytype": "Body type", "colour": "Colour"}
 
 

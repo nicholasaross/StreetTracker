@@ -423,7 +423,7 @@ def compare(  # noqa: C901
 ) -> dict[str, Any]:
     """Run the head-to-head and return the report dict (see module doc)."""
 
-    from streettracker.analysis.snap_assets import discover_vehicle_snaps, read_image
+    from streettracker.analysis.snap_assets import discover_vehicle_snaps, read_ahead
     from streettracker.analysis.vehicle_locator import SnapVehicleLocator, VehicleBoxCache
 
     exclude = excluded_cars(
@@ -495,7 +495,8 @@ def compare(  # noqa: C901
     cur_sess: str | None = None
     locs: dict[str, SnapVehicleLocator] = {}
     t0 = time.time()
-    for i, (sess, path, tid, n) in enumerate(work, 1):
+    pictures = read_ahead(path for _sess, path, _tid, _n in work)
+    for i, ((sess, path, tid, n), image) in enumerate(zip(work, pictures, strict=True), 1):
         if sess != cur_sess:  # work is session-ordered: one set of locators at a time
             for loc in locs.values():
                 loc.close()
@@ -511,7 +512,6 @@ def compare(  # noqa: C901
                 for mode in modes
             }
             cur_sess = sess
-        image = read_image(path)
         if image is not None:
             boxes = {mode: loc.locate(path, tid, n, image)[0] for mode, loc in locs.items()}
             for name, clf in contenders.items():

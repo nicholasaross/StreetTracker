@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -171,6 +172,36 @@ def test_compare_scores_each_model_with_its_own_crops(tmp_path: Path) -> None:
     # Production-on-clean-crops vs as-deployed gets its own paired CI.
     clean = report["production_clean_crop_delta"]
     assert clean["ci95"][0] <= clean["clean_minus_deployed"] <= clean["ci95"][1]
+
+
+def test_compare_scores_every_snap_on_its_own_picture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The snaps are opened ahead of the models. Here a car's make can be
+    read off its picture, so a snap scored on another's would be wrong."""
+    out = tmp_path / "output"
+    sd = _session(out)
+    for i, (_car, make) in enumerate(_CARS):
+        for n in (1, 2):
+            paint = (200, 40, 40) if make == "FORD" else (40, 40, 200)
+            Image.new("RGB", (400, 300), paint).save(sd / f"vehicle_{i + 1}_main_{n}.jpg")
+    (sd / "vehicle_1_main_2.jpg").write_bytes(b"")  # and one that can't be read
+
+    def redder_is_a_ford(_net: MakeModelNet, crop: Any) -> dict[str, Any]:
+        return {"make": crop.mean(dim=(2, 3))[:, [2, 0]]}  # AUDI by its blue, FORD by its red
+
+    monkeypatch.setattr(MakeModelNet, "forward", redder_is_a_ford)
+    (tmp_path / "run").mkdir()
+    report = compare(
+        _corpus(tmp_path),
+        _ckpt(tmp_path / "run" / "best.pt", ["AUDI", "FORD"], crop_mode="plate"),
+        _ckpt(tmp_path / "prod.pt", ["AUDI", "FORD"]),
+        output_root=out,
+        val_frac=0.5,
+        vehicle_detector=_stub_detector,
+    )
+    assert [row["track_acc"] for row in report["rows"]] == [1.0, 1.0, 1.0]
+    assert [row["coverage"] for row in report["rows"]] == [1.0, 1.0, 1.0]
 
 
 def test_main_requires_leakage_guard_then_writes_report(

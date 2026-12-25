@@ -116,6 +116,11 @@ COMMANDS: tuple[Command, ...] = (
         "streettracker.analysis.makemodel.training:main",
     ),
     Command(
+        "classify",
+        "make, body type and colour of a session's snaps, in one pass",
+        "streettracker.analysis.makemodel.classify:main",
+    ),
+    Command(
         "makemodel",
         "classify make/model on a session's snaps (writes _makemodel.json)",
         "streettracker.analysis.makemodel.infer:main",

@@ -18,8 +18,8 @@ Design choices that keep this layer trustworthy and easy to test:
 
 The exact line formats parsed here are emitted (with ``flush=True``) by the
 respective CLIs: ``cli/alpr_run.py``, ``analysis/makemodel/session_infer.py``
-(makemodel, bodytype and colour), ``analysis/makemodel/uk_dataset.py`` (build +
-train), ``cli/pull.py`` and ``cli/dvsa_label.py``.
+(classify, makemodel, bodytype and colour), ``analysis/makemodel/uk_dataset.py``
+(build + train), ``cli/pull.py`` and ``cli/dvsa_label.py``.
 """
 
 from __future__ import annotations
@@ -152,19 +152,20 @@ class BatchParser(ProgressParser):
 
 
 # ----------------------------------------------------------------------
-# Classifier inference: makemodel, bodytype, colour
+# Classifier inference: classify, makemodel, bodytype, colour
 # ----------------------------------------------------------------------
 
-# "  100/2000 classified", printed by SessionInference.main in
-# analysis/makemodel/session_infer.py for all three commands. Anchored at
-# both ends: the commands' closing line also holds the word ("[makemodel] 40
+# "  100/2000 classified", printed by run_commands in
+# analysis/makemodel/session_infer.py for all four commands. Anchored at
+# both ends: makemodel's closing line also holds the word ("[makemodel] 40
 # tracks classified, 37 above conf 0.4 ...") and is not a progress line.
 _CLASSIFIED_RE = re.compile(r"^(\d+)\s*/\s*(\d+)\s+classified$")
 
 
 class ClassifyParser(ProgressParser):
-    """``makemodel``, ``bodytype`` and ``colour`` print ``N/total classified``
-    as they go, then a closing line that sums the run up.
+    """``makemodel``, ``bodytype`` and ``colour``, and ``classify``, which is
+    all three in one pass, print ``N/total classified`` as they go, then a
+    closing line that sums the run up.
 
     Until 2026-11 nothing here matched that line (``makemodel`` was given the
     batch parser, which wants ``[batch] N/total done``; the other two had no
@@ -470,6 +471,7 @@ _PARSERS: dict[str, type[ProgressParser]] = {
     "alpr-run": BatchParser,
     # alpr-rescore prints "[batch] N/total done" -- the batch format.
     "alpr-rescore": BatchParser,
+    "classify": ClassifyParser,
     "makemodel": ClassifyParser,
     "bodytype": ClassifyParser,
     "colour": ClassifyParser,

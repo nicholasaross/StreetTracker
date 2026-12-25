@@ -272,9 +272,7 @@ def test_enrich_steps_chain() -> None:
         "dvsa-label",
         "dvsa-apply",
         "vehicles",
-        "makemodel",
-        "bodytype",
-        "colour",
+        "classify",  # make, body type and colour, in one pass
         "people",
     ]
     assert "--ghost-mask" in steps[0].job.args  # type: ignore[union-attr]

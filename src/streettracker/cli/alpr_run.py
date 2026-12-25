@@ -40,6 +40,9 @@ from streettracker.analysis.snap_assets import (
     load_done_bbox_index as _load_done_bbox_index,
 )
 from streettracker.analysis.snap_assets import (
+    read_ahead,
+)
+from streettracker.analysis.snap_assets import (
     resolve_bbox_hint as _resolve_bbox_hint,
 )
 from streettracker.analysis.snap_assets import (
@@ -292,7 +295,10 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
         print(f"[alpr] running pipeline: {runner.name}")
         crop_dir = crops_root / runner.name
         start = time.perf_counter()
-        for i, (image_path, tid, snap_index, cls) in enumerate(snaps, 1):
+        pictures = read_ahead(path for path, *_ in snaps)
+        for i, ((image_path, tid, snap_index, cls), image) in enumerate(
+            zip(snaps, pictures, strict=True), 1
+        ):
             if args.hint_lookahead > 0:
                 hint = _resolve_bbox_hint_window(
                     image_path,
@@ -311,6 +317,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
                 snap_index,
                 cls,
                 crop_dir,
+                image=image,
                 bbox_hint=hint,
                 ghost_rects=ghost_rects,
                 ghost_source_size=ghost_src,

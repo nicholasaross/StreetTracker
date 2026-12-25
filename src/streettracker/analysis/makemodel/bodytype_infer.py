@@ -73,7 +73,7 @@ def aggregate_by_track(
     return aggregate_top_one(per_image_rows, conf_threshold, field="body_type")
 
 
-class _BodyTypeInference(TopOneInference[BodyTypeClassifier]):
+class BodyTypeInference(TopOneInference[BodyTypeClassifier]):
     tag = "bodytype"
     classifier = BodyTypeClassifier
     train_command = "makemodel-train-uk ... --target body_type"
@@ -89,7 +89,7 @@ class _BodyTypeInference(TopOneInference[BodyTypeClassifier]):
 
 def main(argv: list[str] | None = None) -> int:
     """CLI entry: ``streettracker bodytype <session_dir>``."""
-    return _BodyTypeInference().main(argv)
+    return BodyTypeInference().main(argv)
 
 
 if __name__ == "__main__":

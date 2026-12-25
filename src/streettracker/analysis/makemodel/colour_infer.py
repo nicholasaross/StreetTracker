@@ -72,7 +72,7 @@ def aggregate_by_track(
     )
 
 
-class _ColourInference(TopOneInference[ColourClassifier]):
+class ColourInference(TopOneInference[ColourClassifier]):
     tag = "colour"
     classifier = ColourClassifier
     source_field = "colour_source"
@@ -89,7 +89,7 @@ class _ColourInference(TopOneInference[ColourClassifier]):
 
 def main(argv: list[str] | None = None) -> int:
     """CLI entry: ``streettracker colour <session_dir>``."""
-    return _ColourInference().main(argv)
+    return ColourInference().main(argv)
 
 
 if __name__ == "__main__":
