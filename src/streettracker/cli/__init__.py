@@ -16,6 +16,7 @@ import os
 import sys
 
 from streettracker.cli.commands import find_command, render_help
+from streettracker.common.full_speed import run_at_full_speed
 
 _HELP = render_help()
 
@@ -57,6 +58,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[streettracker] unknown subcommand: {head}", file=sys.stderr)
         _print_help()
         return 2
+    run_at_full_speed()
     return command.load()(rest)
 
 

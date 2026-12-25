@@ -9,6 +9,22 @@ still reads as a build log ("Phase 1 shipped", "Phase 2 in progress"). Both phas
 complete. Both apps now start at logon as the scheduled tasks `StreetTrackerShowcase` and
 `StreetTrackerControlPanel`.
 
+**Fast cores (2026-12-25).** Windows 11 runs whatever a service starts on the processor's
+efficiency cores. That covers both apps, which Task Scheduler starts, and the panel's jobs.
+The same work then takes about twice as long. Every `streettracker` command now tells Windows
+not to save power on it as it starts (`common/full_speed.py`). Measured on 60 snaps, with the
+commands started by a service as the panel's jobs are:
+
+| | Before | After | By hand |
+| --- | --- | --- | --- |
+| `alpr-run`, snaps a second | 3.1 | 5.7 | 4.7 |
+| `makemodel` (cars already found) | 9.7 | 20.8 | 20.7 |
+| `colour` | 11.5 | 24.1 | 24.1 |
+| Showcase start-up | 53 s | 30 s | |
+
+Low priority isn't the cause: a process that a service started at normal priority was slowed
+just the same. A child process doesn't inherit the setting, so each has to ask for itself.
+
 ## Showcase website
 
 `streettracker showcase` serves a local website (`src/streettracker/web/`:

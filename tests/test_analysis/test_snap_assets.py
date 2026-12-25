@@ -24,6 +24,7 @@ from streettracker.analysis.snap_assets import (
     resolve_bbox_hint,
     resolve_bbox_hint_window,
     scale_bbox,
+    snap_rate,
 )
 
 
@@ -371,3 +372,8 @@ def test_read_image_returns_none_when_imread_raises(
 
     monkeypatch.setattr(cv2, "imread", _raising_imread)
     assert read_image(sess / "empty.jpg") is None
+
+
+def test_snap_rate_reads_as_a_sentence() -> None:
+    assert snap_rate(9347, 411.6) == "9347 snaps in 412 s (22.7 a second)"
+    assert snap_rate(3, 0.0).startswith("3 snaps in 0 s (")  # too quick to time

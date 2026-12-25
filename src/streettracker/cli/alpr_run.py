@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from collections import defaultdict
 from pathlib import Path
 
@@ -43,6 +44,9 @@ from streettracker.analysis.snap_assets import (
 )
 from streettracker.analysis.snap_assets import (
     resolve_bbox_hint_window as _resolve_bbox_hint_window,
+)
+from streettracker.analysis.snap_assets import (
+    snap_rate as _snap_rate,
 )
 from streettracker.common.fileio import atomic_write_text
 from streettracker.common.recover import needs_recovery, not_finalised_reason
@@ -287,6 +291,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
     for runner in pipelines:
         print(f"[alpr] running pipeline: {runner.name}")
         crop_dir = crops_root / runner.name
+        start = time.perf_counter()
         for i, (image_path, tid, snap_index, cls) in enumerate(snaps, 1):
             if args.hint_lookahead > 0:
                 hint = _resolve_bbox_hint_window(
@@ -319,6 +324,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
                 print(f"  [{runner.name}] {image_path.name}: skipped (empty file)")
             elif result.error:
                 print(f"  [{runner.name}] {image_path.name}: ERROR {result.error}")
+        print(f"[alpr] {runner.name}: {_snap_rate(len(snaps), time.perf_counter() - start)}")
 
     session_label = session_dir.name
 

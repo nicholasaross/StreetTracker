@@ -236,6 +236,11 @@ publishes `makemodel-<run>`.
   `StreetTrackerShowcase` and `StreetTrackerControlPanel`. Check the task before launching a
   second copy. New data needs `POST /api/refresh` on the showcase; a code change needs a task
   restart, and restarting the panel kills its running jobs.
+- **Windows slows down what a service starts.** Anything begun by Task Scheduler or WMI runs on
+  the PC's efficiency cores, at about half speed, whatever its priority. Every `streettracker`
+  command asks for the fast cores as it starts (`common/full_speed.py`). Children don't inherit
+  that, so any other script started that way must call it too. The image commands print their
+  snaps per second at the end: compare that with a run by hand before blaming the code.
 - **Never run `alpr-run` on the Orin.** The live tracker uses all of it; pull to the dev box.
 - **Size the test set before trusting a rate.** A make@1 figure needs more than about 200
   held-out cars.
