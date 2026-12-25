@@ -25,6 +25,11 @@ commands started by a service as the panel's jobs are:
 Low priority isn't the cause: a process that a service started at normal priority was slowed
 just the same. A child process doesn't inherit the setting, so each has to ask for itself.
 
+The first real enrich with it took 59.8 minutes for 8,083 snaps, about 1.8 times faster than a
+typical one before. Its timings, and what still slows it down, are in
+[`history/project.md`](history/project.md#timings-of-an-enrich-2026-12-25). One cause is Task
+Scheduler's low *disk* priority, which the panel's jobs do inherit.
+
 ## Showcase website
 
 `streettracker showcase` serves a local website (`src/streettracker/web/`:

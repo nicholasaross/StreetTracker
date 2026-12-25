@@ -28,7 +28,7 @@ that matches the task before starting.
 and append the dated account (numbers, method, what it replaced) to the matching file in
 `docs/history/`. Don't add a correction under an old claim here: replace the claim.
 
-## Current state (2026-12-01)
+## Current state (2026-12-25)
 
 ### Live on the Orin
 
@@ -44,8 +44,7 @@ and append the dated account (numbers, method, what it replaced) to the matching
   its 1,276 finalised tracks in `_data.json`.
 - **The live session is `session_20261225_162805`**, the first since June to start with the clocks
   locked, and the first whose `_meta.json` will hold `device_clocks` and `frames_dropped`.
-  Every session before it has been pulled. They are enriched up to `session_20261217_074836`;
-  `session_20261221_162917` still has to be.
+  Every session before it has been pulled and enriched.
 - **Config.** `vehicle_classes = [0,1,2,3,5,7,16]` (person, bicycle, car, motorcycle, bus, truck,
   dog). The snap gate is the road polygon with six triggers, plus pipeline mode (400 ms, 15 per
   track) with per-direction bands. The live block is under
@@ -249,7 +248,10 @@ publishes `makemodel-<run>`.
   the PC's efficiency cores, at about half speed, whatever its priority. Every `streettracker`
   command asks for the fast cores as it starts (`common/full_speed.py`). Children don't inherit
   that, so any other script started that way must call it too. The image commands print their
-  snaps per second at the end: compare that with a run by hand before blaming the code.
+  snaps per second at the end: compare that with a run by hand before blaming the code. A
+  panel enrich of 8,083 snaps took 59.8 minutes on 2026-12-25: `alpr-run` 5.8 a second,
+  `makemodel` 8.7, `bodytype` and `colour` 14
+  ([where the time goes](docs/history/project.md#timings-of-an-enrich-2026-12-25)).
 - **Never run `alpr-run` on the Orin.** The live tracker uses all of it; pull to the dev box.
 - **Size the test set before trusting a rate.** A make@1 figure needs more than about 200
   held-out cars.
@@ -474,7 +476,7 @@ sees them. Either run from PowerShell / cmd, or prefix with
 
 ## Tests and CI
 
-Tests at HEAD (2026-11-15): **about 1,930 passing on the dev box, on Python 3.10.**
+Tests at HEAD (2026-12-25): **about 2,030 passing on the dev box, on Python 3.10.**
 CI runs them in two jobs: `test` (no torch; the 9 torch-gated classifier modules
 skip there) and `test-torch` (the `test_makemodel` directory, which holds those 9
 modules among its 203 tests, on CPU wheels). CI also

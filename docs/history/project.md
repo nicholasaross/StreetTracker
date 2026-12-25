@@ -645,3 +645,64 @@ Found on the way, and not fixed: the same queue drops frames when
 `streettracker batch` reads a video file faster than the detector can follow (58
 of 120 in a test at three times the detector's speed), although `FileSource`
 promises every frame. `frames_dropped` now shows it.
+
+## Timings of an enrich (2026-12-25)
+
+The first enrich on the PC's fast cores, `session_20261221_162917`, was recorded while the
+panel ran it: 8,083 vehicle snaps in 59.8 minutes.
+
+| Step | Time | Per snap | Processor | Graphics card |
+| --- | --- | --- | --- | --- |
+| `alpr-run` | 23.5 min | 173 ms | 2.2 cores, the busiest thread at 93 % | 51 % busy at 810 MHz |
+| `makemodel` | 15.8 min | 115 ms | 1 core, 95 % | 50 % busy at 1,410 MHz |
+| `bodytype` | 9.7 min | 72 ms | 1 core, 89 % | 33 % busy at 210 MHz |
+| `colour` | 9.7 min | 72 ms | 1 core, 89 % | 35 % busy at 210 MHz |
+| The other four | 1.1 min | | | |
+
+The four image steps took 436 ms a snap. A typical earlier enrich took 777 ms (the median of
+six since November, from the dates of the files they wrote), and the one on 21 December
+1,707 ms. So this one ran 1.8 times faster than usual and 3.9 times faster than the last. Why
+21 December was so much slower than the others is still only partly explained.
+
+**Where the time goes.** One thread does nearly everything, one snap at a time, and the
+graphics card waits for it. The parts, timed in the real commands on a copy of 150 of the
+snaps:
+
+| Milliseconds a snap | `alpr-run` | `makemodel` | `bodytype` | `colour` |
+| --- | --- | --- | --- | --- |
+| Open the 4K picture | 35 | 29 | 29 | 29 |
+| Find the cars in it | 72 | 50 | | |
+| Find, save and read the plate | 43 | | | |
+| Classify the car | | 14 | 7 | 7 |
+| The whole snap, in this test | 151 | 93 | 37 | 38 |
+| The whole snap, in the real run | 173 | 115 | 72 | 72 |
+
+The real run is slower than the test, for two reasons:
+
+- **The graphics card saves power.** `bodytype` and `colour` give it so little to do that it
+  stayed at its idle clock from start to end. A crop takes about 25 ms there and 8 ms at a
+  working clock. The other two steps slow down with the clock as well: `alpr-run` took 187 ms a
+  snap in its slowest-clocked quarter and 166 in its fastest.
+- **The jobs read the disk at low priority.** Task Scheduler gives the panel a low disk priority
+  and its jobs inherit it. `cv2.imread` reads a snap in some 280 pieces of 4 KB, and at low
+  priority that takes 9 ms longer on the same snaps, and up to 20 on snaps not read for days.
+  Reading the file in one go costs nothing extra. `alpr-run` and `makemodel` already do, because
+  Ultralytics replaces `cv2.imread` once it is loaded; `bodytype` and `colour` never load it.
+
+`bodytype` and `colour` also open every snap, although 36 % have no car to classify. The
+vehicle boxes that `makemodel` saved already say which (`SnapVehicleLocator.locate_cached`).
+
+**What it could take.** Measured on snaps nobody had read that day, at the panel's priorities,
+with four threads opening the pictures ahead:
+
+| Milliseconds a snap | Now | Opened ahead |
+| --- | --- | --- |
+| `colour` alone | 72 | 15 |
+| All three classifiers in one pass, finding the cars once | 259 | 80 |
+
+The card then works at 1,920 MHz. (The 80 ms is from a session where 85 % of the snaps have a
+car, against 64 % here.) With `alpr-run` opening its pictures ahead too (151 → 103 ms in the
+December review's test), the same enrich should take about half an hour and write the same
+results.
+
+The recorder and the tests are in `runs/perf/` on the dev box, with a README.
