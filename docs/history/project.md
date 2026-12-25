@@ -760,3 +760,21 @@ them empty files, so no saved result changes.
 
 **Left.** `alpr-run` and `classify` still search every snap for vehicles separately (item 14 of
 the review, not approved).
+
+## Small fixes from the December review (2026-12-25)
+
+- **Plate-reading times.** `alpr-run` recorded `pipeline_ms` 0 for every snap without a plate (44 %
+  of `session_20261221_162917`), because the timer only took its reading on leaving the block those
+  snaps return from. It now gives the time so far. Don't average `pipeline_ms` over a session read
+  before this without leaving out the zeros. It covers masking, detection and reading, not opening
+  the picture.
+- **The Orin's hourly snap clean-up** listed every file of every session ever recorded: 2.1 s for
+  1.03 million snaps on the PC, not timed on the Orin. It now remembers, in memory, each folder that
+  held no 4K snap and lists it again only when the folder's date changes. It never goes by a
+  session's age, because snaps left from before a week with the Orin off still have to be deleted.
+- **The panel's start-up line** always said "0 snaps": it asked for a total that doesn't exist.
+- **The panel's recommendation cards** had dead buttons promising "one-click actions in Phase 2".
+  They now name the playbook that does the job.
+- **Descriptions** at the top of the panel's modules, the snapshotter and the showcase brought up to
+  date. A showcase refresh takes about 20 s, not 60-90 s (68 sessions, 4,694 cars: 28 s for the
+  first build, then 19 and 21 s).

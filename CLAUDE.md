@@ -485,7 +485,7 @@ sees them. Either run from PowerShell / cmd, or prefix with
 
 ## Tests and CI
 
-Tests at HEAD (2026-12-25): **about 2,055 passing on the dev box, on Python 3.10.**
+Tests at HEAD (2026-12-25): **about 2,060 passing on the dev box, on Python 3.10.**
 CI runs them in two jobs: `test` (no torch; the 9 torch-gated classifier modules
 skip there) and `test-torch` (the `test_makemodel` directory, which holds those 9
 modules among its 210 tests, on CPU wheels). CI also

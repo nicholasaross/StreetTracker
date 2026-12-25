@@ -8,7 +8,7 @@ exit classifies the outcome. When a job **fails** — or finishes but trips
 ready-to-paste Claude prompt (``snapshot()["prompt"]``) so the operator can ask
 for help in one copy, without hand-writing the context.
 
-Scope of this slice:
+How it runs them:
 
 * **Per-lane execution.** Two lanes serialise independently: a **GPU lane**
   (alpr / makemodel / build / train / export-engine — they share one device) and
@@ -23,8 +23,9 @@ Scope of this slice:
 * **Process-tree cancel** — ``uv run`` spawns a child python, so cancelling
   uses ``taskkill /T`` on Windows to reap the whole tree.
 
-In-memory only for now (jobs reset on panel restart); on-disk history is a
-follow-up.
+A finished job's snapshot is kept in ``control_jobs.json``
+(:mod:`~streettracker.control.history`), so the list survives a panel restart.
+A job still running when the panel stops is killed with it.
 """
 
 from __future__ import annotations

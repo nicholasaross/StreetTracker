@@ -14,6 +14,7 @@ content-validation paths without ever touching a network.
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
@@ -23,6 +24,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
+from streettracker.device import snapshotter
 from streettracker.device.snapshotter import (
     ReolinkSnapshotter,
     SnapshotStats,
@@ -386,8 +388,6 @@ def test_cleanup_old_snaps_deletes_only_files_older_than_keep_days(
     old = sess / "vehicle_1_main_1.jpg"
     old.write_bytes(b"x")
     old_mtime = time.time() - 10 * 86400
-    import os
-
     os.utime(old, (old_mtime, old_mtime))
     # New: just created
     new = sess / "vehicle_2_main_1.jpg"
@@ -411,8 +411,6 @@ def test_cleanup_old_snaps_zero_keep_days_is_noop(tmp_path: Path) -> None:
     sess.mkdir()
     old = sess / "vehicle_1_main_1.jpg"
     old.write_bytes(b"x")
-    import os
-
     os.utime(old, (time.time() - 365 * 86400, time.time() - 365 * 86400))
     deleted = cleanup_old_snaps(tmp_path, keep_days=0)
     assert deleted == 0
@@ -425,6 +423,125 @@ def test_cleanup_old_snaps_missing_parent_dir_returns_zero(
     """Missing parent dir should not raise; we return 0."""
     deleted = cleanup_old_snaps(tmp_path / "nonexistent", keep_days=7)
     assert deleted == 0
+
+
+def _write_aged(path: Path, days: float) -> None:
+    path.write_bytes(b"x")
+    then = time.time() - days * 86400
+    os.utime(path, (then, then))
+
+
+def _age_folder(folder: Path, days: float = 1) -> None:
+    then = time.time() - days * 86400
+    os.utime(folder, (then, then))
+
+
+@pytest.fixture
+def listed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The names of the session folders the clean-up lists, in order."""
+    names: list[str] = []
+    real = snapshotter._clean_session
+
+    def spy(session_dir: str, cutoff: float) -> tuple[int, bool]:
+        names.append(Path(session_dir).name)
+        return real(session_dir, cutoff)
+
+    monkeypatch.setattr(snapshotter, "_clean_session", spy)
+    return names
+
+
+def test_cleanup_skips_a_folder_with_no_snaps_until_it_changes(
+    tmp_path: Path, listed: list[str]
+) -> None:
+    done = tmp_path / "session_done"
+    done.mkdir()
+    _write_aged(done / "vehicle_1_hq.jpg", 30)
+    _age_folder(done)
+    snapless: dict[str, int] = {}
+    for _ in range(3):
+        assert cleanup_old_snaps(tmp_path, 7, snapless=snapless) == 0
+    assert listed == ["session_done"]
+
+    # An old snap turns up (a restored copy, say): the folder's date moves.
+    _write_aged(done / "vehicle_1_main_1.jpg", 30)
+    assert cleanup_old_snaps(tmp_path, 7, snapless=snapless) == 1
+    assert not (done / "vehicle_1_main_1.jpg").exists()
+
+
+def test_cleanup_keeps_looking_at_a_folder_that_holds_a_snap(
+    tmp_path: Path, listed: list[str]
+) -> None:
+    """However old the folder is: its snaps cross the limit without any change
+    to it, as they do after a week with the Orin off."""
+    sess = tmp_path / "session_old"
+    sess.mkdir()
+    snap = sess / "vehicle_1_main_1.jpg"
+    _write_aged(snap, 5)
+    _age_folder(sess, 5)
+    folder_date = sess.stat().st_mtime_ns
+    snapless: dict[str, int] = {}
+    assert cleanup_old_snaps(tmp_path, 7, snapless=snapless) == 0
+    then = time.time() - 8 * 86400
+    os.utime(snap, (then, then))
+    os.utime(sess, ns=(folder_date, folder_date))  # to the nanosecond: nothing changed
+    assert cleanup_old_snaps(tmp_path, 7, snapless=snapless) == 1
+    assert not snap.exists()
+    assert listed == ["session_old"] * 2
+
+
+def test_cleanup_keeps_looking_after_a_delete_fails(
+    tmp_path: Path, listed: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sess = tmp_path / "session_stuck"
+    sess.mkdir()
+    snap = sess / "vehicle_1_main_1.jpg"
+    _write_aged(snap, 10)
+    _age_folder(sess)
+
+    def refuse(path: str) -> None:
+        raise PermissionError(path)
+
+    snapless: dict[str, int] = {}
+    with monkeypatch.context() as patched:
+        patched.setattr(snapshotter.os, "unlink", refuse)
+        assert cleanup_old_snaps(tmp_path, 7, snapless=snapless) == 0
+    assert cleanup_old_snaps(tmp_path, 7, snapless=snapless) == 1
+    assert not snap.exists()
+
+
+def test_cleanup_goes_on_past_what_it_cannot_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One bad folder, or a file beside the sessions, doesn't end the sweep."""
+    (tmp_path / "a_file.json").write_text("{}")
+    snaps = []
+    for name in ("session_a", "session_b", "session_c"):
+        (tmp_path / name).mkdir()
+        snaps.append(tmp_path / name / "vehicle_1_main_1.jpg")
+        _write_aged(snaps[-1], 10)
+    real = os.stat
+
+    def refuse_first(path: str, *args: object, **kwargs: object) -> os.stat_result:
+        if str(path).endswith("session_a"):
+            raise PermissionError(path)
+        return real(path, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(snapshotter.os, "stat", refuse_first)
+        assert cleanup_old_snaps(tmp_path, 7) == 2
+    assert [snap.exists() for snap in snaps] == [True, False, False]
+
+
+def test_cleanup_does_not_remember_a_folder_that_just_changed(
+    tmp_path: Path, listed: list[str]
+) -> None:
+    """A session that has only just started: its first snap could land without
+    moving the folder's date."""
+    (tmp_path / "session_new").mkdir()
+    snapless: dict[str, int] = {}
+    cleanup_old_snaps(tmp_path, 7, snapless=snapless)
+    cleanup_old_snaps(tmp_path, 7, snapless=snapless)
+    assert listed == ["session_new"] * 2
 
 
 # ----------------------------------------------------------------------
@@ -440,8 +557,6 @@ async def test_run_cleanup_task_invokes_cleanup_periodically(
     sess.mkdir()
     stale = sess / "vehicle_1_main_1.jpg"
     stale.write_bytes(b"x")
-    import os
-
     os.utime(stale, (time.time() - 10 * 86400, time.time() - 10 * 86400))
 
     task = asyncio.create_task(run_cleanup_task(tmp_path, interval_s=0.05, keep_days=1))

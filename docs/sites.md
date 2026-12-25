@@ -6,7 +6,7 @@ the rules that matter in every session; this is the full reference.
 
 Moved from `CLAUDE.md` on 2026-11-11 with the text unchanged, so the control-panel section
 still reads as a build log ("Phase 1 shipped", "Phase 2 in progress"). Both phases are
-complete. Both apps now start at logon as the scheduled tasks `StreetTrackerShowcase` and
+complete, and the dashboard's recommendation cards name the playbook to run. Both apps now start at logon as the scheduled tasks `StreetTrackerShowcase` and
 `StreetTrackerControlPanel`.
 
 **Fast cores (2026-12-25).** Windows 11 runs whatever a service starts on the processor's

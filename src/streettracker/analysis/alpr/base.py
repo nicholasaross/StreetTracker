@@ -123,6 +123,10 @@ class PlateResult:
     detection: PlateDetection | None
     read: PlateRead | None
     crop_path: str | None
+    # Time spent on this snap: masking, finding the plate and reading it. It
+    # includes opening the picture only when the caller passed a path alone;
+    # ``alpr-run`` hands over pictures it has already opened (since 2026-12-25).
+    # Before the same date's fix, every snap without a plate recorded 0.
     pipeline_ms: float
     error: str | None = None
 
@@ -265,14 +269,22 @@ def crop_with_padding(
 
 
 class Timer:
-    """Wallclock context manager. ``with Timer() as t: ...; t.ms``."""
+    """Wallclock context manager. ``with Timer() as t: ...; t.ms``.
 
-    __slots__ = ("_t0", "ms")
+    ``ms`` is the time so far while the block runs, so an early return inside
+    it reads a true figure, and the block's whole time once it has ended."""
+
+    __slots__ = ("_t0", "_t1")
 
     def __enter__(self) -> Timer:
         self._t0 = time.perf_counter()
-        self.ms = 0.0
+        self._t1: float | None = None
         return self
 
     def __exit__(self, *exc: object) -> None:
-        self.ms = (time.perf_counter() - self._t0) * 1000.0
+        self._t1 = time.perf_counter()
+
+    @property
+    def ms(self) -> float:
+        end = time.perf_counter() if self._t1 is None else self._t1
+        return (end - self._t0) * 1000.0

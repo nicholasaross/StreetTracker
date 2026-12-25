@@ -276,23 +276,25 @@
   // ---------- Recommendations ----------
   const RETRAIN_ANS = {recommend:"Recommended", hold:"Not needed", unknown:"Can’t assess yet"};
   const PROMOTE_ANS = {recommend:"Recommended", hold:"Current model is best", unknown:"Can’t compare"};
-  function recCard(r, question, actionLabel, answers){
+  // `playbook` is the PLAYBOOK_DEFS entry that does what the card recommends.
+  function recCard(r, question, playbook, answers){
     if (!r) return "";
     const ans = answers[r.verdict] || r.verdict;
+    const def = PLAYBOOK_DEFS.find(d=>d.name===playbook) || {};
     return `<div class="reccard">
       <div class="rec-top"><b>${esc(question)}</b><span class="recv ${esc(r.verdict)}">${esc(ans)}</span></div>
       <div class="reason">${esc(r.reason)}</div>
-      <button class="btn" disabled title="Becomes a one-click action in Phase 2">${esc(actionLabel)} →</button>
+      <div class="muted" style="font-size:12px">Playbook: <b>${esc(def.label)}</b></div>
     </div>`;
   }
   function recsHtml(local){
     const rec = local.recommendations || {};
     if (!rec.retrain && !rec.promote) return '<div class="empty">no data</div>';
     return `<div class="grid cols2">
-        ${recCard(rec.retrain, "Retrain the model?", "Rebuild corpus & retrain", RETRAIN_ANS)}
-        ${recCard(rec.promote, "Promote a new model?", "Promote best model", PROMOTE_ANS)}
+        ${recCard(rec.retrain, "Retrain the model?", "build-train", RETRAIN_ANS)}
+        ${recCard(rec.promote, "Promote a new model?", "promote", PROMOTE_ANS)}
       </div>
-      <div class="muted" style="margin-top:11px;font-size:12px">These are read-only recommendations in Phase 1 — the buttons become one-click actions in Phase 2.</div>`;
+      <div class="muted" style="margin-top:11px;font-size:12px">To act on one, run its playbook from the Playbooks panel below.</div>`;
   }
 
   // ---------- Local sessions ----------
@@ -356,7 +358,7 @@
         <span><span class="tag stale">Plates v2</span> old read confidence — run the rescore playbook</span>
         <span><span class="tag stale">Plates v1</span> old crop path — re-run to recover R→L reads</span>
         <span><span class="tag">pending</span> not run yet</span>
-        <span class="muted">Pending (grey) steps are the to-do — Phase 2 runs them from here.</span>
+        <span class="muted">Pending (grey) steps are the to-do — the enrich playbook runs them all.</span>
       </div>`;
   }
 

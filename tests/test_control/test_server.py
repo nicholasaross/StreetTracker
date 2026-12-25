@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -69,6 +70,26 @@ async def client(env: dict[str, Path]) -> AsyncIterator[TestClient]:
     )
     async with TestClient(TestServer(app)) as c:
         yield c
+
+
+def test_startup_line_counts_the_snaps_on_disk(env: dict[str, Path]) -> None:
+    """It asked for a total that doesn't exist, so it always said 0 snaps."""
+    (env["out"] / SESSION / "person_2_main_1.jpg").write_bytes(_JPEG)
+    (env["out"] / SESSION / "person_2_main_2.jpg").write_bytes(_JPEG)
+    app = server.build_app(
+        env["out"], runs_dir=env["runs"], model_path=env["model"], background=False
+    )
+    line = server._startup_line(app[server.STATE].local["totals"], "user@orin")
+    assert line == "[control] 1 local sessions, 1 vehicle + 2 people snaps; Orin user@orin"
+
+
+async def test_dashboard_names_only_playbooks_that_exist(client: TestClient) -> None:
+    """Each recommendation card points at a playbook, by name."""
+    page = await (await client.get("/")).text()
+    named = re.findall(r'recCard\(rec\.\w+, "[^"]+", "([^"]+)"', page)
+    assert named == ["build-train", "promote"]
+    assert set(named) <= set(playbooks.PLAYBOOKS)
+    assert "Phase 2" not in page
 
 
 async def test_status_shape(client: TestClient) -> None:
@@ -161,7 +182,7 @@ def test_is_local_classification() -> None:
 
 
 # ----------------------------------------------------------------------
-# Jobs (Phase 2): the routes are tested without spawning real subprocesses.
+# Jobs: the routes are tested without spawning real subprocesses.
 
 
 async def test_status_and_list_include_jobs(client: TestClient) -> None:

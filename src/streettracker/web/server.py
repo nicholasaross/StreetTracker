@@ -11,15 +11,16 @@ Design:
 
 * **Aggregate once, cache in memory.** :func:`build_showcase` +
   :func:`build_stats` read every session under the output root; on the current
-  corpus (~20+ sessions, thousands of cars) a full rebuild is ~60-90 s, not the
-  ~1-2 s this once was. (:func:`build_stats` keeps each session's tally until
-  that session's files change, so its share of a later refresh is small; the
-  car gallery is still rebuilt in full.) The result is cached in a :class:`_State` holder on the
-  app. ``POST /api/refresh`` re-aggregates *in place* (so we never mutate the
-  app mapping after start, which aiohttp deprecates) to pick up newly pulled
-  sessions. Because that rebuild is slow, the refresh handler runs it in a
-  worker thread (:meth:`_State.reaggregate_async`) and publishes the finished
-  view atomically, so the site keeps serving cached pages meanwhile; a lock
+  corpus (68 sessions, 4,700 cars) a refresh takes about 20 s and the first
+  build after a start about 30 s (measured 2026-12-25): :func:`build_stats`
+  keeps each session's tally until that session's files change, but the car
+  gallery is rebuilt in full every time. The result is cached in a
+  :class:`_State` holder on the app. ``POST /api/refresh`` re-aggregates
+  *in place* (so we never mutate the app mapping after start, which aiohttp
+  deprecates) to pick up newly pulled sessions. Because that rebuild is slow,
+  the refresh handler runs it in a worker thread
+  (:meth:`_State.reaggregate_async`) and publishes the finished view
+  atomically, so the site keeps serving cached pages meanwhile; a lock
   serialises concurrent refreshes. Startup still rebuilds synchronously (no
   event loop yet).
 * **Metadata merged per request.** The (small) plate-keyed metadata file is
@@ -128,7 +129,7 @@ class _State:
     _last_look: tuple[float, _DiskState] | None = field(default=None, repr=False)
     _look_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     # Serialises refreshes so two overlapping POSTs can't run duplicate
-    # (~60-90 s) rebuilds or publish over each other.
+    # (~20 s) rebuilds or publish over each other.
     _refresh_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
 
     def _merge_map(self) -> dict[str, str]:
@@ -149,7 +150,7 @@ class _State:
         Touches no shared state, so it's safe to run in a worker thread -- it
         can't publish a half-built view. Caller applies the result via
         :meth:`_publish`. The state of the disk is captured *first* so that any
-        file landing during the (~60-90 s) aggregation is seen as staleness on
+        file landing during the (~20 s) aggregation is seen as staleness on
         the next check rather than being silently folded in as up-to-date."""
         built_from = _disk_state(self.output_root)
         cars = build_showcase(self.output_root, merge_map=self._merge_map())
@@ -191,7 +192,7 @@ class _State:
 
     async def reaggregate_async(self) -> None:
         """Rebuild off the event loop so the site stays responsive during the
-        ~60-90 s aggregation: compute in a worker thread, then publish on the
+        ~20 s aggregation: compute in a worker thread, then publish on the
         loop. Serialised so overlapping refreshes don't duplicate the work."""
         async with self._refresh_lock:
             self._publish(await asyncio.to_thread(self._compute))

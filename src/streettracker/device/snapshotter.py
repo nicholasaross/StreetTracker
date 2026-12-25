@@ -23,8 +23,10 @@ Architecture
   fire, so dropping is strictly better than queueing.
 * A periodic :func:`run_cleanup_task` deletes
   ``{session}/{prefix}_<id>_main_<N>.jpg`` files whose mtime is older
-  than ``keep_days``. Cheap (stat-only) -- a 24h session has O(thousands)
-  files, well under a second.
+  than ``keep_days``. Tiles, HQ crops and JSON are kept for good, so the
+  folders only grow: listing every session ever recorded takes seconds (2 s for
+  a million snaps on the dev box; not timed on the Orin). A session with no 4K
+  snap left is therefore not listed again until its folder changes.
 
 Mirrors NanoTracker's ``ReolinkSnapshotter`` (threads) translated to
 asyncio. URL format, JPEG-magic check, and drop-when-saturated
@@ -36,6 +38,8 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+import os
+import stat
 import time
 import urllib.parse
 from collections import deque
@@ -222,28 +226,75 @@ class ReolinkSnapshotter:
         return len(done)
 
 
-def cleanup_old_snaps(parent_dir: Path, keep_days: int) -> int:
+# A folder is only remembered as empty of snaps once it has been still for this
+# long. A file added in the same tick of the disk's clock as the look at the
+# folder would leave its date as it was.
+_SETTLED_S = 60.0
+
+
+def _clean_session(session_dir: str, cutoff: float) -> tuple[int, bool]:
+    """Delete one session's 4K snaps last written before ``cutoff``. Returns
+    how many went, and whether the folder was seen to hold none to start with."""
+    n_deleted = 0
+    empty = True
+    try:
+        with os.scandir(session_dir) as entries:
+            for entry in entries:
+                if "_main_" not in entry.name or not entry.name.endswith(".jpg"):
+                    continue
+                empty = False
+                try:
+                    if entry.stat().st_mtime < cutoff:
+                        os.unlink(entry.path)
+                        n_deleted += 1
+                except OSError:
+                    pass
+    except OSError:
+        empty = False
+    return n_deleted, empty
+
+
+def cleanup_old_snaps(
+    parent_dir: Path, keep_days: int, *, snapless: dict[str, int] | None = None
+) -> int:
     """Best-effort delete of ``*_main_*.jpg`` under ``parent_dir/<session>/``
     older than ``keep_days``. Returns number of files deleted.
 
     Sync function -- callers in async contexts wrap it via
-    :func:`asyncio.to_thread`. Swallows per-file ``OSError`` so one bad
-    path doesn't abort the whole sweep.
+    :func:`asyncio.to_thread`. Swallows ``OSError`` per file and per folder,
+    so one bad path doesn't abort the whole sweep.
+
+    ``snapless`` carries what one sweep learns to the next: the folders that
+    held no 4K snap, each with its modification time then. Adding a file
+    changes that time, so a folder still showing it is skipped. The decision
+    never rests on a session's age: after a week with the Orin off, its old
+    snaps still have to go. Pass the same dict every time; without one, every
+    folder is listed.
     """
     if keep_days <= 0:
         return 0
-    cutoff = time.time() - keep_days * 86400.0
+    if snapless is None:
+        snapless = {}
+    now = time.time()
+    cutoff = now - keep_days * 86400.0
     n_deleted = 0
     try:
-        for snap_path in parent_dir.glob("*/*_main_*.jpg"):
-            try:
-                if snap_path.stat().st_mtime < cutoff:
-                    snap_path.unlink()
-                    n_deleted += 1
-            except OSError:
-                pass
+        names = os.listdir(parent_dir)
     except OSError:
-        pass
+        return 0
+    for name in names:
+        session_dir = os.path.join(parent_dir, name)
+        try:
+            # Read before the listing: a snap landing during it then shows as a change.
+            changed = os.stat(session_dir)
+        except OSError:
+            continue
+        if not stat.S_ISDIR(changed.st_mode) or snapless.get(session_dir) == changed.st_mtime_ns:
+            continue
+        deleted, empty = _clean_session(session_dir, cutoff)
+        n_deleted += deleted
+        if empty and now - changed.st_mtime > _SETTLED_S:
+            snapless[session_dir] = changed.st_mtime_ns
     return n_deleted
 
 
@@ -268,10 +319,13 @@ async def run_cleanup_task(
         interval_s,
         keep_days,
     )
+    snapless: dict[str, int] = {}  # in memory: the first sweep looks at everything
     while True:
         try:
             await asyncio.sleep(interval_s)
-            deleted = await asyncio.to_thread(cleanup_old_snaps, parent_dir, keep_days)
+            deleted = await asyncio.to_thread(
+                cleanup_old_snaps, parent_dir, keep_days, snapless=snapless
+            )
             if deleted:
                 logger.info("[snap] cleanup deleted %d stale snaps", deleted)
         except asyncio.CancelledError:
