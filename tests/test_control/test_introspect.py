@@ -66,6 +66,40 @@ def test_session_info_counts_and_span(tmp_path: Path) -> None:
     assert info.has_people is False
 
 
+@pytest.mark.parametrize(
+    ("processed", "dropped", "share", "slow"),
+    [
+        (9_200, 800, 0.08, True),  # what the free clocks of 2026-06..12 cost
+        (9_700, 300, 0.03, True),
+        (9_900, 100, 0.01, False),
+        (10_000, 0, 0.0, False),
+        (10_000, None, None, False),  # recorded before frames were counted
+        (0, 0, None, False),
+    ],
+)
+def test_session_info_slow_session(
+    tmp_path: Path, processed: int, dropped: int | None, share: float | None, slow: bool
+) -> None:
+    d = _make_session(tmp_path)
+    meta = {"session_label": SESSION, "session_start_unix": 990.0, "frames_processed": processed}
+    if dropped is not None:
+        meta["frames_dropped"] = dropped
+    (d / f"{SESSION}_meta.json").write_text(json.dumps(meta))
+    info = introspect.session_info(d)
+    assert info.missed_share == (None if share is None else pytest.approx(share))
+    assert info.slow is slow
+    assert info.start_unix == 990.0
+
+
+def test_session_info_without_a_meta_file(tmp_path: Path) -> None:
+    """A pull of the session still being recorded has no _meta.json."""
+    d = _make_session(tmp_path)
+    (d / f"{SESSION}_meta.json").unlink()
+    info = introspect.session_info(d)
+    assert (info.missed_share, info.slow) == (None, False)
+    assert info.start_unix == 1000.0  # the first track's
+
+
 def test_session_info_alpr_crop_mode_stamp(tmp_path: Path) -> None:
     d = _make_session(tmp_path)
     (d / f"{SESSION}_alpr_by_track.json").write_text("{}")

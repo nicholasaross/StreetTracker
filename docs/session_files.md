@@ -36,6 +36,12 @@ Session files:
   the 2026-10 deploy on; `common.output.read_trajectories_jsonl`)
 - `{session}_data.json` — array of records, written at session end
 - `{session}_meta.json` — session-level metadata + IR periods + snap_stats.
+  From the 2026-12 code on it also says how the tracker kept up:
+  `frames_dropped` counts the frames the camera sent that the tracker had no
+  time for (`frames_processed` leaves them out, so the share missed is
+  dropped / (processed + dropped)), and `device_clocks` holds the Jetson's GPU
+  clock limits in MHz and its power mode when the session started. Equal
+  limits mean the clocks were locked. Older sessions have neither field.
   `_data.json` / `_meta.json` / `_hourly.json` are written only at a clean
   shutdown; after a power cut or crash, `pull` rebuilds them from
   `_events.jsonl` + the meta embedded in `_summary.html` (or run

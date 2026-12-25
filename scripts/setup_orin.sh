@@ -21,7 +21,8 @@
 #   5. append LD_LIBRARY_PATH + OPENCV_FFMPEG_CAPTURE_OPTIONS exports to
 #      ~/.bashrc so interactive shells and `uv run` find system cuDNN +
 #      cuBLAS plus venv-bundled cuDSS.
-#   6. lock the Orin into max-clock / max-power mode (15W / MAXN).
+#   6. set the 15 W power mode and lock the clocks at the top of its range,
+#      now and at every boot (scripts/systemd/streettracker-clocks.service).
 #   7. verify the full media + ML pipeline.
 #
 # Subcommand flags:
@@ -31,6 +32,11 @@
 #                     wipes the dist-packages symlinks and the systemd
 #                     service then fails with `ModuleNotFoundError: No
 #                     module named 'tensorrt'`.
+#   --clocks-only     Lock the clocks and keep them locked after a reboot
+#                     (step 6 without the power mode).  Run it with sudo
+#                     from an admin account: the streettracker account may
+#                     not install services.  Also locks them again after a
+#                     change of power mode, which frees them.
 #
 # We deliberately do NOT install pycuda or trtexec by hand — Ultralytics'
 # built-in TRT path (`YOLO('best.engine')`) handles engine inference,
@@ -41,11 +47,14 @@ set -euo pipefail
 
 # ---- subcommand parsing ----
 SYMLINKS_ONLY=0
+CLOCKS_ONLY=0
 for arg in "$@"; do
     case "$arg" in
         --symlinks-only) SYMLINKS_ONLY=1 ;;
+        --clocks-only) CLOCKS_ONLY=1 ;;
         -h|--help)
-            sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'
+            # The comment block above, up to the line that isn't one.
+            sed -n '2,${/^#/!q;s/^# \{0,1\}//;p}' "$0"
             exit 0
             ;;
         *)
@@ -108,6 +117,35 @@ link_tensorrt_into_venv() {
     echo "[setup]   WARN: $SYS_TRT_DIR/tensorrt not found (or .venv missing) — engine builds will fail" >&2
     return 1
 }
+
+# ---- clock lock.  jetson_clocks only lasts until the next reboot, so a
+# small systemd unit runs it at every boot.  `restart` rather than `start`,
+# so that running this again after a change of power mode locks them again.
+lock_clocks() {
+    local unit=streettracker-clocks.service gpu low high
+    sudo install -m 644 "scripts/systemd/$unit" "/etc/systemd/system/$unit" || return 1
+    sudo systemctl daemon-reload || return 1
+    sudo systemctl enable "$unit" || return 1
+    sudo systemctl restart "$unit" || return 1
+    for gpu in /sys/class/devfreq/*gpu*; do
+        [[ -d "$gpu" ]] || continue
+        low="$(($(cat "$gpu/min_freq") / 1000000))"
+        high="$(($(cat "$gpu/max_freq") / 1000000))"
+        if [[ $low -eq $high ]]; then
+            echo "[setup]   OK: GPU clock locked at $high MHz"
+        else
+            echo "[setup]   WARN: GPU clock still free, $low to $high MHz: see systemctl status $unit" >&2
+        fi
+    done
+}
+
+if [[ $CLOCKS_ONLY -eq 1 ]]; then
+    echo ""
+    echo "[setup] --clocks-only: locking the clocks, now and at every boot"
+    lock_clocks
+    echo "[setup] Done."
+    exit 0
+fi
 
 if [[ $SYMLINKS_ONLY -eq 1 ]]; then
     echo ""
@@ -176,12 +214,12 @@ else
 fi
 
 echo ""
-echo "[setup] (6/7) locking Orin to max-clock / max-power"
-# nvpmodel -m 0  = MAXN / 15W on Orin Nano 8GB Super (sustained mode).
-# `-m 2` would select MAXN_SUPER (40W) on firmware that exposes it.
-# jetson_clocks  = lock GPU + CPU + EMC at max sustained frequencies.
+echo "[setup] (6/7) setting the power mode and locking the clocks"
+# On the Orin Nano 8GB Super, mode 0 is 15 W: the lowest of three, with the
+# GPU at up to 612 MHz.  1 is 25 W (GPU 918 MHz, but the CPU 1344 instead of
+# 1498 MHz) and 2 is MAXN_SUPER (no cap).
 sudo nvpmodel -m 0 || echo "[setup]   nvpmodel not available (non-Jetson?) — skipping"
-sudo jetson_clocks || echo "[setup]   jetson_clocks not available — skipping"
+lock_clocks || echo "[setup]   WARN: clocks not locked (no sudo for it, or not a Jetson)" >&2
 
 echo ""
 echo "[setup] (7/7) verifying media + ML pipeline"

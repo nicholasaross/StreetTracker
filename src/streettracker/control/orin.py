@@ -43,6 +43,7 @@ from streettracker.cli.pull import (
     human_bytes,
     remote_inventory,
 )
+from streettracker.common.schema import DeviceClocks
 
 __all__ = [
     "DEFAULT_HOST",
@@ -132,11 +133,16 @@ class OrinStatus:
     # invisible -- two of them sat unpulled for days while everything visible
     # got enriched, one of them inside the prune window (2026-07-20).
     sessions: list[RemoteSession] = field(default_factory=list)
+    # Its GPU clock limits now. A reboot unlocks the clocks, and the tracker
+    # then runs slower than the camera without failing at anything, so the
+    # panel has to say so (2026-06-28 to 2026-12 went unnoticed).
+    clocks: DeviceClocks | None = None
     error: str | None = None  # short diagnostic when unreachable
 
     def to_json_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d["sessions"] = [s.to_json_dict() for s in self.sessions]
+        d["clocks_locked"] = self.clocks.locked if self.clocks else None
         return d
 
 
@@ -199,6 +205,9 @@ def parse_session_start(label: str | None) -> float | None:
 # are counted separately so the panel can report both.
 _PROBE = (
     'echo "ACTIVE $(systemctl is-active streettracker.service 2>/dev/null)"; '
+    # Unquoted on purpose: echo puts the two files' lines on one line.
+    "echo GPU $(cat /sys/class/devfreq/*gpu*/min_freq /sys/class/devfreq/*gpu*/max_freq"
+    " 2>/dev/null); "
     "S=$(ls -1 {parent} 2>/dev/null | grep '^session_' | sort | tail -1); "
     'echo "SESSION $S"; '
     'echo "VEH $(find {parent}/"$S" -maxdepth 1 -name \'vehicle_*_main_*.jpg\''
@@ -246,6 +255,7 @@ def orin_live_snapshot(
     session: str | None = None
     veh: int | None = None
     ppl: int | None = None
+    clocks: DeviceClocks | None = None
     sessions: list[RemoteSession] = []
     for line in out.splitlines():
         parts = line.split(maxsplit=1)
@@ -272,6 +282,8 @@ def orin_live_snapshot(
             active = val or None
         elif tag == "SESSION":
             session = val or None
+        elif tag == "GPU":
+            clocks = _parse_clocks(val)
         elif tag in ("VEH", "PPL"):
             try:
                 count: int | None = int(val)
@@ -301,7 +313,17 @@ def orin_live_snapshot(
         vehicle_snaps=veh,
         person_snaps=ppl,
         sessions=sessions,
+        clocks=clocks,
     )
+
+
+def _parse_clocks(text: str) -> DeviceClocks | None:
+    """``"<min Hz> <max Hz>"`` from the probe, or ``None`` if it's anything else."""
+    try:
+        low, high = text.split()
+        return DeviceClocks.from_hz(low, high)
+    except ValueError:
+        return None
 
 
 def pull_preview(

@@ -91,7 +91,7 @@ git clone https://github.com/nicholasaross/StreetTracker.git ~/streettracker
 cd ~/streettracker
 scripts/setup_orin.sh         # idempotent: apt deps + uv + uv sync +
                               # tensorrt symlinks + bashrc LD_LIBRARY_PATH
-                              # + nvpmodel
+                              # + power mode + clock lock
 ```
 
 Handles both JP6 (Ubuntu 22.04 / Py 3.10) and JP7 (Ubuntu 24.04 / Py
@@ -135,6 +135,31 @@ curl http://orin:8080/                          # "no sessions yet" page
 
 Roll back: `sudo -n systemctl disable --now streettracker.service`. SD
 card unchanged; next `enable --now` starts a fresh session.
+
+### Clock lock
+
+The Jetson lowers its CPU, GPU and memory clocks when it isn't busy, and with
+them free the tracker is slower than the camera. `jetson_clocks` locks them at
+the top of the power mode's range, but only until the next reboot or change of
+power mode. `streettracker-clocks.service` runs it at every boot.
+
+`setup_orin.sh` installs that service (step 6). On a device that is already set
+up, run this from the Orin's admin account, because the `streettracker` account
+may not install services:
+
+```bash
+sudo ~streettracker/streettracker/scripts/setup_orin.sh --clocks-only
+```
+
+It locks the clocks at once, without touching the running tracker, and prints
+the GPU's clock. Run it again after changing the power mode with `nvpmodel`.
+
+- **Check:** the panel's Orin card warns while the clocks are free, and each
+  session's `_meta.json` records them (`device_clocks`) with the number of
+  frames the tracker had no time for (`frames_dropped`).
+- **Lock until the next reboot only:** `sudo jetson_clocks`. The live device
+  lets the `streettracker` account run this one without a password.
+- **Undo:** `sudo systemctl disable streettracker-clocks.service`, then reboot.
 
 ## JetPack 7 upgrade plan
 

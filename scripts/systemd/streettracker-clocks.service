@@ -1,0 +1,33 @@
+; systemd unit that locks the Orin's clocks at every boot.
+;
+; The Jetson lowers its CPU, GPU and memory clocks when it isn't busy, and the
+; tracker's short burst of work per frame doesn't keep them up. jetson_clocks
+; locks them at the top of the power mode's range, but only until the next
+; reboot. The reboot of 2026-06-28 cost six months of slow sessions: about 94 ms
+; a frame instead of 62, with the camera sending one every 100 ms.
+;
+; Install it, or lock the clocks again after changing the power mode, from an
+; account that may use sudo for everything:
+;   sudo scripts/setup_orin.sh --clocks-only
+;
+; Undo it:
+;   sudo systemctl disable streettracker-clocks.service    then reboot
+;
+; Its own unit rather than a line in streettracker.service, because it has to
+; run as root and that one's PATH starts with a folder its user can write to.
+
+[Unit]
+Description=Lock the Jetson's clocks for StreetTracker
+Documentation=https://github.com/nicholasaross/StreetTracker
+; nvpmodel.service sets the power mode at boot, and the clock limits with it.
+After=nvpmodel.service
+Before=streettracker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/jetson_clocks
+; Stay "active" afterwards, so systemctl status shows whether it worked.
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

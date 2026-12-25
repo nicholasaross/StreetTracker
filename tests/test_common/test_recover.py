@@ -16,7 +16,7 @@ from streettracker.common.recover import (
     not_finalised_reason,
     recover_session,
 )
-from streettracker.common.schema import SessionMeta, TrackRecord
+from streettracker.common.schema import DeviceClocks, SessionMeta, TrackRecord
 from streettracker.common.summary import generate_html
 
 LABEL = "session_20261021_161948"
@@ -35,6 +35,8 @@ def _meta() -> SessionMeta:
             "fires_per_track": {"n": 14326, "zero": 12568},
         },
         frame_size=[896, 512],
+        frames_dropped=119004,
+        device_clocks=DeviceClocks(306, 612, power_mode=0),
     )
 
 
@@ -103,6 +105,8 @@ def test_recover_session_rebuilds_the_end_of_session_files(
     meta = json.loads((d / f"{LABEL}_meta.json").read_text(encoding="utf-8"))
     assert meta["frame_size"] == [896, 512]
     assert meta["snap_stats"]["attempts"] == 6551
+    assert meta["frames_dropped"] == 119004
+    assert meta["device_clocks"]["gpu_min_mhz"] == 306
     assert SessionMeta.from_json_dict(meta).session_label == LABEL  # readers accept it
     assert meta["recovered"]["data_from"] == f"{LABEL}_events.jsonl"
     hourly = json.loads((d / f"{LABEL}_hourly.json").read_text(encoding="utf-8"))

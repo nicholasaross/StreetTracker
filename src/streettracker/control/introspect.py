@@ -194,6 +194,11 @@ class SessionInfo:
     # Whether the session has its _data.json. A pull of the session the
     # device is still recording doesn't, and enrich refuses it.
     finalised: bool
+    # Share of the camera's frames the tracker had no time for, and whether
+    # that is enough to warn about. None = recorded before the runtime
+    # counted them (2026-12), or not finalised.
+    missed_share: float | None
+    slow: bool
     # Enrichment progress: which post-process passes have run for this session.
     has_alpr: bool
     # Crop path that produced the ALPR results, from the provenance stamp
@@ -352,6 +357,25 @@ def guard_stamp(by_track_path: Path) -> dict[str, Any] | None:
     return stamp
 
 
+# A session that missed this share of the camera's frames ran slow. Going by
+# their frame rates, the 21 sessions before the reboot of 2026-06-28 freed the
+# Orin's clocks missed about 1 % or less, and 45 of the 46 since missed 4-12 %
+# (the other was mostly in IR mode, where nothing is inferred).
+SLOW_MISSED_SHARE = 0.03
+
+
+def missed_share(meta: Any) -> float | None:
+    """Share of the camera's frames the tracker had no time for, from a
+    session's ``_meta.json``; ``None`` when it doesn't say."""
+    if not isinstance(meta, dict):
+        return None
+    dropped = meta.get("frames_dropped")
+    if dropped is None:
+        return None
+    sent = meta.get("frames_processed", 0) + dropped
+    return dropped / sent if sent else None
+
+
 def session_info(session_dir: Path) -> SessionInfo:
     """Build a :class:`SessionInfo` for one ``session_*`` directory."""
     label = session_dir.name
@@ -362,10 +386,10 @@ def session_info(session_dir: Path) -> SessionInfo:
     # Prefer the meta's recorded session start (the true t0) over the first
     # finalised track; fall back to the label timestamp.
     meta_path = files.meta
-    if meta_path.is_file():
-        meta = _by_mtime(meta_path, "metastart", lambda: _read_json(meta_path))
-        if isinstance(meta, dict) and meta.get("session_start_unix") is not None:
-            start = float(meta["session_start_unix"])
+    meta = _by_mtime(meta_path, "metastart", lambda: _read_json(meta_path))
+    if isinstance(meta, dict) and meta.get("session_start_unix") is not None:
+        start = float(meta["session_start_unix"])
+    missed = missed_share(meta)
     if start is None:
         start = parse_session_start(label)
 
@@ -382,6 +406,8 @@ def session_info(session_dir: Path) -> SessionInfo:
         n_vehicle_snaps=_count_snaps(session_dir, "vehicle"),
         n_person_snaps=_count_snaps(session_dir, "person"),
         finalised=files.data.is_file(),
+        missed_share=missed,
+        slow=missed is not None and missed >= SLOW_MISSED_SHARE,
         has_alpr=files.alpr_by_track.is_file(),
         alpr_crop_mode=alpr_stamp(session_dir, "crop_mode"),
         alpr_ocr_conf=alpr_stamp(session_dir, "ocr_conf"),
