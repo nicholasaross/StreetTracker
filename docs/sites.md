@@ -109,6 +109,13 @@ pwsh -NoProfile -File scripts/control_panel.ps1      # detached launcher (opens 
   rescan local `output/`+`runs/` (~30 s); model metadata is read sidecar-first
   (`makemodel_b0.meta.json`, written at promotion) then a one-off torch fallback.
   Introspection reads are mtime-cached so a closed session is parsed once.
+- **The Orin card shows how the device is doing** (2026-12-25): temperature, fan,
+  power, memory, disk and the time since it last started
+  (`orin.DeviceReadings`, in `/api/orin` as `readings`). They come with the
+  poller's one SSH call. The temperature is the hottest point of the chip and
+  turns amber from 89 °C, 10 below the point where the Orin slows itself down
+  (it switches off at 104 °C); about 55 °C is normal. A sensor that gives
+  nothing shows a dash and leaves the others alone.
 - **A slow tracker shows in two places** (2026-12-25). The Orin card warns while
   the device's clocks are not locked, which is how a reboot leaves them, and
   names the command that locks them. A row in the session table says "missed

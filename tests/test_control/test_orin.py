@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 import time
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -74,6 +76,95 @@ def test_live_snapshot_reports_the_clocks(
     else:
         assert (d["clocks"]["gpu_min_mhz"], d["clocks"]["gpu_max_mhz"]) == limits
     assert st.vehicle_snaps == 1  # the rest is read either way
+
+
+# What the probe prints for the device's own readings: one line each.
+_READINGS = {
+    "TEMPS": "55250 55093 54437 54781 54000 55062",
+    "FAN": "1957",
+    "POWER": "4968 1584",
+    "MEM": "MemTotal: 8000000 kB MemAvailable: 5500000 kB",
+    "DISK": "/dev/nvme0n1p1 981877272 80389640 851537272 9% /",
+    "UP": "5475091.04 28108284.18",
+}
+_READING_FIELDS = {
+    "TEMPS": {"temp_c": 55.25},  # the hottest of the zones
+    "FAN": {"fan_rpm": 1957},
+    "POWER": {"power_w": 7.869312},
+    "MEM": {"mem_used_bytes": 2_500_000 * 1024, "mem_total_bytes": 8_000_000 * 1024},
+    "DISK": {"disk_used_bytes": 80_389_640 * 1024, "disk_total_bytes": 981_877_272 * 1024},
+    "UP": {"uptime_s": 5475091.04},
+}
+
+
+def _snapshot_with(readings: dict[str, str]) -> dict[str, Any]:
+    lines = "".join(f"{tag} {text}\n" for tag, text in readings.items())
+    out = f"ACTIVE active\n{lines}SESSION session_20200101_000000\nVEH 1\nPPL 2\n"
+    with patch("streettracker.control.orin.subprocess.run", return_value=_completed(out)):
+        st = orin.orin_live_snapshot()
+    assert (st.service_active, st.vehicle_snaps, st.person_snaps) == ("active", 1, 2)
+    d: dict[str, Any] = json.loads(json.dumps(st.to_json_dict()))
+    return d
+
+
+def test_live_snapshot_reports_how_the_device_is_doing() -> None:
+    d = _snapshot_with(_READINGS)
+    expected = {k: v for fields in _READING_FIELDS.values() for k, v in fields.items()}
+    assert d["readings"] == pytest.approx(expected)
+    assert d["running_hot"] is False
+
+
+@pytest.mark.parametrize("tag", list(_READINGS))
+@pytest.mark.parametrize("text", [None, "", "not a reading", "9% /"])
+def test_a_missing_sensor_leaves_out_only_its_own_reading(tag: str, text: str | None) -> None:
+    """The kernel refuses to read some sensors while their part of the chip is
+    off, and a new JetPack may move one. The card then shows a dash."""
+    readings = {k: v for k, v in _READINGS.items() if k != tag}
+    if text is not None:
+        readings[tag] = text
+    d = _snapshot_with(readings)
+    expected = {k: v for fields in _READING_FIELDS.values() for k, v in fields.items()}
+    assert d["readings"] == pytest.approx(expected | dict.fromkeys(_READING_FIELDS[tag]))
+
+
+@pytest.mark.parametrize("tag", ["POWER", "MEM", "DISK"])
+def test_half_a_reading_is_no_reading(tag: str) -> None:
+    """These three need two numbers. One alone would be a wrong value."""
+    d = _snapshot_with({**_READINGS, tag: "4968"})
+    assert {k: d["readings"][k] for k in _READING_FIELDS[tag]} == dict.fromkeys(
+        _READING_FIELDS[tag]
+    )
+
+
+@pytest.mark.parametrize(
+    ("temps", "hot"), [("55250", False), ("88999", False), ("54000 89000", True), ("", False)]
+)
+def test_the_card_changes_colour_before_the_device_slows_down(temps: str, hot: bool) -> None:
+    assert _snapshot_with({**_READINGS, "TEMPS": temps})["running_hot"] is hot
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the probe is written for a Linux shell")
+def test_the_probe_itself_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tests above hand the parser what the probe should print. This one runs
+    the probe, on the machine the tests are on, so a slip in its shell text shows."""
+    session = tmp_path / "session_20200101_000000"
+    session.mkdir()
+    (session / "vehicle_1_main_1.jpg").touch()
+
+    def run_here(_host: str, _user: str, _key: str, cmd: str, **_kw: Any) -> tuple[int, str, str]:
+        done = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=30)
+        return done.returncode, done.stdout, done.stderr
+
+    monkeypatch.setattr(orin, "_ssh", run_here)
+    st = orin.orin_live_snapshot(remote_parent=str(tmp_path))
+    assert st.reachable, st.error
+    assert (st.live_session, st.vehicle_snaps, st.person_snaps) == (session.name, 1, 0)
+    # Every Linux machine has these three. Its other sensors depend on the board.
+    r = st.readings
+    assert r is not None
+    assert r.mem_used_bytes and r.mem_total_bytes and 0 < r.mem_used_bytes < r.mem_total_bytes
+    assert r.disk_used_bytes and r.disk_total_bytes and 0 < r.disk_used_bytes < r.disk_total_bytes
+    assert r.uptime_s and r.uptime_s > 0
 
 
 def test_live_snapshot_inactive_has_no_runtime() -> None:

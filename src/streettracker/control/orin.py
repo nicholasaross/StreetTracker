@@ -25,6 +25,7 @@ calls them via :func:`asyncio.to_thread`.
 
 from __future__ import annotations
 
+import re
 import shlex
 import subprocess
 import time
@@ -50,6 +51,7 @@ __all__ = [
     "DEFAULT_KEY",
     "DEFAULT_REMOTE_PARENT",
     "DEFAULT_USER",
+    "DeviceReadings",
     "OrinStatus",
     "count_finalized_tracks",
     "estimate_transfer_seconds",
@@ -74,6 +76,62 @@ SNAP_PRUNE_DAYS = 7.0
 # than the prune window (a busy day can roll several sessions), while
 # keeping the per-poll cost bounded on a device holding ~60 dirs.
 RECENT_SESSIONS = 15
+
+# At this temperature the Orin slows its own CPU and GPU down, and at 104 °C it
+# switches off (the "passive" and "critical" trip points of its thermal zones).
+SLOWS_ITSELF_C = 99.0
+
+# The card's colour changes this far below it.
+HOT_MARGIN_C = 10.0
+
+
+@dataclass(slots=True)
+class DeviceReadings:
+    """How the Orin itself is doing. A reading it didn't give is ``None``."""
+
+    temp_c: float | None = None  # the hottest point of the chip
+    fan_rpm: float | None = None
+    power_w: float | None = None  # drawn by the whole module
+    mem_used_bytes: float | None = None  # by programs; file caches don't count
+    mem_total_bytes: float | None = None
+    disk_used_bytes: float | None = None  # of the drive that holds the sessions
+    disk_total_bytes: float | None = None
+    uptime_s: float | None = None  # since the device last started
+
+    @property
+    def running_hot(self) -> bool:
+        return self.temp_c is not None and self.temp_c >= SLOWS_ITSELF_C - HOT_MARGIN_C
+
+    @classmethod
+    def from_probe(cls, lines: dict[str, str]) -> DeviceReadings:
+        """From the probe's reading lines, by tag. Each line stands alone: one
+        that is missing or odd leaves out its own reading and no other."""
+
+        def numbers(tag: str, count: int) -> list[float] | None:
+            found = [float(n) for n in _NUMBER.findall(lines.get(tag, ""))]
+            return found if len(found) >= count else None
+
+        r = cls()
+        if temps := numbers("TEMPS", 1):  # thousandths of a degree, one per zone
+            r.temp_c = max(temps) / 1000
+        if fan := numbers("FAN", 1):
+            r.fan_rpm = fan[0]
+        if power := numbers("POWER", 2):  # millivolts, milliamps
+            r.power_w = power[0] * power[1] / 1e6
+        if mem := numbers("MEM", 2):  # kB in all, kB available
+            r.mem_total_bytes = mem[0] * 1024
+            r.mem_used_bytes = (mem[0] - mem[1]) * 1024
+        if disk := numbers("DISK", 2):  # kB in all, kB used
+            r.disk_total_bytes = disk[0] * 1024
+            r.disk_used_bytes = disk[1] * 1024
+        if up := numbers("UP", 1):
+            r.uptime_s = up[0]
+        return r
+
+
+# A word that is a plain number: not the "9%" or the "/dev/nvme0n1p1" in a line of df.
+_NUMBER = re.compile(r"(?<!\S)-?\d+(?:\.\d+)?(?!\S)")
+_READING_TAGS = frozenset({"TEMPS", "FAN", "POWER", "MEM", "DISK", "UP"})
 
 
 @dataclass(slots=True)
@@ -137,12 +195,14 @@ class OrinStatus:
     # then runs slower than the camera without failing at anything, so the
     # panel has to say so (2026-06-28 to 2026-12 went unnoticed).
     clocks: DeviceClocks | None = None
+    readings: DeviceReadings | None = None  # temperature, memory, disk, ...
     error: str | None = None  # short diagnostic when unreachable
 
     def to_json_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d["sessions"] = [s.to_json_dict() for s in self.sessions]
         d["clocks_locked"] = self.clocks.locked if self.clocks else None
+        d["running_hot"] = self.readings.running_hot if self.readings else None
         return d
 
 
@@ -208,6 +268,14 @@ _PROBE = (
     # Unquoted on purpose: echo puts the two files' lines on one line.
     "echo GPU $(cat /sys/class/devfreq/*gpu*/min_freq /sys/class/devfreq/*gpu*/max_freq"
     " 2>/dev/null); "
+    # The device's own readings. A sensor that is off or missing prints nothing.
+    "echo TEMPS $(cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null); "
+    "echo FAN $(cat /sys/class/hwmon/hwmon*/rpm 2>/dev/null); "
+    "echo POWER $(cat /sys/class/hwmon/hwmon*/in1_input /sys/class/hwmon/hwmon*/curr1_input"
+    " 2>/dev/null); "
+    "echo MEM $(grep -E '^Mem(Total|Available):' /proc/meminfo); "
+    "echo DISK $(df -Pk {parent} 2>/dev/null | tail -1); "
+    "echo UP $(cat /proc/uptime); "
     "S=$(ls -1 {parent} 2>/dev/null | grep '^session_' | sort | tail -1); "
     'echo "SESSION $S"; '
     'echo "VEH $(find {parent}/"$S" -maxdepth 1 -name \'vehicle_*_main_*.jpg\''
@@ -256,6 +324,7 @@ def orin_live_snapshot(
     veh: int | None = None
     ppl: int | None = None
     clocks: DeviceClocks | None = None
+    readings: dict[str, str] = {}
     sessions: list[RemoteSession] = []
     for line in out.splitlines():
         parts = line.split(maxsplit=1)
@@ -284,6 +353,8 @@ def orin_live_snapshot(
             session = val or None
         elif tag == "GPU":
             clocks = _parse_clocks(val)
+        elif tag in _READING_TAGS:
+            readings[tag] = val
         elif tag in ("VEH", "PPL"):
             try:
                 count: int | None = int(val)
@@ -314,6 +385,7 @@ def orin_live_snapshot(
         person_snaps=ppl,
         sessions=sessions,
         clocks=clocks,
+        readings=DeviceReadings.from_probe(readings),
     )
 
 
