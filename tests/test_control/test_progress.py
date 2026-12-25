@@ -87,9 +87,9 @@ def test_batch_parser_batch_tag_and_wrote_summary() -> None:
 
 
 # ----------------------------------------------------------------------
-# ClassifyParser (makemodel, bodytype, colour)
+# ClassifyParser (classify, makemodel, bodytype, colour)
 #
-# The transcripts are what the commands print (SessionInference.main in
+# The transcripts are what the commands print (run_commands in
 # analysis/makemodel/session_infer.py), taken from a real run with the paths
 # shortened. tests/test_analysis/test_makemodel/test_session_infer.py feeds
 # this parser each command's live output too, in the job that has torch.
@@ -114,6 +114,19 @@ _BODYTYPE_RUN = (
     "[bodytype] wrote /out/session_x/session_x_bodytype.json",
     "[bodytype] wrote /out/session_x/session_x_bodytype_by_track.json",
     "[bodytype] 40 tracks, 39 confident (>= 0.5); suv=18 hatchback=15 saloon=5 mpv=1",
+)
+_CLASSIFY_RUN = (  # all three in one pass
+    "[makemodel] 220 snaps; 3876 per-snap bboxes; device=cuda; 62 makes (make-only); "
+    "input=528px; crop=fullframe pad=0.1",
+    "  100/220 classified",
+    "  200/220 classified",
+    "  220/220 classified",
+    "[classify] stationary vehicles: 175 crops refused (117 snaps left with no crop)",
+    "[makemodel] wrote /out/session_x/session_x_makemodel.json",
+    "[makemodel] 38 tracks classified, 34 above conf 0.4 (117 snaps had no vehicle box; "
+    "crop sources {'trajectory': 85, 'plate': 18, 'none': 117})",
+    "[bodytype] 38 tracks, 38 confident (>= 0.5); hatchback=27 suv=5 van=3 saloon=2 coupe=1",
+    "[classify] 220 snaps in 19 s (11.5 a second)",
 )
 
 
@@ -155,9 +168,10 @@ def test_classify_parser_ignores_lookalike_lines() -> None:
 
 
 def test_classifier_commands_drive_a_progress_bar() -> None:
-    """The three commands as the panel runs them: each gets a parser that
-    reads its count. Before 2026-11 none did, so these jobs showed no bar."""
+    """The commands as the panel runs them: each gets a parser that reads
+    its count. Before 2026-11 none did, so these jobs showed no bar."""
     for kind, run in (
+        ("classify", _CLASSIFY_RUN),
         ("makemodel", _MAKEMODEL_RUN),
         ("bodytype", _BODYTYPE_RUN),
         ("colour", tuple(line.replace("bodytype", "colour") for line in _BODYTYPE_RUN)),
@@ -450,6 +464,7 @@ def test_finish_sets_done_and_ok() -> None:
 def test_make_parser_dispatch() -> None:
     assert isinstance(make_parser("pull"), PullParser)
     assert isinstance(make_parser("alpr-run"), BatchParser)
+    assert isinstance(make_parser("classify"), ClassifyParser)
     assert isinstance(make_parser("makemodel"), ClassifyParser)
     assert isinstance(make_parser("bodytype"), ClassifyParser)
     assert isinstance(make_parser("colour"), ClassifyParser)

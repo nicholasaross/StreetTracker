@@ -81,17 +81,22 @@ class PipelineRunner:
         class_name: str,
         crop_out_dir: Path,
         *,
+        image: np.ndarray | None = None,
         bbox_hint: tuple[int, int, int, int] | None = None,
         ghost_rects: list[tuple[int, int, int, int]] | None = None,
         ghost_source_size: tuple[int, int] | None = None,
     ) -> PlateResult:
+        """Read the plate in one snap. ``image`` is the snap already opened
+        (``snap_assets.read_ahead``), which ``ghost_rects`` are blanked in;
+        without it the snap is opened here."""
         # deferred — pipelines can import this module without cv2
         from streettracker.analysis.snap_assets import read_image
 
         image_name = image_path.name
         with Timer() as t:
             try:
-                image = read_image(image_path)
+                if image is None:
+                    image = read_image(image_path)
                 if image is None:
                     return PlateResult(
                         image_path=str(image_path),

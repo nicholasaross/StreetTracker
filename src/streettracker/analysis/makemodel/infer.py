@@ -209,7 +209,7 @@ def aggregate_by_track(
     return tracks
 
 
-class _MakeInference(SessionInference[MakeModelClassifier]):
+class MakeInference(SessionInference[MakeModelClassifier]):
     tag = "makemodel"
     default_conf_threshold = 0.4
     train_command = "streettracker makemodel-train-uk ..."
@@ -273,7 +273,7 @@ class _MakeInference(SessionInference[MakeModelClassifier]):
 
 def main(argv: list[str] | None = None) -> int:
     """CLI entry: ``streettracker makemodel <session_dir>``."""
-    return _MakeInference().main(argv)
+    return MakeInference().main(argv)
 
 
 if __name__ == "__main__":

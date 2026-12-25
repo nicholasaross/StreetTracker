@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ from typing import Any
 import numpy as np
 import pytest
 
+from streettracker.analysis import snap_assets
 from streettracker.analysis.alpr import bespoke as bespoke_mod
 from streettracker.analysis.alpr import preferred as preferred_mod
 from streettracker.analysis.alpr.base import PlateDetection, PlateRead
@@ -313,6 +315,28 @@ def test_run_gives_each_snap_a_hint_for_where_its_car_is(
     assert models.hints["vehicle_1_main_3.jpg"] == (240, 120, 660, 200)
     # No record for the track: no hint.
     assert models.hints["vehicle_6_main_1.jpg"] is None
+
+
+def test_run_opens_each_snap_once_ahead_of_the_models(
+    session: Path, models: _SceneModels, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opened: list[tuple[str, bool]] = []
+    read_image = snap_assets.read_image
+
+    def record(path: Path) -> np.ndarray | None:
+        ahead = threading.current_thread().name.startswith("read-ahead")
+        opened.append((Path(path).name, ahead))
+        return read_image(path)
+
+    monkeypatch.setattr(snap_assets, "read_image", record)
+    # The colour check opens the plate crops itself.
+    assert alpr_run.main([str(session), "--no-colour-check"]) == 0
+    snaps = [snap.name for snap in _SCENE]
+    assert sorted(name for name, ahead in opened if ahead) == sorted(
+        [*snaps, _EMPTY_SNAP, _CORRUPT_SNAP]
+    )
+    # The runner tries once more to open the two that could not be read.
+    assert [name for name, ahead in opened if not ahead] == [_EMPTY_SNAP, _CORRUPT_SNAP]
 
 
 def test_run_with_no_lookahead_hints_the_fire_time_box_alone(

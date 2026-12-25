@@ -97,6 +97,12 @@ _KIND_HINTS: dict[str, str] = {
         "kinds + dog-walker pairing). Pure JSON, no GPU; check the session's data.json and "
         "the speed calibration (configs/showcase.json)."
     ),
+    "classify": (
+        "This runs the make, body-type and colour CNNs on the session's snaps in one pass "
+        "(analysis/makemodel/session_infer.py). Check the three checkpoints under "
+        "analysis/makemodel/models/ and CUDA availability. The makemodel, bodytype and colour "
+        "commands each run one of them alone, which shows which one is at fault."
+    ),
     "makemodel": (
         "This runs the make/model CNN on the session's snaps. Check the model checkpoint "
         "(analysis/makemodel/models/) and CUDA availability."

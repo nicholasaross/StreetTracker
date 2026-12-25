@@ -63,7 +63,7 @@ from streettracker.analysis.makemodel.training import (
 from streettracker.analysis.snap_assets import (
     discover_vehicle_snaps,
     load_bbox_index,
-    read_image,
+    read_ahead,
     resolve_bbox_hint,
 )
 from streettracker.analysis.vehicle_locator import (
@@ -238,52 +238,48 @@ def extract_crops(  # noqa: C901
     for car, cands in candidates.items():
         cands.sort(key=lambda c: -c.area)  # largest (closest) first
         selected[car] = cands[:cap] if cap is not None else cands
-    total = sum(len(c) for c in selected.values())
-    done = 0
+    for car in selected:
+        (out_dir / car_make[car]).mkdir(exist_ok=True)
+    todo = [(car, cand) for car, cands in selected.items() for cand in cands]
     n_no_vehicle = 0
-    for car, cands in selected.items():
-        mk = car_make[car]
-        (out_dir / mk).mkdir(exist_ok=True)
-        for cand in cands:
-            done += 1
-            if done % 500 == 0 or done == total:
-                print(f"[makemodel-build-uk] {done}/{total} cropped", flush=True)
-            image = read_image(cand.src_path)
-            if image is None:
+    pictures = read_ahead(cand.src_path for _car, cand in todo)
+    for done, ((car, cand), image) in enumerate(zip(todo, pictures, strict=True), 1):
+        if done % 500 == 0 or done == len(todo):
+            print(f"[makemodel-build-uk] {done}/{len(todo)} cropped", flush=True)
+        if image is None:
+            continue
+        crop_box: tuple[int, int, int, int] | None = cand.hint
+        if crop_mode == "plate":
+            assert cand.plate_bbox is not None  # noqa: S101 - set in plate mode
+            cache = box_caches.get(cand.sess_name)
+            if cache is None:
+                cache = VehicleBoxCache(sess_dirs[cand.sess_name], detector=vehicle_detector)
+                box_caches[cand.sess_name] = cache
+            vbox = plate_anchored_box(cache.boxes(Path(cand.src_path).name, image), cand.plate_bbox)
+            if vbox is None:
+                n_no_vehicle += 1
                 continue
-            crop_box: tuple[int, int, int, int] | None = cand.hint
-            if crop_mode == "plate":
-                assert cand.plate_bbox is not None  # noqa: S101 - set in plate mode
-                cache = box_caches.get(cand.sess_name)
-                if cache is None:
-                    cache = VehicleBoxCache(sess_dirs[cand.sess_name], detector=vehicle_detector)
-                    box_caches[cand.sess_name] = cache
-                vbox = plate_anchored_box(
-                    cache.boxes(Path(cand.src_path).name, image), cand.plate_bbox
-                )
-                if vbox is None:
-                    n_no_vehicle += 1
-                    continue
-                crop_box = (
-                    int(round(vbox[0])),
-                    int(round(vbox[1])),
-                    int(round(vbox[2])),
-                    int(round(vbox[3])),
-                )
-            crop = cropper.crop(image, crop_box)
-            if crop is None:
-                continue
-            rel = f"{mk}/{car}_{cand.sess_name}_{cand.tid}_{cand.snap_index}.jpg"
-            cv2.imwrite(str(out_dir / rel), crop)
-            samples.append(
-                {
-                    "path": rel,
-                    "make": mk,
-                    "car": car,
-                    "body_type": car_body.get(car, ""),
-                    "colour": car_colour.get(car, ""),
-                }
+            crop_box = (
+                int(round(vbox[0])),
+                int(round(vbox[1])),
+                int(round(vbox[2])),
+                int(round(vbox[3])),
             )
+        crop = cropper.crop(image, crop_box)
+        if crop is None:
+            continue
+        mk = car_make[car]
+        rel = f"{mk}/{car}_{cand.sess_name}_{cand.tid}_{cand.snap_index}.jpg"
+        cv2.imwrite(str(out_dir / rel), crop)
+        samples.append(
+            {
+                "path": rel,
+                "make": mk,
+                "car": car,
+                "body_type": car_body.get(car, ""),
+                "colour": car_colour.get(car, ""),
+            }
+        )
 
     body_present = [b for b in BODY_TYPES if any(s["body_type"] == b for s in samples)]
     colour_present = [c for c in COLOUR_CLASSES if any(s["colour"] == c for s in samples)]

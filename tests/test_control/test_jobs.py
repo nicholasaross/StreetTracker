@@ -140,6 +140,7 @@ async def test_history_persists_and_survives_restart(tmp_path: object) -> None:
 def test_lane_for_mapping() -> None:
     assert _lane_for("makemodel-train-uk") == "gpu"
     assert _lane_for("alpr-run") == "gpu"
+    assert _lane_for("classify") == "gpu"
     assert _lane_for("export-engine") == "gpu"
     assert _lane_for("pull") == "net"
     assert _lane_for("vehicles") == "net"

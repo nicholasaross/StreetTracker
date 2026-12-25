@@ -162,15 +162,17 @@ publishes `makemodel-<run>`.
   the register (truth for a correctly read plate), `"cnn"` a prediction. `/stats` prefers DVSA,
   then the CNN, then "unknown". The HSV `color` field is not a colour source (about 40 % grouped
   accuracy): leave it alone and never fall back to it.
-- **One inference command, three heads.** `makemodel`, `bodytype` and `colour` share
-  `analysis/makemodel/session_infer.py`: the crop, the preprocessing, the arguments, the loop and
-  the files written. Each command's own module (`infer.py`, `bodytype_infer.py`,
-  `colour_infer.py`) holds only its classifier and what differs, so change shared behaviour in
-  `session_infer.py`, once. What the commands print and write is pinned by
-  `tests/test_analysis/test_makemodel/test_session_infer.py`.
+- **One pass, three heads.** `classify` (the enrich playbook's step) runs all three over a
+  session, opening each snap and finding its vehicles once. `makemodel`, `bodytype` and `colour`
+  run one head each and write the same files, byte for byte; use them to run one head, or one
+  other checkpoint. All four share `analysis/makemodel/session_infer.py`: the crop, the
+  preprocessing, the arguments, the pass (`run_commands`) and the files written. Each head's own
+  module (`infer.py`, `bodytype_infer.py`, `colour_infer.py`) holds only its classifier and what
+  differs, so change shared behaviour in `session_infer.py`, once. What the commands print and
+  write is pinned by `tests/test_analysis/test_makemodel/test_session_infer.py`.
 - **A command looks at some snaps twice.** Which vehicles are stopped is only known once every
   snap has been through the vehicle detector, so the first command to run on a session
-  (`makemodel`, in the enrich playbook) classifies again the snaps whose crop that changes
+  (`classify`, in the enrich playbook) classifies again the snaps whose crop that changes
   (`SnapVehicleLocator.settle`). The later commands find the boxes cached and get it right first
   time. `makemodel-compare` uses the same guard from the cached boxes and never looks twice, so
   run it on sessions that have been through enrich.
@@ -225,10 +227,11 @@ publishes `makemodel-<run>`.
    shared file helpers, the stall fix, this file's split, the CLI command table, end-to-end
    tests for `alpr-run` and the preferred pipeline, per-session memoised `/stats`, the CI check
    of the `.claude` scripts, one shared CNN inference command, a real-output test for every
-   panel progress parser (2026-11-15), and the rest of the Orin runtime work
+   panel progress parser (2026-11-15), the rest of the Orin runtime work
    (2026-11-13: one sharpness measurement per track, the shutdown drain on the event loop, atomic
-   end-of-session JSON; deployed the same day). The rest are unapproved proposals; ask before
-   starting one.
+   end-of-session JSON; deployed the same day), and an enrich in half the time (2026-12-25:
+   pictures opened ahead, the classifiers in one pass). The rest are unapproved proposals; ask
+   before starting one.
 4. **JetPack 7.** Blocked until `scripts/check_jp7_wheel.ps1` exits 0. Stay on JetPack 6; the
    plan is in [`docs/deployment.md`](docs/deployment.md#jetpack-7-upgrade-plan).
 
@@ -248,10 +251,15 @@ publishes `makemodel-<run>`.
   the PC's efficiency cores, at about half speed, whatever its priority. Every `streettracker`
   command asks for the fast cores as it starts (`common/full_speed.py`). Children don't inherit
   that, so any other script started that way must call it too. The image commands print their
-  snaps per second at the end: compare that with a run by hand before blaming the code. A
-  panel enrich of 8,083 snaps took 59.8 minutes on 2026-12-25: `alpr-run` 5.8 a second,
-  `makemodel` 8.7, `bodytype` and `colour` 14
-  ([where the time goes](docs/history/project.md#timings-of-an-enrich-2026-12-25)).
+  snaps per second at the end: compare that with a run by hand before blaming the code.
+  Yardstick (2026-12-25, 8,083 snaps at the panel's priorities): `alpr-run` 10.6 a second,
+  `classify` 13.1
+  ([measurements](docs/history/project.md#a-faster-enrich-2026-12-25)).
+- **Loop over 4K snaps with `snap_assets.read_ahead`.** It opens the next pictures on spare
+  threads, so the graphics card needn't wait. Opened one at a time, each snap costs 30 ms of
+  waiting, and with so little to do the card drops to its idle clock, where a crop takes three
+  times as long. Open a single picture with `read_image`, not `cv2.imread`, which takes up to
+  20 ms longer at the panel's low disk priority.
 - **Never run `alpr-run` on the Orin.** The live tracker uses all of it; pull to the dev box.
 - **Size the test set before trusting a rate.** A make@1 figure needs more than about 200
   held-out cars.
@@ -455,10 +463,11 @@ uv run streettracker vehicles output/<session>           # per-vehicle aggregati
 uv run streettracker vehicles output/<a> --across output/<b> ...  # cross-session repeat vehicles
 uv run streettracker people output/<session>             # person activity enrichment (dog walkers / joggers / cyclists)
 uv run streettracker showcase --output-root output       # local website: enriched + recurring cars (http://127.0.0.1:8090/)
+uv run streettracker classify output/<session>           # make, body type and colour in one pass: the files of the next three commands (what enrich runs)
 uv run streettracker makemodel output/<session>          # CNN make/model inference -> _makemodel.json
 uv run streettracker bodytype output/<session>           # CNN body-type inference -> _bodytype_by_track.json (pad_frac 0.1)
 uv run streettracker colour output/<session>             # CNN vehicle-colour inference -> _colour_by_track.json (pad_frac 0.1); replaces the HSV colour vote
-uv run streettracker colour output/<session> --only-changed  # any of the three: keep saved rows whose crop is unchanged, classify the rest (how the guard playbook applies the stationary-vehicle guard)
+uv run streettracker colour output/<session> --only-changed  # any of the four: keep saved rows whose crop is unchanged, classify the rest (how the guard playbook applies the stationary-vehicle guard)
 # Mine the Orin -> grow the UK make-classifier corpus (run pull from PowerShell):
 uv run streettracker pull --session <S> --only-main      # pull a session's 4K snaps + vehicle HQ crops + JSON from the Orin
 uv run streettracker pull --session <S> --crops-only     # fetch just the missing vehicle HQ crops (never the JSON, so safe on an enriched session)
@@ -476,10 +485,10 @@ sees them. Either run from PowerShell / cmd, or prefix with
 
 ## Tests and CI
 
-Tests at HEAD (2026-12-25): **about 2,030 passing on the dev box, on Python 3.10.**
+Tests at HEAD (2026-12-25): **about 2,055 passing on the dev box, on Python 3.10.**
 CI runs them in two jobs: `test` (no torch; the 9 torch-gated classifier modules
 skip there) and `test-torch` (the `test_makemodel` directory, which holds those 9
-modules among its 203 tests, on CPU wheels). CI also
+modules among its 210 tests, on CPU wheels). CI also
 enforces `ruff check`, `ruff format --check`, `mypy` (`[tool.mypy]` in
 `pyproject.toml`) and a complexity limit of 15: the functions already over it
 carry `# noqa: C901` on their definition, so drop the marker when you split one.

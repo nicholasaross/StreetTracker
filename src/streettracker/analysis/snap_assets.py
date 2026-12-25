@@ -15,31 +15,80 @@ duplicating the scaling logic. ``cli/alpr_run.py`` re-imports them.
 from __future__ import annotations
 
 import json
+from collections import deque
+from collections.abc import Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from streettracker.analysis.alpr.base import parse_snap_filename
 
 if TYPE_CHECKING:
+    from concurrent.futures import Future
+
     import numpy as np
+
+#: How many threads open snaps ahead of the graphics card (:func:`read_ahead`).
+#: Four keep it supplied on the dev box; more would only hold more memory.
+READ_AHEAD_THREADS = 4
 
 
 def read_image(path: Path | str) -> np.ndarray | None:
-    """``cv2.imread`` that returns ``None`` for any unreadable file.
+    """A picture's pixels (BGR), or ``None`` for any unreadable file. Use
+    this, or :func:`read_ahead`, for every snap or crop read in a loop.
 
-    Callers check for ``None``, but once Ultralytics is imported
-    ``cv2.imread`` is its wrapper (``np.fromfile`` + ``cv2.imdecode``), and
-    that raises ``cv2.error`` on a 0-byte file instead of returning
-    ``None``. The Orin's 2026-10-23 power cut left such files, and
-    makemodel/bodytype/colour/compare/build-uk would have died on them. Use
-    this for every snap or crop read in a loop.
+    The file is read in one go and decoded from memory. ``cv2.imread`` gives
+    the same pixels but reads a 4K snap in about 280 pieces, which costs 9 to
+    20 ms more at the low disk priority the control panel's jobs run at.
+    Ultralytics, once imported, replaces it with this same reading, so until
+    2026-12 which of the two a command got depended on what it had loaded.
+
+    Every failure is ``None``: a missing file, an empty one (the Orin's
+    2026-10-23 power cut left some, and decoding those raises), and one cut
+    short, of which ``cv2.imread`` would return the part that is there.
     """
     import cv2
+    import numpy as np
 
     try:
-        return cv2.imread(str(path))  # type: ignore[no-any-return]
+        return cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
     except Exception:
         return None
+
+
+def read_ahead(
+    paths: Iterable[Path | str | None], *, threads: int = READ_AHEAD_THREADS
+) -> Iterator[np.ndarray | None]:
+    """:func:`read_image` for each of ``paths``, in order, with the next few
+    already being opened by other threads.
+
+    Opening a 4K snap keeps one processor core busy for about 30 ms, during
+    which the graphics card would have nothing to do. ``None`` among
+    ``paths`` stands for a snap the caller doesn't need: nothing is opened,
+    and ``None`` comes back in its place.
+
+    At most ``2 * threads`` pictures are held at once (34 MB each), besides
+    the one in use. ``paths`` is read that far ahead too.
+    """
+    waiting: deque[Future[np.ndarray | None] | None] = deque()
+
+    def next_picture() -> np.ndarray | None:
+        job = waiting.popleft()
+        return None if job is None else job.result()
+
+    with ThreadPoolExecutor(threads, thread_name_prefix="read-ahead") as pool:
+        try:
+            for path in paths:
+                waiting.append(None if path is None else pool.submit(read_image, path))
+                if len(waiting) >= 2 * threads:
+                    yield next_picture()
+            while waiting:
+                yield next_picture()
+        finally:
+            # The caller stopped early: don't open pictures nobody will use.
+            for job in waiting:
+                if job is not None:
+                    job.cancel()
 
 
 def discover_vehicle_snaps(session_dir: Path) -> list[tuple[Path, int, int, str]]:

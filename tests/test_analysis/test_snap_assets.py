@@ -8,11 +8,15 @@ make/model both rely on to crop the *tracked* vehicle.
 from __future__ import annotations
 
 import json
+import threading
+from collections.abc import Iterator
 from pathlib import Path
 
+import numpy as np
 import pytest
 from PIL import Image
 
+from streettracker.analysis import snap_assets
 from streettracker.analysis.snap_assets import (
     discover_vehicle_snaps,
     hint_window,
@@ -20,6 +24,7 @@ from streettracker.analysis.snap_assets import (
     load_bbox_index,
     load_done_bbox_index,
     load_snap_times,
+    read_ahead,
     read_image,
     resolve_bbox_hint,
     resolve_bbox_hint_window,
@@ -355,23 +360,135 @@ def test_image_size_survives_ultralytics_patched_open(
     assert resolve_bbox_hint(sess / "vehicle_1_main_1.jpg", 1, 1, idx, sub) is None
 
 
-def test_read_image_returns_none_when_imread_raises(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Ultralytics' cv2.imread raises cv2.error on a 0-byte file; read_image
-    turns that into the None every caller already handles."""
+def _noise(path: Path, seed: int) -> np.ndarray:
+    """A small JPEG unlike any other seed's. Returns its pixels, BGR."""
     import cv2
 
-    sess = _session(tmp_path)
-    assert read_image(sess / "vehicle_1_main_1.jpg").shape == (300, 400, 3)
-    (sess / "empty.jpg").write_bytes(b"")
-    assert read_image(sess / "empty.jpg") is None  # plain OpenCV
+    pixels = np.random.default_rng(seed).integers(0, 256, (30, 40, 3), dtype=np.uint8)
+    Image.fromarray(pixels).save(path, quality=95)
+    picture = cv2.imread(str(path))
+    assert picture is not None
+    return picture
 
-    def _raising_imread(*args: object, **kwargs: object) -> None:
-        raise cv2.error("(-215:Assertion failed) !buf.empty()")
 
-    monkeypatch.setattr(cv2, "imread", _raising_imread)
-    assert read_image(sess / "empty.jpg") is None
+def test_read_image_gives_the_pixels_cv2_imread_gives(tmp_path: Path) -> None:
+    expected = _noise(tmp_path / "a.jpg", 1)
+    for path in (tmp_path / "a.jpg", str(tmp_path / "a.jpg")):
+        picture = read_image(path)
+        assert picture is not None
+        assert np.array_equal(picture, expected)
+        picture[:] = 0  # callers blank parts of it in place
+
+
+def test_read_image_returns_none_for_every_unreadable_file(tmp_path: Path) -> None:
+    whole = tmp_path / "whole.jpg"
+    _noise(whole, 1)
+    data = whole.read_bytes()
+    for name, damaged in {
+        "empty": b"",  # the device lost power while writing it
+        "zeros": bytes(len(data)),  # an interrupted pull
+        "junk": bytes(range(256)) * 8,
+        "cut short": data[: len(data) // 2],
+        "without its end": data[:-2],
+    }.items():
+        path = tmp_path / "damaged.jpg"
+        path.write_bytes(damaged)
+        assert read_image(path) is None, name
+    assert read_image(tmp_path / "missing.jpg") is None
+
+
+# ----------------------------------------------------------------------
+# read_ahead.
+
+
+def test_read_ahead_gives_the_pictures_in_order(tmp_path: Path) -> None:
+    paths: list[Path | None] = []
+    expected: list[np.ndarray | None] = []
+    for i in range(20):
+        path = tmp_path / f"{i}.jpg"
+        expected.append(_noise(path, i))
+        paths.append(path)
+    paths[7], expected[7] = None, None  # not needed
+    (tmp_path / "12.jpg").write_bytes(b"")  # can't be read
+    expected[12] = None
+
+    got = list(read_ahead(paths))
+    assert len(got) == 20
+    for i, (picture, want) in enumerate(zip(got, expected, strict=True)):
+        if want is None:
+            assert picture is None, i
+        else:
+            assert picture is not None and np.array_equal(picture, want), i
+
+
+@pytest.mark.parametrize("n", [0, 1, 3, 4, 5])
+def test_read_ahead_works_for_any_number_of_pictures(tmp_path: Path, n: int) -> None:
+    path = tmp_path / "a.jpg"
+    _noise(path, 1)
+    got = list(read_ahead([path] * n, threads=2))  # at most four held
+    assert [picture is not None for picture in got] == [True] * n
+
+
+def test_read_ahead_opens_on_other_threads_and_only_what_is_needed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opened: list[tuple[str, str]] = []
+
+    def record(path: str) -> None:
+        opened.append((path, threading.current_thread().name))
+
+    monkeypatch.setattr(snap_assets, "read_image", record)
+    assert list(read_ahead(["a", None, "b", None])) == [None] * 4
+    assert sorted(path for path, _thread in opened) == ["a", "b"]
+    assert all(thread.startswith("read-ahead") for _path, thread in opened)
+
+
+def test_read_ahead_never_holds_more_than_twice_the_threads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(snap_assets, "read_image", lambda path: path)
+    taken: list[int] = []
+
+    def paths() -> Iterator[str]:
+        for i in range(100):
+            taken.append(i)
+            yield str(i)
+
+    pictures = read_ahead(paths(), threads=3)
+    assert taken == []  # nothing until the first picture is asked for
+    assert next(pictures) == "0"
+    assert len(taken) == 6
+    assert [next(pictures) for _ in range(10)] == [str(i) for i in range(1, 11)]
+    assert len(taken) == 16
+    pictures.close()  # type: ignore[attr-defined]
+
+
+def test_read_ahead_opens_no_more_once_its_caller_stops(monkeypatch: pytest.MonkeyPatch) -> None:
+    opened: list[str] = []
+    stopped = threading.Event()
+
+    def slow_after_the_first(path: str) -> str:
+        opened.append(path)
+        if path != "0":
+            stopped.wait(10)
+        return path
+
+    monkeypatch.setattr(snap_assets, "read_image", slow_after_the_first)
+    pictures = read_ahead([str(i) for i in range(8)], threads=2)
+    assert next(pictures) == "0"
+    # Two threads are busy with "1" and "2"; "3" waits for one of them.
+    threading.Timer(0.3, stopped.set).start()
+    pictures.close()  # type: ignore[attr-defined]
+    assert "3" not in opened and len(opened) <= 3
+
+
+def test_read_ahead_passes_on_an_error_in_its_paths() -> None:
+    def paths() -> Iterator[None]:
+        yield None
+        raise RuntimeError("lost the session")
+
+    with pytest.raises(RuntimeError, match="lost the session"):
+        list(read_ahead(paths()))
 
 
 def test_snap_rate_reads_as_a_sentence() -> None:

@@ -360,3 +360,29 @@ def test_run_empty_file_is_imread_failed_even_when_imread_raises(
         crop_out_dir=tmp_path / "crops",
     )
     assert res.error == "imread_failed"
+
+
+def test_run_reads_the_picture_it_is_given(tmp_path: Path) -> None:
+    """alpr-run hands over snaps opened ahead of time. The file is not
+    opened again: here there is none."""
+    seen: list[np.ndarray] = []
+
+    class _Watching(_FakeDetector):
+        def detect(self, image, *, bbox_hint=None):  # noqa: ANN001
+            seen.append(image.copy())
+            return None
+
+    picture = np.full((100, 200, 3), 7, dtype=np.uint8)
+    runner = PipelineRunner("fake", _Watching(detection=None), _FakeRecognizer(read=None))
+    res = runner.run(
+        image_path=tmp_path / "vehicle_1_main_1.jpg",
+        track_id=1,
+        snap_index=1,
+        class_name="vehicle",
+        crop_out_dir=tmp_path / "crops",
+        image=picture,
+        ghost_rects=[(0, 0, 50, 100)],
+    )
+    assert res.error is None
+    assert seen[0].shape == (100, 200, 3)
+    assert (seen[0][:, :50] == 0).all() and (seen[0][:, 50:] == 7).all()

@@ -51,6 +51,7 @@ from streettracker.analysis.alpr.fullframe import (
     rank_vehicle_candidates,
 )
 from streettracker.analysis.snap_assets import (
+    image_size,
     load_bbox_index,
     load_done_bbox_index,
     load_snap_times,
@@ -384,6 +385,17 @@ class SnapVehicleLocator:
         box, source = self._choose(key, boxes, size, hint, None)
         self._located[key] = _Located(path.name, size, hint, None, box, source)
         return self._count(key, box, source)
+
+    def nothing_to_crop(self, path: Path, track_id: int, snap_index: int) -> bool:
+        """Whether a snap is already known to give no crop, so that it need
+        not be opened: its vehicle boxes are cached and none is the tracked
+        car (about a third of a session's snaps), or it has no hint in
+        ``hint`` mode. ``locate`` says the same of it with no image."""
+        if self._cache is not None and self._cache.cached(path.name) is None:
+            return False
+        size = image_size(path)
+        found = self.locate_cached(path, track_id, snap_index, size) if size else None
+        return found is not None and found[0] is None
 
     def unguarded(self, track_id: int, snap_index: int) -> tuple[IntBox | None, str | None]:
         """The crop a located snap gets with stationary vehicles left in:

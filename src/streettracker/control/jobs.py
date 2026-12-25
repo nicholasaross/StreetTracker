@@ -87,6 +87,7 @@ _GPU_KINDS = frozenset(
         # keeps it from ever overlapping an alpr-run/alpr-rescore of the same
         # session.
         "alpr-colour",
+        "classify",
         "makemodel",
         "bodytype",
         "colour",
