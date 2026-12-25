@@ -1,9 +1,9 @@
 {% extends "base.html" %}
 {% block content %}
 <div class="grid cols2">
-  <section class="panel" id="orinPanel">
+  <section class="panel" id="orinPanel" style="min-width:0">
     <h2>Orin device</h2>
-    <div id="orinBody"><div class="empty">checking…</div></div>
+    <div id="orinBody" style="overflow-x:auto"><div class="empty">checking…</div></div>
   </section>
 
   <section class="panel" id="modelPanel">
@@ -114,9 +114,31 @@
         <div class="metric"><div class="k">vehicle snaps <span class="info" title="Vehicle 4K snaps captured this session so far — the ALPR / make-model source images.">i</span></div><div class="v">${fmtInt(o.vehicle_snaps)}</div></div>
         <div class="metric"><div class="k">people snaps <span class="info" title="Person 4K snaps captured this session so far.">i</span></div><div class="v">${fmtInt(o.person_snaps)}</div></div>
       </div>`;
+    h += readingsHtml(o);
     h += pullEstLine(o.live_session, now);
     h += remoteSessionsHtml(o);
     return h;
+  }
+
+  // How the device itself is doing. A sensor that gave nothing shows a dash.
+  function readingsHtml(o){
+    const r = o.readings;
+    if (!r) return "";
+    const GB = 1024 ** 3;
+    const amount = (x, unit) => x == null ? "—" : `${fmtInt(x)} ${unit}`;
+    const share = (used, total, digits) => used == null || total == null ? "—"
+      : `${(used/GB).toFixed(digits)} of ${(total/GB).toFixed(digits)} GB`;
+    const metric = (name, value, about, cls="") => `<div class="metric">
+        <div class="k">${name} <span class="info" title="${about}">i</span></div>
+        <div class="v sm ${cls}">${value}</div></div>`;
+    return `<div class="metrics" style="margin-top:14px;grid-template-columns:repeat(auto-fit,minmax(max(140px,30%),1fr))">
+        ${metric("temperature", amount(r.temp_c, "°C"), "The hottest point of the chip. The Orin slows itself down at 99 °C and switches off at 104 °C.", o.running_hot ? "warn" : "")}
+        ${metric("fan", amount(r.fan_rpm, "rpm"), "How fast the Orin's fan turns.")}
+        ${metric("power", r.power_w == null ? "—" : r.power_w.toFixed(1) + " W", "What the whole Orin module draws.")}
+        ${metric("memory", share(r.mem_used_bytes, r.mem_total_bytes, 1), "In use by programs. The processor and the graphics chip share it.")}
+        ${metric("disk", share(r.disk_used_bytes, r.disk_total_bytes, 0), "Of the drive the sessions are saved on.")}
+        ${metric("switched on for", r.uptime_s == null ? "—" : r.uptime_s < 172800 ? fmtDur(r.uptime_s) : amount(Math.floor(r.uptime_s / 86400), "days"), "Time since the Orin last started.")}
+      </div>`;
   }
 
   // A reboot unlocks the Orin's clocks. Nothing fails when that happens: the
