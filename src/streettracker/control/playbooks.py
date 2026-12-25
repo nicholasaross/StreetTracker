@@ -13,12 +13,14 @@ first failure (remaining steps are marked *skipped*). Each step is either:
 Playbooks run sequentially within themselves (each step is awaited before the
 next), so the lane model only matters for *other* concurrent work.
 
-Shipped playbooks are pure job-chains:
+Most playbooks are job chains; several end by refreshing the showcase:
 
 * **enrich** — ``alpr-run`` → ``dvsa-label`` → ``dvsa-apply`` → ``vehicles`` →
   ``classify`` → ``people`` on one pulled session (the documented enrichment
   order).
-* **build-train** — ``makemodel-build-uk`` → ``makemodel-train-uk``.
+* **build-train** — ``makemodel-build-uk`` → ``makemodel-train-uk`` →
+  ``makemodel-compare`` (the head-to-head the promote recommendation reads).
+* **reinfer** — ``makemodel`` on every session, then a showcase refresh.
 * **rescore** — ``alpr-rescore`` → ``dvsa-label`` → ``dvsa-apply`` →
   ``vehicles`` on every session whose plate reads still carry the pre-2026-09-28
   confidence, then a showcase refresh.
@@ -28,9 +30,15 @@ Shipped playbooks are pure job-chains:
 * **guard** — ``makemodel`` → ``bodytype`` → ``colour``, each with
   ``--only-changed``, on every session whose classifier results predate the
   stationary-vehicle guard, then a showcase refresh.
+* **platecheck** — ``alpr-colour`` on every session with plate reads, then
+  ``dvsa-label`` → ``dvsa-apply`` → ``vehicles`` on each, then a showcase
+  refresh: the plate-colour check plus the current plate gate.
 
-The action-based playbooks (roll-session+pull, promote, re-infer+refresh) build
-on the same engine and land next, behind confirmation gates.
+Two start with an action, are destructive, and need the operator's confirmation:
+
+* **roll** — restart the Orin's service, then ``pull`` the session that closed.
+* **promote** — back up and replace the production make model, then publish it
+  (``model-release``).
 """
 
 from __future__ import annotations

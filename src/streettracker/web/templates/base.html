@@ -171,7 +171,7 @@
         <span class="dot"></span><span id="stale-count">{{ stale_count }}</span>&nbsp;new on disk
       </button>
       <button class="btn-refresh" id="btn-refresh" type="button" onclick="refreshData()"
-              title="Re-aggregate the showcase to pick up newly pulled sessions (~60–90s)">
+              title="Re-aggregate the showcase to pick up newly pulled sessions (about 20 s)">
         <span class="ico">↻</span><span class="lbl">Refresh</span>
       </button>
       <span class="refresh-note" id="refresh-note" role="status" aria-live="polite"></span>
@@ -193,7 +193,7 @@
     }
 
     // Header "Refresh" button: re-aggregate the showcase (picks up newly pulled
-    // sessions), show an elapsed-time note while it runs (~60-90s), then reload
+    // sessions), show an elapsed-time note while it runs (~20 s), then reload
     // so every page reflects the new data + "Data through" date.
     async function refreshData() {
       const btn = document.getElementById("btn-refresh");

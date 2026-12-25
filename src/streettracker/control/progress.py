@@ -1,6 +1,6 @@
 """Per-command stdout progress parsers for the control-panel job runner.
 
-Phase 2 runs the operational commands as subprocesses and streams their stdout
+The panel runs the operational commands as subprocesses and streams their stdout
 to the dashboard. These parsers turn that text into structured live progress —
 a phase label, a current/total bar, per-epoch training metrics, and a final
 summary — so the UI can show progress bars, ETAs and a live loss curve.

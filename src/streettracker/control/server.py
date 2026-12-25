@@ -1,9 +1,11 @@
 """``aiohttp`` server for the operator control panel.
 
-Phase 1 is the **read-only decision radiator**: it polls the Orin for live
-session status in the background, scans the local ``output/`` + ``runs/`` trees
-for session / corpus / model state, and serves a dashboard that answers "what's
-the device doing, what have I got locally, and should I retrain / promote?".
+Serves a dashboard that answers "what's the device doing, what have I got
+locally, and should I retrain / promote?", and runs the operational commands
+from it. It polls the Orin for live session status in the background, scans the
+local ``output/`` + ``runs/`` trees for session / corpus / model state, and runs
+single commands (:mod:`~streettracker.control.jobs`) and multi-step playbooks
+(:mod:`~streettracker.control.playbooks`) as subprocesses.
 
 Mirrors :mod:`streettracker.web.server` deliberately — same ``_State``-behind-a
 -typed-app-key holder, same ``AppRunner``/``TCPSite`` bootstrap, same jinja2
@@ -15,9 +17,8 @@ that matter for a control panel:
   SSH. Each poll is wrapped so a transient failure (Orin asleep) never crashes
   the server.
 * **Access split.** Dashboards bind to the LAN for glanceability, but anything
-  that *acts* is localhost-only (:func:`_require_local`). Phase 1 has only one
-  such route (``POST /api/refresh``); Phase 2's job/playbook routes will reuse
-  the same guard.
+  that *acts* is localhost-only (:func:`_require_local`): the refresh, and
+  starting or cancelling a job or a playbook.
 
 CLI: ``streettracker control [--output-root output] [--host 0.0.0.0] [--port 8095]``.
 """
@@ -559,6 +560,16 @@ def build_app(
     return app
 
 
+def _startup_line(totals: dict[str, int], orin_address: str) -> str:
+    """What the panel found on disk, printed as it starts. ``totals`` is the
+    local snapshot's (``introspect._session_totals``)."""
+    return (
+        f"[control] {totals.get('n_sessions', 0)} local sessions, "
+        f"{totals.get('n_vehicle_snaps', 0)} vehicle + "
+        f"{totals.get('n_person_snaps', 0)} people snaps; Orin {orin_address}"
+    )
+
+
 async def _serve(args: argparse.Namespace) -> None:
     app = build_app(
         args.output_root,
@@ -577,10 +588,7 @@ async def _serve(args: argparse.Namespace) -> None:
     site = web.TCPSite(runner, args.host, args.port)
     await site.start()
     totals = app[STATE].local.get("totals", {})
-    print(
-        f"[control] {totals.get('n_sessions', 0)} local sessions, "
-        f"{totals.get('n_snaps', 0)} snaps; Orin {args.orin_user}@{args.orin_host}"
-    )
+    print(_startup_line(totals, f"{args.orin_user}@{args.orin_host}"))
     print(f"[control] serving http://{args.host}:{args.port}/  (Ctrl-C to stop)")
     if args.host not in {"127.0.0.1", "localhost"}:
         print("[control] dashboards are LAN-visible; control actions stay localhost-only.")
@@ -593,7 +601,7 @@ async def _serve(args: argparse.Namespace) -> None:
 def _build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="streettracker control",
-        description="Operator control panel: live radiator + process control (Phase 1: radiator).",
+        description="Operator control panel: live status + process control.",
     )
     ap.add_argument("--output-root", type=Path, default=Path("output"), help="session_* root")
     ap.add_argument(

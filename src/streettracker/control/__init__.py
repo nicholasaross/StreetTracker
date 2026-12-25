@@ -9,20 +9,23 @@ PowerShell/SSH steps by hand — the panel executes them as subprocesses, parses
 their stdout for live progress, and renders a rich information radiator so the
 operator can run everything **without** an assistant attached.
 
-Layout (built in phases):
+Layout:
 
-* :mod:`~streettracker.control.orin`     — Orin SSH status (reuses the
+* :mod:`~streettracker.control.orin` — Orin SSH status (reuses the
   ``cli.pull`` ssh/inventory helpers, made non-fatal + timeout-bounded for the
   background poller).
-* :mod:`~streettracker.control.inspect`  — local introspection: session
+* :mod:`~streettracker.control.introspect` — local introspection: session
   inventory + enrichment status, training-corpus stats, production-model
   metadata, and the retrain / promote recommendations derived from them.
-* :mod:`~streettracker.control.server`   — the ``aiohttp`` app + routes + the
-  ``streettracker control`` CLI entry point (mirrors
-  :mod:`streettracker.web.server`).
-
-Phase 2+ adds a subprocess job runner, per-command progress parsers, the
-multi-step playbooks, and a localhost-only control middleware.
+* :mod:`~streettracker.control.jobs` — the subprocess job runner, and
+  :mod:`~streettracker.control.playbooks` — the multi-step workflows on top.
+* :mod:`~streettracker.control.progress` — per-command stdout progress parsers.
+* :mod:`~streettracker.control.prompts` — the "Copy Claude prompt" text of a
+  failed job.
+* :mod:`~streettracker.control.history` — finished jobs and playbooks on disk.
+* :mod:`~streettracker.control.server` — the ``aiohttp`` app + routes (those that
+  act are localhost-only) + the ``streettracker control`` CLI entry point
+  (mirrors :mod:`streettracker.web.server`).
 """
 
 from __future__ import annotations

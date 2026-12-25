@@ -83,11 +83,8 @@ def test_run_no_detection_returns_no_error(vehicle_snap: Path, tmp_path: Path) -
     assert res.error is None
     assert res.detection is None
     assert res.read is None
-    # NOTE: early-returns inside the `with Timer() as t:` block capture
-    # t.ms before __exit__ runs, so pipeline_ms is 0.0 here. Only the
-    # final fall-through return (detect + recognize success) records a
-    # nonzero ms — see test_run_detection_and_read_persists_crop.
-    assert res.pipeline_ms == 0.0
+    # This return is inside the timed block; it used to record 0.
+    assert res.pipeline_ms > 0
 
 
 def test_run_detection_and_read_persists_crop(vehicle_snap: Path, tmp_path: Path) -> None:
@@ -129,6 +126,7 @@ def test_run_detector_exception_surfaces_into_error_field(
     assert res.error is not None
     assert "RuntimeError" in res.error
     assert "kaboom" in res.error
+    assert res.pipeline_ms > 0
 
 
 def test_run_ghost_rects_zero_image_before_detect(tmp_path: Path) -> None:
