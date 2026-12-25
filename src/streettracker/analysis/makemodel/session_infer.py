@@ -40,6 +40,7 @@ from __future__ import annotations
 import abc
 import argparse
 import json
+import time
 from collections import defaultdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, TypeVar
@@ -50,7 +51,12 @@ from streettracker.analysis.alpr.fullframe import load_road_polygon
 from streettracker.analysis.makemodel.cropper import VehicleCropper
 from streettracker.analysis.makemodel.dataset import IMAGENET_MEAN, IMAGENET_STD
 from streettracker.analysis.makemodel.model import load_checkpoint
-from streettracker.analysis.snap_assets import discover_vehicle_snaps, image_size, read_image
+from streettracker.analysis.snap_assets import (
+    discover_vehicle_snaps,
+    image_size,
+    read_image,
+    snap_rate,
+)
 from streettracker.analysis.vehicle_locator import SnapVehicleLocator, resolve_crop_settings
 from streettracker.common.fileio import atomic_write_text, read_json
 
@@ -377,7 +383,9 @@ class SessionInference(abc.ABC, Generic[C]):
             if args.only_changed:
                 print(f"{tag} no saved rows in {img_path.name}; classifying every snap")
             rows, todo = [None] * len(snaps), list(range(len(snaps)))
+        start = time.perf_counter()
         self._classify(clf, locator, snaps, rows, todo)
+        took = time.perf_counter() - start
 
         # Which vehicles are stopped in the road is only known once every
         # snap's boxes are in. Classify again the few snaps whose crop that
@@ -403,6 +411,8 @@ class SessionInference(abc.ABC, Generic[C]):
 
         print(f"{tag} wrote {img_path}")
         print(f"{tag} wrote {track_path}")
+        if todo:
+            print(f"{tag} {snap_rate(len(todo), took)}")
         print(f"{tag} {self.summary(by_track, args.conf_threshold, n_no_box, locator)}")
         return 0
 

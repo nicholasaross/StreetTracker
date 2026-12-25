@@ -124,6 +124,17 @@ def test_each_command_dispatches_to_its_target(
     assert calls == [(module_name, ["one", "--two"])]
 
 
+def test_every_command_asks_for_full_speed_before_it_starts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    order: list[str] = []
+    monkeypatch.setattr(cli, "run_at_full_speed", lambda: order.append("full speed"))
+    entry = types.SimpleNamespace(main=lambda argv: order.append("command") or 0)
+    monkeypatch.setattr(commands_mod, "import_module", lambda name: entry)
+    assert cli.main(["showcase"]) == 0
+    assert order == ["full speed", "command"]
+
+
 def test_unknown_command_exits_2_and_prints_help(capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main(["no-such-command"]) == 2
     captured = capsys.readouterr()

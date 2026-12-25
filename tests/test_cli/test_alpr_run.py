@@ -14,6 +14,7 @@ each flag combination, and the small loaders around ``main()``.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -435,6 +436,8 @@ def test_run_progress_lines_drive_the_panels_progress_bar(
         f"  [preferred] 10/{_N_SNAPS} done",
         f"  [preferred] {_N_SNAPS}/{_N_SNAPS} done",
     ]
+    speed = rf"\[alpr\] preferred: {_N_SNAPS} snaps in \d+ s \([\d.]+ a second\)"
+    assert sum(re.fullmatch(speed, line) is not None for line in lines) == 1
 
     parser = make_parser("alpr-run")
     phases: list[str] = []

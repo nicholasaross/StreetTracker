@@ -57,6 +57,13 @@ def discover_vehicle_snaps(session_dir: Path) -> list[tuple[Path, int, int, str]
     return out
 
 
+def snap_rate(n: int, seconds: float) -> str:
+    """How fast a command got through its snaps: ``"9347 snaps in 412 s (22.7
+    a second)"``. The image commands print it as they finish, so a run that was
+    slowed down shows in the job's output."""
+    return f"{n} snaps in {seconds:.0f} s ({n / max(seconds, 1e-6):.1f} a second)"
+
+
 def load_bbox_index(
     session_dir: Path,
 ) -> tuple[dict[tuple[int, int], tuple[int, int, int, int]], tuple[int, int] | None]:

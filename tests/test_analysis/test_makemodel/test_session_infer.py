@@ -370,10 +370,11 @@ def test_bodytype_command_output(tmp_path: Path, capsys: pytest.CaptureFixture[s
     assert lines[1] == "  5/5 classified"
     assert lines[2] == f"[bodytype] wrote {sess / 'session_x_bodytype.json'}"
     assert lines[3] == f"[bodytype] wrote {sess / 'session_x_bodytype_by_track.json'}"
+    assert re.fullmatch(r"\[bodytype\] 5 snaps in \d+ s \([\d.]+ a second\)", lines[4])
     assert re.fullmatch(
-        r"\[bodytype\] 2 tracks, 2 confident \(>= 0\.0\); (\w+=\d+)( \w+=\d+)?", lines[4]
+        r"\[bodytype\] 2 tracks, 2 confident \(>= 0\.0\); (\w+=\d+)( \w+=\d+)?", lines[5]
     )
-    assert len(lines) == 5
+    assert len(lines) == 6
 
 
 def test_make_command_output(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -389,7 +390,8 @@ def test_make_command_output(tmp_path: Path, capsys: pytest.CaptureFixture[str])
     assert lines[1] == "  5/5 classified"
     assert lines[2] == f"[makemodel] wrote {sess / 'session_x_makemodel.json'}"
     assert lines[3] == f"[makemodel] wrote {sess / 'session_x_makemodel_by_track.json'}"
-    assert lines[4].startswith(
+    assert re.fullmatch(r"\[makemodel\] 5 snaps in \d+ s \([\d.]+ a second\)", lines[4])
+    assert lines[5].startswith(
         "[makemodel] 2 tracks classified, 2 above conf 0.0 (2 snaps had no vehicle box; "
         "crop sources {"
     )
@@ -702,6 +704,7 @@ def test_only_changed_keeps_every_row_when_no_crop_changed(
     lines = capsys.readouterr().out.splitlines()
     assert lines[1] == "[colour] kept 5 saved rows whose crop is unchanged; 0 snaps to classify"
     assert lines[2] == "[colour] stationary vehicles: 3 crops refused (3 snaps left with no crop)"
+    assert not any(" a second" in line for line in lines)  # nothing classified, no speed
     assert _load(sess, "colour") == first
 
     # No progress lines, and the panel still ends on the closing line.
