@@ -56,6 +56,18 @@ def test_every_path_property_is_pinned() -> None:
     assert props == set(EXPECTED)
 
 
+def test_json_files_lists_every_json_file(tmp_path: Path) -> None:
+    session_dir = tmp_path / "session_20261004_095219"
+    expected = {
+        session_dir / f"session_20261004_095219{suffix}"
+        for suffix in EXPECTED.values()
+        if suffix.endswith(".json")
+    }
+    listed = SessionFiles(session_dir).json_files()
+    assert set(listed) == expected
+    assert len(listed) == len(expected)
+
+
 def test_label_is_the_directory_name(tmp_path: Path) -> None:
     assert SessionFiles(tmp_path / "session_test").label == "session_test"
 

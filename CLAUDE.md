@@ -492,6 +492,8 @@ make, model, year and colour, a per-car metadata editor and the `/stats` traffic
   favourite), keyed by plate so a tag follows a car across sessions.
 - **Local by default.** It binds `127.0.0.1` because the pages show plates and personal tags;
   `--host 0.0.0.0` opts into LAN exposure.
+- **Never list a session folder to answer a request.** The folders hold 1.8 million pictures
+  between them. To see whether a session changed, check `SessionFiles(d).json_files()`.
 - **`/stats` counts every car track**, not just plated ones. One track is about one pass, and
   `class_suspect` tracks are excluded. Speed is in px/s unless `configs/showcase.json` sets a
   calibration; mph is approximate (one global factor, no perspective).

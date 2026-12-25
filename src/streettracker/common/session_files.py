@@ -158,3 +158,23 @@ class SessionFiles:
     def people(self) -> Path:
         """Per-person-track activity (people)."""
         return self._file("_people.json")
+
+    # --- all of them -------------------------------------------------------
+
+    def json_files(self) -> list[Path]:
+        """Every ``.json`` file named above, whether or not it exists.
+
+        To see whether a session has changed, look at these. Listing the
+        directory instead means reading the names of tens of thousands of
+        pictures.
+        """
+        paths = (getattr(self, name) for name in _PATH_NAMES)
+        return [path for path in paths if path.suffix == ".json"]
+
+
+# Taken from the class, so a file added above can't be left out of the list.
+_PATH_NAMES = tuple(
+    name
+    for name, value in vars(SessionFiles).items()
+    if isinstance(value, property) and name != "label"
+)
