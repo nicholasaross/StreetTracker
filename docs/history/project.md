@@ -622,6 +622,16 @@ in view for 5 s or more, 39 people got a median 9.88 detections a second, and 34
 them 9.5 or more. The 1,227 before the lock in the same session got 8.57, and 3 of
 them 9.5 or more. Still no car had passed.
 
+The new session keeps up with the camera. Its first page, at 16:40, shows 57.7 ms a
+frame, 9.89 frames a second since the start, the clocks locked at 612 MHz, and 43
+frames dropped (0.6 %), probably while the engine loaded: the number had not moved
+on the next page. The first person was followed at 10.06 detections a second, and
+all seven of their 4K pictures were saved.
+
+Nobody passed for the first 12 minutes, and until someone does there is no page to
+read. The frame rate can be had without one: sample the GPU's `load` file every
+3 ms and count the bursts of work, one per frame. That gave 9.98 a second over 40 s.
+
 Checked: the Orin's own systemd accepts the unit (`systemd-analyze verify`), the
 panel's probe reads the real device, and the set-up script was dry-run with a
 stand-in for `sudo`. **Not yet done:** installing it. That needs the Orin's admin
