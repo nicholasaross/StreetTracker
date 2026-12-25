@@ -32,8 +32,9 @@ and append the dated account (numbers, method, what it replaced) to the matching
 
 ### Live on the Orin
 
-- **Code `6d944e9`**, pulled 2026-12-25 and started by a panel roll at 16:28 GMT. Rollback:
-  `git checkout e894211` + restart. JetPack 6, Python 3.10.
+- **Code `04ecf47`**, pulled 2026-12-25 at 20:01 GMT without a restart, so it runs from the first
+  session after `session_20261225_162805`, which is on `6d944e9`. For the tracker only the hourly
+  snap clean-up differs. Rollback: `git checkout 6d944e9` + restart. JetPack 6, Python 3.10.
 - **`session_20261110_171836`** is the first session recorded with the summary-page stall fix
   (see [Device runtime notes](#device-runtime-notes-orin-nano-8gb-super)). The fix is confirmed
   on it (2026-11-13): tracks ending at a rebuild are at chance level, 29 against 21 expected.
