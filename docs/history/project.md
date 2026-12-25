@@ -610,10 +610,33 @@ else changed. The tracker kept running.
 (No car passed in that half hour, so people stand in for them.) The hottest
 sensor read 55 °C after 35 minutes, against 54 °C before.
 
+**Live on the new code (2026-12-25).** A panel roll at 16:28 GMT closed
+`session_20261221_162917` and started `session_20261225_162805` on `6d944e9`.
+The shutdown took 4 s, all 4,147 kept tracks are in `_data.json`, and the first
+frame of the new session came 16 s after the last of the old one. The pull
+brought all 14,485 4K pictures and 14,173 vehicle crops, checked against the
+Orin by name and size, with none damaged.
+
+The hour between the lock and the roll confirms the table above on more people:
+in view for 5 s or more, 39 people got a median 9.88 detections a second, and 34 of
+them 9.5 or more. The 1,227 before the lock in the same session got 8.57, and 3 of
+them 9.5 or more. Still no car had passed.
+
+The new session keeps up with the camera. Its first page, at 16:40, shows 57.7 ms a
+frame, 9.89 frames a second since the start, the clocks locked at 612 MHz, and 43
+frames dropped (0.6 %), probably while the engine loaded: the number had not moved
+on the next page. The first person was followed at 10.06 detections a second, and
+all seven of their 4K pictures were saved.
+
+Nobody passed for the first 12 minutes, and until someone does there is no page to
+read. The frame rate can be had without one: sample the GPU's `load` file every
+3 ms and count the bursts of work, one per frame. That gave 9.98 a second over 40 s.
+
 Checked: the Orin's own systemd accepts the unit (`systemd-analyze verify`), the
 panel's probe reads the real device, and the set-up script was dry-run with a
-stand-in for `sudo`. **Not yet done:** installing it. That needs the Orin's admin
-account, and until then the next reboot frees the clocks again.
+stand-in for `sudo`. The service was installed from the Orin's admin account the
+same day, at 16:41 GMT: it is enabled, ran once without an error, and did not
+disturb the running tracker. **Not yet seen:** a reboot.
 
 Not changed: the power mode. The 25 W mode would let the GPU run at 918 MHz but
 cap the CPU at 1,344 instead of 1,498 MHz, so it needs measuring first.

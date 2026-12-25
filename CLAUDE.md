@@ -32,8 +32,8 @@ and append the dated account (numbers, method, what it replaced) to the matching
 
 ### Live on the Orin
 
-- **Code `e894211`**, pulled 2026-11-13 and started by a panel roll at 08:02 GMT (still running
-  it on 2026-12-25). Rollback: `git checkout 0b817b7` + restart. JetPack 6, Python 3.10.
+- **Code `6d944e9`**, pulled 2026-12-25 and started by a panel roll at 16:28 GMT. Rollback:
+  `git checkout e894211` + restart. JetPack 6, Python 3.10.
 - **`session_20261110_171836`** is the first session recorded with the summary-page stall fix
   (see [Device runtime notes](#device-runtime-notes-orin-nano-8gb-super)). The fix is confirmed
   on it (2026-11-13): tracks ending at a rebuild are at chance level, 29 against 21 expected.
@@ -42,9 +42,10 @@ and append the dated account (numbers, method, what it replaced) to the matching
   end-of-session JSON). Its roll on 2026-11-14 was the first shutdown on that code and went as
   designed: `_hourly.json`, `_meta.json` and `_data.json` landed in that order, with every one of
   its 1,276 finalised tracks in `_data.json`.
-- **The live session is `session_20261221_162917`**, started by a panel roll at 16:29 GMT on
-  2026-12-21. Every session before it has been pulled and enriched, up to
-  `session_20261217_074836`.
+- **The live session is `session_20261225_162805`**, the first since June to start with the clocks
+  locked, and the first whose `_meta.json` will hold `device_clocks` and `frames_dropped`.
+  Every session before it has been pulled. They are enriched up to `session_20261217_074836`;
+  `session_20261221_162917` still has to be.
 - **Config.** `vehicle_classes = [0,1,2,3,5,7,16]` (person, bicycle, car, motorcycle, bus, truck,
   dog). The snap gate is the road polygon with six triggers, plus pipeline mode (400 ms, 15 per
   track) with per-direction bands. The live block is under
@@ -56,10 +57,11 @@ and append the dated account (numbers, method, what it replaced) to the matching
 - **Slow from 2026-06-28 to 2026-12-25 15:31 GMT.** A reboot freed the clocks that `jetson_clocks`
   locks, and nothing locked them again: 82-112 ms a frame instead of 55-67, so the tracker missed
   13 % of the frames while a car was in view and fired each snap later. Locking them by hand on
-  2026-12-25 brought it back at once (59 ms, 9.90 frames a second), but only until the next
-  reboot: `streettracker-clocks.service` still has to be installed on the Orin
-  ([Clock lock](docs/deployment.md#clock-lock)). Don't compare read rates or tune bands across
-  either date as if nothing had changed. `session_20261221_162917` is part slow, part fast.
+  2026-12-25 brought it back at once (59 ms, 9.90 frames a second), and
+  `streettracker-clocks.service`, installed the same day, locks them at every boot
+  ([Clock lock](docs/deployment.md#clock-lock)). No reboot has tested it yet. Don't compare read
+  rates or tune bands across either date as if nothing had changed. `session_20261221_162917` is
+  part slow, part fast.
 - **Retention.** The Orin deletes 4K snaps after 7 days and keeps tiles, HQ crops and JSON. Pull a
   session within the week.
 - **Fields by recording date.** A session recorded before a deploy lacks that deploy's fields;
