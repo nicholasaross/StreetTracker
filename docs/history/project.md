@@ -610,6 +610,18 @@ else changed. The tracker kept running.
 (No car passed in that half hour, so people stand in for them.) The hottest
 sensor read 55 °C after 35 minutes, against 54 °C before.
 
+**Live on the new code (2026-12-25).** A panel roll at 16:28 GMT closed
+`session_20261221_162917` and started `session_20261225_162805` on `6d944e9`.
+The shutdown took 4 s, all 4,147 kept tracks are in `_data.json`, and the first
+frame of the new session came 16 s after the last of the old one. The pull
+brought all 14,485 4K pictures and 14,173 vehicle crops, checked against the
+Orin by name and size, with none damaged.
+
+The hour between the lock and the roll confirms the table above on more people:
+in view for 5 s or more, 39 people got a median 9.88 detections a second, and 34 of
+them 9.5 or more. The 1,227 before the lock in the same session got 8.57, and 3 of
+them 9.5 or more. Still no car had passed.
+
 Checked: the Orin's own systemd accepts the unit (`systemd-analyze verify`), the
 panel's probe reads the real device, and the set-up script was dry-run with a
 stand-in for `sudo`. **Not yet done:** installing it. That needs the Orin's admin
