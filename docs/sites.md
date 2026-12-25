@@ -26,9 +26,12 @@ Low priority isn't the cause: a process that a service started at normal priorit
 just the same. A child process doesn't inherit the setting, so each has to ask for itself.
 
 The first real enrich with it took 59.8 minutes for 8,083 snaps, about 1.8 times faster than a
-typical one before. Its timings, and what still slows it down, are in
-[`history/project.md`](history/project.md#timings-of-an-enrich-2026-12-25). One cause is Task
-Scheduler's low *disk* priority, which the panel's jobs do inherit.
+typical one before
+([timings](history/project.md#timings-of-an-enrich-2026-12-25)). The panel's jobs also inherit
+Task Scheduler's low *disk* priority, which slows a file read in many small pieces. Later that
+day the image commands were changed to read each picture in one go and ahead of the graphics
+card, and the three classifiers to share one pass: the same enrich then takes about 25
+minutes ([measurements](history/project.md#a-faster-enrich-2026-12-25)).
 
 ## Showcase website
 
@@ -143,14 +146,14 @@ timeout-bounded in `control/orin.py`), `common.output`, and
 **Phase 2 — in progress (process control).** Shipped + tested:
 
 - `control/progress.py` — pure per-command **stdout progress parsers**
-  (`alpr`/`makemodel` `N/total`; `makemodel-train-uk` per-epoch loss/make@1 rows
+  (`alpr`/`classify`/`makemodel` `N/total`; `makemodel-train-uk` per-epoch loss/make@1 rows
   for the live curve; pull/dvsa/build counts + summaries) + `estimate_eta`. No
   clock/IO, fully unit-tested.
 - `control/jobs.py` — a **subprocess job runner**: streams stdout into the
   parser + a 500-line ring buffer, classifies the exit, holds an in-process
   `SetThreadExecutionState` **wake-lock** while busy, and cancels via Windows
-  `taskkill /T`. **Per-lane execution**: a serial **GPU lane** (alpr / makemodel
-  / build / train / export-engine) + a serial **net lane** (pull / dvsa /
+  `taskkill /T`. **Per-lane execution**: a serial **GPU lane** (alpr / classify /
+  makemodel / build / train / export-engine) + a serial **net lane** (pull / dvsa /
   vehicles) run concurrently, so a pull overlaps a train but two GPU jobs never
   do (`JobSpec.lane` overrides). In-memory (no on-disk history yet).
 - `control/prompts.py` — **`build_prompt`** turns a finished job into a
@@ -182,7 +185,8 @@ timeout-bounded in `control/orin.py`), `common.output`, and
   (for SSH/file steps). Playbooks (`PLAYBOOKS` registry; `build_playbook(name,
 ctx, …)` dispatches, `PlaybookContext` carries paths + device config):
   - **enrich** (`alpr-run` → `dvsa-label` → `dvsa-apply` → `vehicles` →
-    `makemodel` → `bodytype` → `people`) and **build-train**
+    `classify` → `people`; until 2026-12-25 `makemodel`, `bodytype` and
+    `colour` were three steps in place of `classify`) and **build-train**
     (`makemodel-build-uk` → `makemodel-train-uk` → `makemodel-compare`,
     dated dirs; the last step writes the head-to-head `compare.json` the
     promote recommendation needs) — pure job-chains. build-train takes an

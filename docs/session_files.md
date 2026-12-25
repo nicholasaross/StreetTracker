@@ -83,10 +83,12 @@ Session files:
 - `{session}_makemodel.json` + `{session}_makemodel_by_track.json` —
   per-image top-k + per-track confidence-weighted CNN make/model
   predictions (after `makemodel`; `make_model_source="cnn"`)
-- **All three classifier commands' files** (make, body type, colour): each
-  per-image row has `has_bbox`, `crop_source` (`plate` / `trajectory` /
-  `hint`, or `null` for no crop) and, from 2026-11-15, `box`: the crop in
-  snap pixels. The per-track file has `stationary_guard`, the
+- **All three classifier commands' files** (make, body type, colour; the
+  enrich playbook writes them in one pass with `classify`, since 2026-12-25,
+  and they are the same whichever command wrote them): each per-image row
+  has `has_bbox`, `crop_source` (`plate` / `trajectory` / `hint`, or `null`
+  for no crop) and, from 2026-11-15, `box`: the crop in snap pixels. The
+  per-track file has `stationary_guard`, the
   stationary-vehicle guard's thresholds (`stationary.guard_rule()`), written
   first, whenever the guard shaped its crops (fullframe mode, from 2026-11-15).
   A file without it was made before the guard; the panel's guard playbook
@@ -125,16 +127,16 @@ Session files:
   `/stats` colour mix prefers DVSA `primary_colour` → this CNN → "unknown"
   (HSV was the last resort until 2026-10-04, review E0.8); the
   showcase car page shows the CNN `cnn_colour`; the control-panel
-  **enrich** playbook runs `colour` after `bodytype`; and the sessions
+  **enrich** playbook writes it (`classify`); and the sessions
   table shows a **Colour** enrichment badge (`has_colour` =
   `_colour_by_track.json` present). All existing sessions backfilled.
 - `{session}_vehicle_boxes.json` — cache of full-frame YOLOv8m@1920
   vehicle boxes (car/moto/bus/truck) per 4K snap, written by
-  `makemodel-build-uk --crop-mode plate` and the `makemodel`/`bodytype`/
-  `colour` commands in fullframe crop mode, so one YOLO pass per session
+  `makemodel-build-uk --crop-mode plate` and the `classify`/`makemodel`/
+  `bodytype`/`colour` commands in fullframe crop mode, so one YOLO pass per session
   is shared by all of them. Disposable — rebuilt if deleted or if the
   detector params change (see `analysis/vehicle_locator.py`).
-- `{session}_stationary_vehicles.json` — written by `makemodel`,
+- `{session}_stationary_vehicles.json` — written by `classify`, `makemodel`,
   `bodytype` and `colour` in fullframe crop mode (each rewrites it; the
   content is the same). The vehicles stopped in the road that the commands
   refused as a passing car's crop (`analysis/stationary.py`, 2026-11-14):

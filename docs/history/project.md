@@ -703,6 +703,60 @@ with four threads opening the pictures ahead:
 The card then works at 1,920 MHz. (The 80 ms is from a session where 85 % of the snaps have a
 car, against 64 % here.) With `alpr-run` opening its pictures ahead too (151 → 103 ms in the
 December review's test), the same enrich should take about half an hour and write the same
-results.
+results. It was built that evening and takes about 25 minutes:
+[A faster enrich](#a-faster-enrich-2026-12-25).
 
 The recorder and the tests are in `runs/perf/` on the dev box, with a README.
+
+## A faster enrich (2026-12-25)
+
+What came of the timings above (item 4 of the December 2026 review). The image steps opened
+every 4K snap four times over, one at a time, while the graphics card waited.
+
+- **Opened ahead.** `snap_assets.read_ahead` opens the next snaps on four threads and hands them
+  over in order, holding eight at most (34 MB each). `alpr-run`, the classifiers,
+  `makemodel-compare` and `makemodel-build-uk` use it.
+- **Read in one go.** `snap_assets.read_image` no longer goes through `cv2.imread`, whose 280
+  small reads a snap are slow at the panel's low disk priority. The pixels are the same.
+- **One pass for the classifiers.** `streettracker classify` opens each snap once, finds its
+  vehicles once and gives the crop to all three. It is one step of the enrich playbook, in place
+  of `makemodel`, `bodytype` and `colour`, which stay as commands.
+- **Not opened at all**, once the vehicle boxes are cached: a snap with no car to crop, about a
+  third of them. That speeds up the single commands and any repeat.
+
+Measured on a copy of the same session (`session_20261221_162917`, 8,083 snaps), at the panel's
+low priorities, with every snap cleared from memory first (`runs/perf/copy_run.py`):
+
+| | Before | After |
+| --- | --- | --- |
+| `alpr-run` | 23.5 min, 173 ms a snap | 12.9 min, 96 ms |
+| Make, body type and colour | 35.2 min, 261 ms a snap | 10.5 min, 78 ms |
+| The other four steps | 1.1 min | not touched |
+| The enrich | 59.8 min | about 25 min |
+| Graphics card, `alpr-run` | 51 % busy at 810 MHz | 54 % at 1,575 MHz |
+| Graphics card, classifiers | 33-50 % at 210-1,410 MHz | 58 % at 1,905 MHz |
+| Processor cores in use | 1 to 2.2 | 3.6 and 1.4 |
+
+The image steps run 2.5 times faster. The pass takes 1.3 GB of graphics memory (`makemodel`
+alone took 1.1) and 2.0 GB of the PC's.
+
+**The results are the same.** Every file `classify` wrote was byte for byte the one the three
+commands had written that afternoon: the predictions per snap and per track, the vehicle boxes
+and the stopped vehicles.
+
+`alpr-run` never gives exactly the same output twice, so it needs a comparison with itself. In
+the full run the 471 reads at 0.80 confidence or more were the same, and so were the best reads
+of all 184 cars that have one there. The same reads were marked as parked plates, as the wrong
+plate colour and as UK-shaped. Of the 8,083 snaps 11 gave a different text, all below 0.75, and
+18 a plate box that had moved, by one pixel in all but one. That is not the change's doing: on
+those 18 snaps and 132 others, the old code was run four times and the new code four times, and
+each run compared with every other. Two runs of the old code differed on 3 to 7 texts, two of
+the new on 2 to 7, and one of each on 2 to 7.
+
+**One difference, on damaged pictures.** `cv2.imread` gives the top part of a picture that was
+cut short; reading in one go gives nothing, which is what `alpr-run` and `makemodel` already
+did. Of the 549,700 vehicle snaps that have been through `alpr-run` three can't be read, all of
+them empty files, so no saved result changes.
+
+**Left.** `alpr-run` and `classify` still search every snap for vehicles separately (item 14 of
+the review, not approved).
