@@ -17,7 +17,6 @@ so the rest of the package stays cheap to import on analysis-only hosts.
 
 from __future__ import annotations
 
-import time
 from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -64,14 +63,6 @@ class UltralyticsTracker:
 
         self._model = YOLO(self.weights_path)
 
-        # Timing — exponential moving average over per-frame inference cost.
-        self.last_infer_ms = 0.0
-        self._infer_ema_ms = 0.0
-
-    @property
-    def avg_infer_ms(self) -> float:
-        return self._infer_ema_ms
-
     @property
     def model(self) -> Any:
         """Underlying ``ultralytics.YOLO`` model (for advanced users)."""
@@ -87,7 +78,6 @@ class UltralyticsTracker:
         if frame is None or frame.size == 0:
             return []
 
-        t0 = time.monotonic()
         results = self._model.track(
             source=frame,
             persist=True,
@@ -99,12 +89,6 @@ class UltralyticsTracker:
             device=self.device,
             verbose=self.verbose,
         )
-        dt = (time.monotonic() - t0) * 1000.0
-        self.last_infer_ms = dt
-        self._infer_ema_ms = (
-            dt if self._infer_ema_ms == 0.0 else (self._infer_ema_ms * 0.9 + dt * 0.1)
-        )
-
         if not results:
             return []
         return _ultralytics_results_to_detections(results[0])

@@ -15,8 +15,9 @@ These tests cover the *integratable* pieces:
   detector, and TrackBuffer;
 * ``_consumer_loop``: graceful shutdown via shutdown_event, deadline
   cap, EOF sentinel;
-* ``_produce_frames``: fake source -> queue -> sentinel; RTSP
-  reconnect after disconnect;
+* ``_produce_frames``: fake source -> queue -> sentinel; a file waits
+  for room, a live source replaces the waiting frame; RTSP reconnect
+  after disconnect;
 * ``write_session_outputs``: data.json / meta.json / hourly.json
   payload shape;
 * ``_close_open_ir_period``: synthesises the closing entry at shutdown
@@ -48,6 +49,7 @@ from streettracker.common.types import Detection
 from streettracker.device import runtime as runtime_mod
 from streettracker.device.ir_detector import IRDetector
 from streettracker.device.runtime import (
+    QueuedFrame,
     SessionContext,
     _bbox_center_sharpness,
     _close_open_ir_period,
@@ -113,7 +115,6 @@ class _StubYolo:
     def __init__(self, *, returns: list[Detection] | None = None) -> None:
         self.returns = returns if returns is not None else []
         self.calls: list[np.ndarray] = []
-        self.avg_infer_ms = 1.0
 
     def track(self, frame: np.ndarray) -> list[Detection]:
         self.calls.append(frame)
@@ -494,7 +495,7 @@ def test_finalize_track_drops_short_tracks(tmp_path: Path) -> None:
 async def test_process_frame_runs_inference_when_not_in_ir(tmp_path: Path) -> None:
     ctx = _build_ctx(tmp_path)
     ctx.yolo = _StubYolo(returns=[Detection(100, 100, 200, 200, 0.9, 2, track_id=1)])
-    await process_frame(ctx, frame_idx=0, source_t=0.0, frame=_frame())
+    await process_frame(ctx, QueuedFrame(0, 0.0, _frame()))
     assert ctx.frames_processed == 1
     assert ctx.frames_inferred == 1
     # The detection was ingested into the buffer.
@@ -513,16 +514,87 @@ async def test_process_frame_skips_inference_in_ir_mode(tmp_path: Path) -> None:
     for i in range(35):
         ctx.ir.update(ir_frame, _T0_WALL + i)
     assert ctx.ir.in_ir_mode is True
-    await process_frame(ctx, frame_idx=0, source_t=0.0, frame=ir_frame)
+    await process_frame(ctx, QueuedFrame(0, 0.0, ir_frame))
     assert ctx.frames_inferred == 0
     assert stub.calls == []
+    # Nothing was inferred, so there is no inference time to report.
+    meta = build_session_meta(ctx)
+    assert (meta.frame_times, meta.avg_infer_ms) == (None, 0.0)
+
+
+@pytest.mark.parametrize(("is_file", "expected"), [(False, 12.5), (True, 3.2)])
+async def test_a_frame_is_dated_by_its_reading_or_the_files_own_time(
+    tmp_path: Path, is_file: bool, expected: float
+) -> None:
+    """A live frame counts from when it was read, however long it then waited
+    for the tracker; a video file has its own timeline."""
+    ctx = _build_ctx(tmp_path)
+    ctx.is_file_source = is_file
+    ctx.yolo = _StubYolo(returns=[Detection(100, 100, 200, 200, 0.9, 2, track_id=1)])
+    await process_frame(ctx, QueuedFrame(0, 3.2, _frame(), read_unix=_T0_WALL + 12.5))
+    [track] = ctx.buffer.active()
+    assert track.points[0].t == pytest.approx(expected)
+
+
+async def test_frame_times_cover_the_session_but_not_the_model_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first frame loads the model, 5 s here, and is left out. The mean is
+    that of all the others: 60 ms. The moving average of about the last second
+    that stood here until 2026-12 would give 69."""
+    took = iter([5000.0, *[50.0] * 18, *[150.0] * 2])
+    monkeypatch.setattr(runtime_mod, "_timed_track", lambda _yolo, _image: ([], next(took)))
+    ctx = _build_ctx(tmp_path)
+    for i in range(21):
+        read = time.perf_counter() - 0.25  # each has waited a quarter of a second
+        await process_frame(ctx, QueuedFrame(i, i / 10, _frame(), read_perf=read))
+    meta = build_session_meta(ctx)
+    times = meta.frame_times
+    assert times is not None
+    assert times["infer"] == {
+        "n": 20,
+        "p50_ms": 50.0,
+        "p90_ms": 150.0,
+        "max_ms": 150.0,
+        "mean_ms": 60.0,
+    }
+    assert meta.avg_infer_ms == 60.0
+    assert times["wait"]["n"] == times["process"]["n"] == 20
+    assert 250.0 <= times["wait"]["p50_ms"] < 1000.0
+
+
+async def test_a_file_has_no_waiting_time(tmp_path: Path) -> None:
+    """Its reader waits for the tracker, so the number would mean nothing."""
+    ctx = _build_ctx(tmp_path)
+    ctx.is_file_source = True
+    for i in range(3):
+        await process_frame(ctx, QueuedFrame(i, i / 10, _frame()))
+    times = build_session_meta(ctx).frame_times
+    assert times is not None
+    assert list(times) == ["infer", "process"]
+
+
+async def test_the_detectors_time_is_part_of_the_frames(tmp_path: Path) -> None:
+    class _SlowYolo(_StubYolo):
+        def track(self, frame: np.ndarray) -> list[Detection]:
+            time.sleep(0.03)
+            return super().track(frame)
+
+    ctx = _build_ctx(tmp_path)
+    ctx.yolo = _SlowYolo()
+    for i in range(3):
+        await process_frame(ctx, QueuedFrame(i, i / 10, _frame()))
+    times = build_session_meta(ctx).frame_times
+    assert times is not None
+    assert times["infer"]["p50_ms"] >= 29.0
+    assert times["process"]["p50_ms"] >= times["infer"]["p50_ms"]
 
 
 async def test_process_frame_first_frame_sets_dimensions(tmp_path: Path) -> None:
     ctx = _build_ctx(tmp_path)
     ctx.yolo = _StubYolo()
     assert ctx.frame_h == 0
-    await process_frame(ctx, frame_idx=0, source_t=0.0, frame=_frame())
+    await process_frame(ctx, QueuedFrame(0, 0.0, _frame()))
     assert ctx.frame_h == _FRAME_H
     assert ctx.frame_w == _FRAME_W
 
@@ -642,12 +714,12 @@ async def test_process_frame_records_ir_transitions_to_sidecar(
     for i in range(29):
         ctx.ir.update(ir_frame, _T0_WALL + i)
     assert ctx.ir.in_ir_mode is False
-    await process_frame(ctx, frame_idx=0, source_t=0.0, frame=ir_frame)
+    await process_frame(ctx, QueuedFrame(0, 0.0, ir_frame))
     assert ctx.ir.in_ir_mode is True
 
     # Now drive back to day via process_frame with a day-bright frame.
     for i in range(35):
-        await process_frame(ctx, frame_idx=i + 1, source_t=0.0, frame=day_frame)
+        await process_frame(ctx, QueuedFrame(i + 1, 0.0, day_frame))
     assert ctx.ir.in_ir_mode is False
 
     ctx.ir_events_log.close()
@@ -694,7 +766,7 @@ async def test_consumer_loop_stops_on_eof_sentinel(tmp_path: Path) -> None:
     ctx = _build_ctx(tmp_path)
     ctx.yolo = _StubYolo()
     q: asyncio.Queue[Any] = asyncio.Queue()
-    await q.put((0, 0.0, _frame()))
+    await q.put(QueuedFrame(0, 0.0, _frame()))
     await q.put(None)  # EOF sentinel
     shutdown = asyncio.Event()
     await asyncio.wait_for(_consumer_loop(ctx, q, shutdown, deadline_mono=None), timeout=5.0)
@@ -731,14 +803,12 @@ async def test_consumer_loop_continues_after_frame_processing_error(
     ctx = _build_ctx(tmp_path)
 
     class _Boom:
-        avg_infer_ms = 0.0
-
         def track(self, _frame: np.ndarray) -> list[Detection]:
             raise RuntimeError("boom")
 
     ctx.yolo = _Boom()
     q: asyncio.Queue[Any] = asyncio.Queue()
-    await q.put((0, 0.0, _frame()))
+    await q.put(QueuedFrame(0, 0.0, _frame()))
     await q.put(None)
     await asyncio.wait_for(_consumer_loop(ctx, q, asyncio.Event(), deadline_mono=None), timeout=5.0)
     # Loop did not crash; frame was counted as processed (counter ticks
@@ -783,6 +853,30 @@ class _FakeSource:
         self.closes += 1
 
 
+def _start_reader(
+    src: _FakeSource, q: asyncio.Queue[Any], stop: threading.Event, **kwargs: Any
+) -> threading.Thread:
+    """``_produce_frames`` on a thread of its own. A daemon, as in run_session:
+    a reader that never stops must fail its test, not hang the whole run."""
+    thread = threading.Thread(
+        target=_produce_frames,
+        args=(src, q, asyncio.get_running_loop(), stop),
+        kwargs=kwargs,
+        daemon=True,
+    )
+    thread.start()
+    return thread
+
+
+async def _until(condition: Callable[[], bool]) -> None:
+    """Let another thread get somewhere; 3 s at most."""
+    for _ in range(300):
+        if condition():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("waited 3 s in vain")
+
+
 def _drain_queue(q: asyncio.Queue[Any]) -> list[Any]:
     """Sync-drain an asyncio.Queue (only safe when no consumer is awaiting)."""
     out = []
@@ -795,27 +889,64 @@ def _drain_queue(q: asyncio.Queue[Any]) -> list[Any]:
 
 
 async def test_produce_frames_file_eof_emits_sentinel() -> None:
-    loop = asyncio.get_running_loop()
     q: asyncio.Queue[Any] = asyncio.Queue(maxsize=2)
     src = _FakeSource([(0, 0.0, _frame()), (1, 0.04, _frame())], is_file=True)
     stop = threading.Event()
-    thread = threading.Thread(
-        target=_produce_frames,
-        args=(src, q, loop, stop),
-        kwargs={"is_file": True},
-    )
-    thread.start()
-    thread.join(timeout=3.0)
+    thread = _start_reader(src, q, stop, is_file=True)
+    first, second, sentinel = [await asyncio.wait_for(q.get(), timeout=3.0) for _ in range(3)]
+    # Off the loop: the thread hears from the loop that its last put is done.
+    await asyncio.to_thread(thread.join, 3.0)
     assert not thread.is_alive()
-    # Give the event loop one tick so the thread's call_soon_threadsafe
-    # callbacks (which push into the queue) actually run before we drain.
-    await asyncio.sleep(0)
-    items = _drain_queue(q)
-    # The producer terminates after pushing the sentinel; the last item
-    # in the queue must be the sentinel.
-    assert items[-1] is None
+    assert (first.idx, second.idx) == (0, 1)
+    assert sentinel is None
     assert src.opens == 1
     assert src.closes == 1
+
+
+async def test_a_file_waits_for_room_until_told_to_stop() -> None:
+    """Nobody takes a frame. The reader fills the queue's two places and then
+    stands still with the third frame in hand: it neither reads on nor throws
+    a frame away. A stop still ends it."""
+
+    class _Counted(_FakeSource):
+        read = 0
+
+        def frames(self):  # type: ignore[no-untyped-def]
+            for item in self._frames:
+                self.read += 1
+                yield item
+
+    q: asyncio.Queue[Any] = asyncio.Queue(maxsize=2)
+    src = _Counted([(i, i / 10, _frame()) for i in range(10)])
+    stop = threading.Event()
+    dropped: list[int] = []
+    thread = _start_reader(src, q, stop, is_file=True, on_drop=lambda: dropped.append(1))
+    try:
+        await _until(lambda: src.read == 3)
+        await asyncio.sleep(0.05)
+        assert src.read == 3
+    finally:
+        stop.set()
+    await asyncio.to_thread(thread.join, 3.0)
+    assert not thread.is_alive()
+    assert [f.idx for f in _drain_queue(q)] == [0, 1]
+    assert dropped == []
+
+
+async def test_a_frame_is_stamped_when_it_is_read_not_when_it_is_taken() -> None:
+    q: asyncio.Queue[Any] = asyncio.Queue(maxsize=1)
+    stop = threading.Event()
+    before = time.time()
+    thread = _start_reader(_FakeSource([(0, 0.0, _frame())]), q, stop, is_file=True)
+    await _until(q.full)
+    await asyncio.sleep(0.1)  # the frame waits in the queue meanwhile
+    taken_unix, taken_perf = time.time(), time.perf_counter()
+    frame = await asyncio.wait_for(q.get(), timeout=3.0)
+    assert before <= frame.read_unix <= taken_unix - 0.05
+    assert frame.read_perf <= taken_perf - 0.05
+    assert await asyncio.wait_for(q.get(), timeout=3.0) is None
+    await asyncio.to_thread(thread.join, 3.0)
+    assert not thread.is_alive()
 
 
 class _LiveBurst(_FakeSource):
@@ -840,39 +971,37 @@ async def test_produce_frames_reports_each_frame_it_drops() -> None:
     q: asyncio.Queue[Any] = asyncio.Queue(maxsize=2)
     stop = threading.Event()
     dropped_on: list[asyncio.AbstractEventLoop] = []
-    thread = threading.Thread(
-        target=_produce_frames,
-        args=(_LiveBurst(5, stop, lambda: None), q, loop, stop),
-        kwargs={
-            "is_file": False,
-            "on_drop": lambda: dropped_on.append(asyncio.get_running_loop()),
-        },
+    thread = _start_reader(
+        _LiveBurst(5, stop, lambda: None),
+        q,
+        stop,
+        is_file=False,
+        on_drop=lambda: dropped_on.append(asyncio.get_running_loop()),
     )
-    thread.start()
     thread.join(timeout=3.0)
     assert not thread.is_alive()
     await asyncio.sleep(0)
     last_frame, sentinel = _drain_queue(q)
-    assert last_frame[0] == 4
+    assert last_frame.idx == 4
     assert sentinel is None
     assert dropped_on == [loop] * 4  # on the loop, so counting needs no lock
 
 
 async def test_produce_frames_drops_nothing_when_the_tracker_keeps_up() -> None:
-    loop = asyncio.get_running_loop()
-    q: asyncio.Queue[Any] = asyncio.Queue(maxsize=2)
+    q: asyncio.Queue[Any] = asyncio.Queue(maxsize=1)
     stop = threading.Event()
     taken = threading.Semaphore(0)
     dropped: list[int] = []
-    thread = threading.Thread(
-        target=_produce_frames,
-        args=(_LiveBurst(5, stop, lambda: taken.acquire(timeout=3.0)), q, loop, stop),
-        kwargs={"is_file": False, "on_drop": lambda: dropped.append(1)},
+    thread = _start_reader(
+        _LiveBurst(5, stop, lambda: taken.acquire(timeout=3.0)),
+        q,
+        stop,
+        is_file=False,
+        on_drop=lambda: dropped.append(1),
     )
-    thread.start()
     seen = []
     while (item := await asyncio.wait_for(q.get(), timeout=3.0)) is not None:
-        seen.append(item[0])
+        seen.append(item.idx)
         taken.release()
     thread.join(timeout=3.0)
     assert seen == [0, 1, 2, 3, 4]
@@ -881,19 +1010,13 @@ async def test_produce_frames_drops_nothing_when_the_tracker_keeps_up() -> None:
 
 async def test_produce_frames_reopens_rtsp_on_disconnect() -> None:
     """RTSP source that raises mid-stream should trigger reconnect."""
-    loop = asyncio.get_running_loop()
     q: asyncio.Queue[Any] = asyncio.Queue(maxsize=2)
     src = _FakeSource([], is_file=False, raise_on_iter=True)
     stop = threading.Event()
-    thread = threading.Thread(
-        target=_produce_frames,
-        args=(src, q, loop, stop),
-        # max_backoff_s and initial backoff are both governed by the
-        # function's loop. Keep the test fast by pre-tripping stop_event
-        # after enough wall-clock has passed for one reconnect cycle.
-        kwargs={"is_file": False, "max_backoff_s": 0.05},
-    )
-    thread.start()
+    # max_backoff_s and initial backoff are both governed by the
+    # function's loop. Keep the test fast by pre-tripping stop_event
+    # after enough wall-clock has passed for one reconnect cycle.
+    thread = _start_reader(src, q, stop, is_file=False, max_backoff_s=0.05)
     # Backoff starts at 1.0s on the first failure; sleep just past that
     # to observe the second open attempt.
     await asyncio.sleep(1.2)
@@ -1010,7 +1133,7 @@ async def test_process_frame_increments_blur_skip_counter_when_gate_trips(
     frame = _frame(value=128)
 
     with caplog.at_level(logging.INFO, logger="streettracker.device.runtime"):
-        await process_frame(ctx, frame_idx=0, source_t=0.0, frame=frame)
+        await process_frame(ctx, QueuedFrame(0, 0.0, frame))
 
     assert ctx.blur_skip_count == 1
     assert any("blur skip" in r.message and "42" in r.message for r in caplog.records), [
@@ -1043,7 +1166,7 @@ async def test_blur_skip_log_throttled_per_track(
 
     with caplog.at_level(logging.INFO, logger="streettracker.device.runtime"):
         for i in range(10):
-            await process_frame(ctx, frame_idx=i, source_t=i * 0.05, frame=frame)
+            await process_frame(ctx, QueuedFrame(i, i * 0.05, frame))
 
     blur_logs = [r for r in caplog.records if "blur skip" in r.message]
     assert len(blur_logs) == 1, f"expected 1 throttled log, got {len(blur_logs)}"
@@ -1479,7 +1602,7 @@ async def test_idle_regen_does_not_wait_for_the_page_write(
     monkeypatch.setattr(runtime_mod, "write_summary", blocked)
     html_path = session_paths(tmp_path, "session_test")["summary_html"]
     try:
-        await process_frame(ctx, frame_idx=0, source_t=0.0, frame=_frame())
+        await process_frame(ctx, QueuedFrame(0, 0.0, _frame()))
         # The frame is finished although the page write is still blocked.
         task = ctx.html_write_task
         assert task is not None and not task.done()
@@ -1488,7 +1611,7 @@ async def test_idle_regen_does_not_wait_for_the_page_write(
 
         # Frames keep being processed while it is blocked...
         for i in range(1, 6):
-            await process_frame(ctx, frame_idx=i, source_t=float(i), frame=_frame())
+            await process_frame(ctx, QueuedFrame(i, float(i), _frame()))
         assert ctx.frames_processed == 6
         assert ctx.frames_inferred == 6
         assert not html_path.exists()
@@ -1497,7 +1620,7 @@ async def test_idle_regen_does_not_wait_for_the_page_write(
         # top of the first; the page just stays dirty.
         finalize_track(ctx, _moving_track_with_id(200, class_id=2))
         ctx.last_finalize_mono = time.monotonic() - 60.0
-        await process_frame(ctx, frame_idx=6, source_t=6.0, frame=_frame())
+        await process_frame(ctx, QueuedFrame(6, 6.0, _frame()))
         assert ctx.html_write_task is task
         assert ctx.html_dirty is True
     finally:
@@ -1509,7 +1632,7 @@ async def test_idle_regen_does_not_wait_for_the_page_write(
     assert _row_ids(ctx) == [100]
 
     # Once the first write has landed, the next idle frame writes the rest.
-    await process_frame(ctx, frame_idx=7, source_t=7.0, frame=_frame())
+    await process_frame(ctx, QueuedFrame(7, 7.0, _frame()))
     second = ctx.html_write_task
     assert second is not None and second is not task
     await second
@@ -1554,13 +1677,13 @@ async def test_failed_page_write_is_logged_and_not_retried_every_frame(
 
     monkeypatch.setattr(runtime_mod, "write_summary", failing)
     with caplog.at_level(logging.WARNING, logger="streettracker.device.runtime"):
-        await process_frame(ctx, frame_idx=0, source_t=0.0, frame=_frame())
+        await process_frame(ctx, QueuedFrame(0, 0.0, _frame()))
         task = ctx.html_write_task
         assert task is not None
         await asyncio.wait([task])
         await asyncio.sleep(0)
         for i in range(1, 4):
-            await process_frame(ctx, frame_idx=i, source_t=float(i), frame=_frame())
+            await process_frame(ctx, QueuedFrame(i, float(i), _frame()))
     assert calls["n"] == 1
     assert ctx.html_writes == 0
     assert any("summary page write failed" in r.getMessage() for r in caplog.records)
@@ -1716,7 +1839,7 @@ async def test_each_track_is_measured_once_per_frame(
         return 100.0 * len(measured)  # a different value on every call
 
     monkeypatch.setattr(runtime_mod, "_bbox_center_sharpness", counting)
-    await process_frame(ctx, frame_idx=0, source_t=0.0, frame=_frame())
+    await process_frame(ctx, QueuedFrame(0, 0.0, _frame()))
 
     assert measured == [(100.0, 100.0, 200.0, 200.0), (300.0, 100.0, 400.0, 200.0)]
     # Whole passes in a fixed order, both blur-gated passes seeing the one
@@ -1741,7 +1864,7 @@ async def test_no_sharpness_is_measured_with_the_blur_gate_off(
         raise AssertionError("sharpness was measured although min_sharpness is 0")
 
     monkeypatch.setattr(runtime_mod, "_bbox_center_sharpness", must_not_run)
-    await process_frame(ctx, frame_idx=0, source_t=0.0, frame=_frame())
+    await process_frame(ctx, QueuedFrame(0, 0.0, _frame()))
     assert [c[2] for c in planner.calls] == [None] * 6
 
 
@@ -1749,7 +1872,7 @@ async def test_door_pass_only_runs_with_a_door_zone(tmp_path: Path) -> None:
     planner = _RecordingPlanner()
     ctx = _planning_ctx(tmp_path, planner, min_sharpness=0.0)
     ctx.door_zone = None
-    await process_frame(ctx, frame_idx=0, source_t=0.0, frame=_frame())
+    await process_frame(ctx, QueuedFrame(0, 0.0, _frame()))
     assert [c[0] for c in planner.calls] == ["trigger", "trigger", "pipeline", "pipeline"]
 
 
@@ -1761,7 +1884,7 @@ async def test_a_trigger_fire_is_not_dropped_for_another_tracks_pipeline_fire(
     is why the passes run whole instead of track by track."""
     planner = _RecordingPlanner(fire={("pipeline", 1): 1, ("trigger", 2): 1})
     ctx = _planning_ctx(tmp_path, planner, min_sharpness=0.0, cap=1)
-    await process_frame(ctx, frame_idx=0, source_t=0.0, frame=_frame())
+    await process_frame(ctx, QueuedFrame(0, 0.0, _frame()))
 
     snapshotter = cast("Any", ctx.snapshotter)
     assert snapshotter.accepted == ["vehicle_2_main_1.jpg"]
@@ -1869,8 +1992,7 @@ def _colour_frame() -> np.ndarray:
 
 async def _run_one_frame_session(tmp_path: Path) -> Path:
     """run_session over one frame that leaves track 5 active at end of file.
-    Returns the session directory. (One frame, because the frame queue drops
-    the oldest of more than two waiting items.)"""
+    Returns the session directory."""
     from streettracker.device.runtime import run_session
 
     source = _FakeSource([(0, 0.0, _colour_frame())])
@@ -1888,6 +2010,95 @@ async def _run_one_frame_session(tmp_path: Path) -> Path:
     assert rc == 0
     (session_dir,) = (tmp_path / "out").iterdir()
     return session_dir
+
+
+async def _run_with(source: _FakeSource, yolo: _StubYolo, out: Path, **kwargs: Any) -> Any:
+    """run_session over ``source``; returns the session's ``_meta.json``."""
+    from streettracker.device.runtime import run_session
+
+    session = run_session(
+        _load_example_config(),
+        cast("Any", source),
+        output_root=out,
+        no_html=True,
+        yolo=yolo,
+        ir_detector=IRDetector(),
+        enable_snapshotter=False,
+        enable_dashboard=False,
+        shutdown_grace_s=5.0,
+        **kwargs,
+    )
+    assert await asyncio.wait_for(session, timeout=30.0) == 0
+    (session_dir,) = out.iterdir()
+    meta_json = session_paths(out, session_dir.name)["meta_json"]
+    return json.loads(meta_json.read_text(encoding="utf-8"))
+
+
+class _SlowTracker(_StubYolo):
+    """Takes longer over a frame than a file's reader does."""
+
+    def track(self, frame: np.ndarray) -> list[Detection]:
+        time.sleep(0.005)
+        return super().track(frame)
+
+
+async def test_a_slow_tracker_gets_every_frame_of_a_file(tmp_path: Path) -> None:
+    """The reader is far ahead of the tracker. Until 2026-12 all but a few of
+    these frames were thrown away."""
+    frames = [(i, i / 10, _colour_frame()) for i in range(20)]
+    yolo = _SlowTracker()
+    meta = await _run_with(_FakeSource(frames), yolo, tmp_path / "out")
+    assert [id(seen) for seen in yolo.calls] == [id(image) for _, _, image in frames]
+    assert (meta["frames_processed"], meta["frames_dropped"]) == (20, 0)
+
+
+async def test_a_file_session_stopped_early_leaves_no_reader_behind(tmp_path: Path) -> None:
+    """The time limit ends the session while the reader waits for room. It has
+    to notice by itself, because the loop then waits for the reader to end."""
+    image = _colour_frame()
+    source = _FakeSource([(i, i / 10, image) for i in range(100_000)])
+    meta = await _run_with(source, _SlowTracker(), tmp_path / "out", duration_s=0.2)
+    assert 0 < meta["frames_processed"] < 100_000
+    assert source.closes == 1
+    assert "frame-producer" not in [t.name for t in threading.enumerate()]
+
+
+async def test_a_busy_live_tracker_goes_on_with_the_newest_frame(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Four frames arrive while the tracker works on the first. It must take
+    the last of them next: the others show the street as it was before. How
+    long that one waited is counted from its reading."""
+    frames = [(i, i / 10, _colour_frame()) for i in range(5)]
+    loop = asyncio.get_running_loop()
+    tracker_busy, all_queued = threading.Event(), threading.Event()
+    shutdown: list[asyncio.Event] = []
+
+    class _Camera(_FakeSource):
+        def frames(self):  # type: ignore[no-untyped-def]
+            yield self._frames[0]
+            tracker_busy.wait(timeout=5.0)
+            yield from self._frames[1:]
+            loop.call_soon_threadsafe(all_queued.set)  # runs after the last frame was queued
+
+    class _BusyYolo(_StubYolo):
+        def track(self, frame: np.ndarray) -> list[Detection]:
+            tracker_busy.set()
+            all_queued.wait(timeout=5.0)
+            time.sleep(0.05)
+            if frame is frames[-1][2]:
+                loop.call_soon_threadsafe(shutdown[0].set)
+            return super().track(frame)
+
+    monkeypatch.setattr(
+        runtime_mod, "install_signal_handlers", lambda _loop, event: shutdown.append(event)
+    )
+    yolo = _BusyYolo()
+    meta = await _run_with(_Camera(frames, is_file=False), yolo, tmp_path / "out")
+    assert [id(seen) for seen in yolo.calls] == [id(frames[0][2]), id(frames[4][2])]
+    assert (meta["frames_processed"], meta["frames_dropped"]) == (2, 3)
+    assert meta["frame_times"]["wait"]["n"] == 1  # the first frame loads the model
+    assert meta["frame_times"]["wait"]["p50_ms"] >= 49.0
 
 
 async def test_run_session_records_how_slow_it_ran(

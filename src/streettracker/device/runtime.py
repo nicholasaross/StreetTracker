@@ -12,6 +12,9 @@ Design (locked in via CLAUDE.md before code was written):
   on a background thread that pushes frames into an ``asyncio.Queue``;
   blocking inference runs via ``loop.run_in_executor``. HTTP -- both
   the Reolink snapshotter and the dashboard -- is ``aiohttp``.
+* **A file waits, a camera doesn't.** The reader of a video file waits for
+  the tracker, so every frame is processed. A live camera's newest frame
+  replaces the one still waiting (:func:`_frame_sender`).
 * **Frozen config.** :class:`~streettracker.common.config.StreetTrackerConfig`
   is the single source of truth for tunables. Nothing in this module
   reads JSON; nothing here mutates the config.
@@ -40,6 +43,7 @@ existing session output remains schema-compatible.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
 import logging
 import signal
@@ -68,6 +72,7 @@ from streettracker.common.summary import (
     write_summary,
 )
 from streettracker.device.dashboard import Dashboard, start_dashboard
+from streettracker.device.frame_times import FrameTimes
 from streettracker.device.ir_detector import IRDetector
 from streettracker.device.jetson import read_clocks
 from streettracker.device.snap_planner import (
@@ -93,16 +98,19 @@ from streettracker.device.track_buffer import (
 if TYPE_CHECKING:
     import numpy as np
 
+    from streettracker.common.types import Detection
     from streettracker.sources.base import FrameSource
 
 logger = logging.getLogger(__name__)
 
 
-# Bounded queue between the source-producer thread and the asyncio
-# consumer. Size 2 keeps memory pressure low (~6 MB of 1080p frames
-# at peak) and surfaces falling-behind as queue-full drops rather than
-# unbounded backlog.
-_FRAME_QUEUE_SIZE = 2
+# How many frames may wait between the reader's thread and the tracker. A
+# video file's reader stays two frames ahead, so decoding never holds the
+# tracker up. From a live camera only the newest frame is worth keeping: once
+# the tracker falls behind, every frame it takes has waited in this queue, and
+# with two places that was about 150 ms instead of 50.
+_FILE_QUEUE_SIZE = 2
+_LIVE_QUEUE_SIZE = 1
 
 # Frame buffer sentinel: producer pushes None when it has nothing more
 # to yield (file source EOF, or shutdown_event tripped mid-frame).
@@ -116,6 +124,21 @@ _BLUR_GATE_INSET_FRAC = 0.2
 # milliseconds. One frame is ~110 ms at the sub-stream's 9 fps; warn if a
 # render ever costs that much, because then frames are being held up again.
 _SLOW_SUMMARY_RENDER_MS = 100.0
+
+
+@dataclass(slots=True)
+class QueuedFrame:
+    """A frame on its way from the reader's thread to the tracker.
+
+    Created as the frame comes off the source, which is what the two ``read``
+    times record. The frame may then wait while the tracker is busy.
+    """
+
+    idx: int
+    source_t: float  # the source's own time; a video file's timeline
+    image: np.ndarray
+    read_unix: float = field(default_factory=time.time)  # a live session's timeline
+    read_perf: float = field(default_factory=time.perf_counter)  # to measure the wait
 
 
 # ----------------------------------------------------------------------
@@ -186,7 +209,8 @@ class SessionContext:
     # Counters / housekeeping.
     frames_processed: int = 0
     frames_inferred: int = 0
-    frames_dropped: int = 0  # arrived while the tracker was busy; see _produce_frames
+    frames_dropped: int = 0  # replaced by a newer one before the tracker was free (live only)
+    frame_times: FrameTimes = field(default_factory=FrameTimes)
     raw_track_count: int = 0  # pre min-duration filter, for parity with NanoTracker
     html_dirty: bool = False
     html_writes: int = 0
@@ -225,7 +249,7 @@ class SessionContext:
     def session_t(self) -> float:
         """Seconds since session start. Use only for housekeeping --
         per-frame ``session_t`` is computed from the source's own ``t``
-        (file) or wall clock (live RTSP), see :func:`_compute_session_t`."""
+        (file) or the time it was read (live), see :func:`_compute_session_t`."""
         return time.monotonic() - self.t_start_mono
 
 
@@ -290,7 +314,7 @@ def _percentile_summary(
 def build_session_meta(ctx: SessionContext) -> SessionMeta:
     """Snapshot of session metadata, written at session end."""
     elapsed = ctx.session_t
-    avg_infer = float(getattr(ctx.yolo, "avg_infer_ms", 0.0))
+    frame_times = ctx.frame_times.summary()
     snap_stats: dict[str, Any] | None = None
     if ctx.snapshotter is not None:
         s = ctx.snapshotter.stats
@@ -331,7 +355,7 @@ def build_session_meta(ctx: SessionContext) -> SessionMeta:
         session_start_unix=ctx.t_start_wall,
         frames_processed=ctx.frames_processed,
         pipe_fps=round(ctx.frames_processed / elapsed, 2) if elapsed > 0 else 0.0,
-        avg_infer_ms=round(avg_infer, 2),
+        avg_infer_ms=frame_times["infer"]["mean_ms"] if frame_times else 0.0,
         ir_periods=list(ctx.ir_periods),
         snap_stats=snap_stats,
         # Sub-stream frame size captured from the first frame -- used by
@@ -341,18 +365,21 @@ def build_session_meta(ctx: SessionContext) -> SessionMeta:
         frame_size=[ctx.frame_w, ctx.frame_h] if ctx.frame_w and ctx.frame_h else None,
         frames_dropped=ctx.frames_dropped,
         device_clocks=ctx.device_clocks,
+        frame_times=frame_times,
     )
 
 
-def _compute_session_t(ctx: SessionContext, source_t: float) -> float:
+def _compute_session_t(ctx: SessionContext, frame: QueuedFrame) -> float:
     """Per-frame session time.
 
     For file sources, video-time (``frame_idx / fps``) makes durations
     meaningful even when inference runs faster or slower than realtime.
     For live RTSP, wall-clock seconds since session start keeps a
-    single contiguous timeline across reconnects.
+    single contiguous timeline across reconnects. It is the time the frame
+    was read, not the time the tracker got to it: how long a frame waits
+    varies, and that would distort the track's path over time.
     """
-    return source_t if ctx.is_file_source else (time.time() - ctx.t_start_wall)
+    return frame.source_t if ctx.is_file_source else frame.read_unix - ctx.t_start_wall
 
 
 def _maybe_lazy_init_planner(ctx: SessionContext) -> None:
@@ -953,9 +980,18 @@ def _plan_snaps(ctx: SessionContext, frame: np.ndarray, frame_idx: int) -> None:
         _fire_door(ctx, planner, probes, wall_ms)
 
 
-async def process_frame(
-    ctx: SessionContext, frame_idx: int, source_t: float, frame: np.ndarray
-) -> None:
+def _timed_track(yolo: Any, image: np.ndarray) -> tuple[list[Detection], float]:
+    """Detect and track on one image; also returns how long that took, in ms.
+
+    Timed here, on the worker thread, because the event loop may be busy when
+    the result comes back, and that wait is not the detector's.
+    """
+    started = time.perf_counter()
+    detections = yolo.track(image)
+    return detections, (time.perf_counter() - started) * 1000.0
+
+
+async def process_frame(ctx: SessionContext, frame: QueuedFrame) -> None:
     """One frame's worth of work; mutates ``ctx`` in place.
 
     Awaits the inference call (``run_in_executor``) so the event loop
@@ -963,27 +999,29 @@ async def process_frame(
     during the ~10-50 ms inference window. Everything else is fast and
     happens inline.
     """
+    started = time.perf_counter()
+    image = frame.image
     ctx.frames_processed += 1
     if ctx.frame_h == 0:
-        ctx.frame_h = int(frame.shape[0])
-        ctx.frame_w = int(frame.shape[1])
+        ctx.frame_h = int(image.shape[0])
+        ctx.frame_w = int(image.shape[1])
 
-    session_t = _compute_session_t(ctx, source_t)
+    session_t = _compute_session_t(ctx, frame)
 
-    if _update_ir(ctx, frame):
+    if _update_ir(ctx, image):
         return
 
     # Inference off the event loop.
     loop = asyncio.get_running_loop()
-    dets = await loop.run_in_executor(None, ctx.yolo.track, frame)
+    dets, infer_ms = await loop.run_in_executor(None, _timed_track, ctx.yolo, image)
     ctx.frames_inferred += 1
 
     # TrackBuffer ingest + expirations.
-    expired = ctx.buffer.ingest(dets, frame_idx, session_t, frame)
+    expired = ctx.buffer.ingest(dets, frame.idx, session_t, image)
     for tr in expired:
         finalize_track(ctx, tr)
 
-    _plan_snaps(ctx, frame, frame_idx)
+    _plan_snaps(ctx, image, frame.idx)
 
     # Idle HTML regen. Rendered here (cheap), written by a worker thread.
     now = time.monotonic()
@@ -991,14 +1029,63 @@ async def process_frame(
     if ctx.html_dirty and (now - ctx.last_finalize_mono) >= idle:
         start_html_write(ctx)
 
+    if ctx.frames_inferred > 1:  # the first one also loads the model, which takes seconds
+        ctx.frame_times.add(
+            infer_ms=infer_ms,
+            process_ms=(time.perf_counter() - started) * 1000.0,
+            wait_ms=None if ctx.is_file_source else (started - frame.read_perf) * 1000.0,
+        )
+
 
 # ----------------------------------------------------------------------
 # Frame producer (blocking source -> asyncio.Queue).
 
 
+def _frame_sender(
+    queue: asyncio.Queue[QueuedFrame | None],
+    loop: asyncio.AbstractEventLoop,
+    stop_event: threading.Event,
+    *,
+    is_file: bool,
+    on_drop: Callable[[], None],
+) -> Callable[[QueuedFrame | None], None]:
+    """The way the reader's thread hands a frame to the tracker.
+
+    A video file waits until there is room, so that every frame is processed.
+    (Until 2026-12 it didn't, and ``batch`` skipped most of a file that decoded
+    faster than the tracker ran.) A live camera can't wait: its new frame takes
+    the place of the one still waiting.
+    """
+
+    def _replace_waiting(item: QueuedFrame | None) -> None:
+        def _put() -> None:
+            if queue.full():
+                with contextlib.suppress(asyncio.QueueEmpty):
+                    queue.get_nowait()
+                    on_drop()
+            queue.put_nowait(item)
+
+        loop.call_soon_threadsafe(_put)
+
+    def _wait_for_room(item: QueuedFrame | None) -> None:
+        if stop_event.is_set():
+            return
+        put = asyncio.run_coroutine_threadsafe(queue.put(item), loop)
+        while True:
+            try:
+                put.result(timeout=0.1)
+                return
+            except concurrent.futures.TimeoutError:
+                if stop_event.is_set():  # nobody is taking frames any more
+                    put.cancel()
+                    return
+
+    return _wait_for_room if is_file else _replace_waiting
+
+
 def _produce_frames(
     src: FrameSource,
-    queue: asyncio.Queue[tuple[int, float, np.ndarray] | None],
+    queue: asyncio.Queue[QueuedFrame | None],
     loop: asyncio.AbstractEventLoop,
     stop_event: threading.Event,
     *,
@@ -1008,28 +1095,17 @@ def _produce_frames(
 ) -> None:
     """Background-thread frame producer.
 
-    Pushes ``(frame_idx, source_t, frame)`` onto ``queue`` until the
+    Pushes a :class:`QueuedFrame` onto ``queue`` for each frame until the
     source ends (file EOF) or ``stop_event`` is set. For RTSP sources
     the generator returning is treated as a disconnect and we reopen
     with exponential backoff. Pushes ``None`` as a sentinel before
     returning so the consumer breaks out of ``await queue.get()``.
 
-    ``on_drop`` is called on the event loop for every frame thrown away
-    because the consumer couldn't keep up.
+    ``on_drop`` is called on the event loop for every live frame thrown
+    away because the consumer couldn't keep up. A file never drops one.
     """
     backoff = 1.0
-
-    def _enqueue(item: tuple[int, float, np.ndarray] | None) -> None:
-        # Drop oldest frame if the consumer can't keep up. Live RTSP
-        # would otherwise back up unbounded under inference slowdown.
-        def _put() -> None:
-            if queue.full():
-                with contextlib.suppress(asyncio.QueueEmpty):
-                    queue.get_nowait()
-                    on_drop()
-            queue.put_nowait(item)
-
-        loop.call_soon_threadsafe(_put)
+    send = _frame_sender(queue, loop, stop_event, is_file=is_file, on_drop=on_drop)
 
     try:
         while not stop_event.is_set():
@@ -1051,10 +1127,10 @@ def _produce_frames(
                 continue
 
             try:
-                for item in src.frames():
+                for idx, source_t, image in src.frames():
                     if stop_event.is_set():
                         break
-                    _enqueue(item)
+                    send(QueuedFrame(idx, source_t, image))
             except Exception as exc:
                 logger.warning("[runtime] source error: %s", exc)
             finally:
@@ -1068,7 +1144,7 @@ def _produce_frames(
                 break
             backoff = min(backoff * 2.0, max_backoff_s)
     finally:
-        _enqueue(_END_OF_FRAMES)
+        send(_END_OF_FRAMES)
 
 
 # ----------------------------------------------------------------------
@@ -1241,8 +1317,8 @@ async def run_session(
             )
 
         producer_stop = threading.Event()
-        queue: asyncio.Queue[tuple[int, float, np.ndarray] | None] = asyncio.Queue(
-            maxsize=_FRAME_QUEUE_SIZE
+        queue: asyncio.Queue[QueuedFrame | None] = asyncio.Queue(
+            maxsize=_FILE_QUEUE_SIZE if ctx.is_file_source else _LIVE_QUEUE_SIZE
         )
         producer_thread = threading.Thread(
             target=_produce_frames,
@@ -1297,7 +1373,7 @@ async def run_session(
 
 async def _consumer_loop(
     ctx: SessionContext,
-    queue: asyncio.Queue[tuple[int, float, np.ndarray] | None],
+    queue: asyncio.Queue[QueuedFrame | None],
     shutdown_event: asyncio.Event,
     deadline_mono: float | None,
 ) -> None:
@@ -1315,19 +1391,18 @@ async def _consumer_loop(
         # Bound the get() so we periodically re-check shutdown_event /
         # deadline even when the producer stalls.
         try:
-            item = await asyncio.wait_for(queue.get(), timeout=0.5)
+            frame = await asyncio.wait_for(queue.get(), timeout=0.5)
         except asyncio.TimeoutError:
             continue
 
-        if item is _END_OF_FRAMES:
+        if frame is _END_OF_FRAMES:
             logger.info("[runtime] source ended; stopping consumer")
             return
 
-        frame_idx, source_t, frame = item
         try:
-            await process_frame(ctx, frame_idx, source_t, frame)
+            await process_frame(ctx, frame)
         except Exception:
-            logger.exception("[runtime] frame %d processing failed", frame_idx)
+            logger.exception("[runtime] frame %d processing failed", frame.idx)
 
 
 async def _drain_active(ctx: SessionContext, *, grace_s: float) -> None:
@@ -1393,6 +1468,7 @@ def _close_open_ir_period(ctx: SessionContext) -> None:
 
 
 __all__ = [
+    "QueuedFrame",
     "SessionContext",
     "build_session_meta",
     "finalize_track",
