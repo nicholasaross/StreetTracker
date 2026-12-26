@@ -171,10 +171,6 @@ def save_cache() -> int:
     return len(rows)
 
 
-def _read_json(path: Path) -> Any:
-    return read_json(path)
-
-
 # ----------------------------------------------------------------------
 # Sessions
 # ----------------------------------------------------------------------
@@ -265,7 +261,7 @@ def _track_counts(files: SessionFiles) -> dict[str, Any]:
     if data_path.is_file():
 
         def _do() -> dict[str, Any]:
-            raw = _read_json(data_path)
+            raw = read_json(data_path)
             return _from_records(raw if isinstance(raw, list) else [])
 
         return _by_mtime(data_path, "trackcounts", _do) or _empty_counts()
@@ -294,7 +290,7 @@ def _dvsa_label_count(files: SessionFiles) -> int:
         return 0
 
     def _do() -> int:
-        data = _read_json(path)
+        data = read_json(path)
         labels = data.get("labels") if isinstance(data, dict) else None
         return len(labels) if isinstance(labels, dict) else 0
 
@@ -315,7 +311,7 @@ def alpr_stamp(session_dir: Path, key: str) -> str | None:
         return None
 
     def _do() -> str | None:
-        data = _read_json(path)
+        data = read_json(path)
         value = data.get(key) if isinstance(data, dict) else None
         return value if isinstance(value, str) else None
 
@@ -386,7 +382,7 @@ def session_info(session_dir: Path) -> SessionInfo:
     # Prefer the meta's recorded session start (the true t0) over the first
     # finalised track; fall back to the label timestamp.
     meta_path = files.meta
-    meta = _by_mtime(meta_path, "metastart", lambda: _read_json(meta_path))
+    meta = _by_mtime(meta_path, "metastart", lambda: read_json(meta_path))
     if isinstance(meta, dict) and meta.get("session_start_unix") is not None:
         start = float(meta["session_start_unix"])
     missed = missed_share(meta)
@@ -444,7 +440,7 @@ class CorpusInfo:
 
 
 def _corpus_from_manifest(d: Path) -> CorpusInfo | None:
-    manifest = _read_json(d / "manifest.json")
+    manifest = read_json(d / "manifest.json")
     if not isinstance(manifest, dict):
         return None
     samples = manifest.get("samples") or []
@@ -599,7 +595,7 @@ def model_info(model_path: Path | None = None, *, allow_torch: bool = True) -> M
 
     sidecar = model_sidecar_path(path)
     if sidecar.is_file():
-        data = _by_mtime(sidecar, "modelsidecar", lambda: _read_json(sidecar))
+        data = _by_mtime(sidecar, "modelsidecar", lambda: read_json(sidecar))
         if isinstance(data, dict):
             st = path.stat()
             return ModelInfo(
@@ -646,7 +642,7 @@ class TrainingRunInfo:
 def _compare_summary(path: Path) -> dict[str, Any] | None:
     """The fields of a ``compare.json`` the panel needs (not the per-row
     detail it doesn't render)."""
-    data = _read_json(path)
+    data = read_json(path)
     if not isinstance(data, dict) or not isinstance(data.get("delta"), dict):
         return None
     rows = {r.get("name"): r for r in data.get("rows") or [] if isinstance(r, dict)}
@@ -664,7 +660,7 @@ def _compare_summary(path: Path) -> dict[str, Any] | None:
 
 
 def _run_from_history(d: Path) -> TrainingRunInfo | None:
-    summary = _read_json(d / "history.json")
+    summary = read_json(d / "history.json")
     if not isinstance(summary, dict):
         return None
     makes = summary.get("makes")

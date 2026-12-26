@@ -29,12 +29,13 @@ rollup stage, exactly as it does for hint crops.
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from streettracker.analysis.alpr.base import PlateDetection
+from streettracker.common.fileio import require_json
+from streettracker.common.geometry import iou, point_in_polygon
 
 if TYPE_CHECKING:
     import numpy as np
@@ -69,27 +70,6 @@ DEFAULT_RETRY_MIN_HINT_IOU = 0.1
 _VEHICLE_COCO_CLASSES = (2, 5, 7)  # car, bus, truck
 
 
-def _iou(a: Box | tuple[int, int, int, int], b: Box | tuple[int, int, int, int]) -> float:
-    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
-    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
-    inter = ix * iy
-    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
-    return inter / union if union > 0 else 0.0
-
-
-def _point_in_polygon(x: float, y: float, poly: list[tuple[float, float]]) -> bool:
-    inside = False
-    n = len(poly)
-    for i in range(n):
-        x1, y1 = poly[i]
-        x2, y2 = poly[(i + 1) % n]
-        if (y1 > y) != (y2 > y):
-            xi = x1 + (y - y1) * (x2 - x1) / (y2 - y1)
-            if xi > x:
-                inside = not inside
-    return inside
-
-
 def load_road_polygon(
     path: Path | None, *, log_prefix: str = "[alpr]"
 ) -> list[tuple[float, float]] | None:
@@ -109,11 +89,11 @@ def load_road_polygon(
             )
         return None
     try:
-        spec = json.loads(path.read_text(encoding="utf-8"))
+        spec = require_json(path)
         verts = spec.get("vertices_frac") or []
         out = [(float(x), float(y)) for x, y in verts]
         return out if len(out) >= 3 else None
-    except (OSError, json.JSONDecodeError, TypeError, ValueError) as e:
+    except (OSError, TypeError, ValueError) as e:  # ValueError: bad JSON too
         print(f"{log_prefix} --road-polygon {path}: parse error ({e}), ignoring", file=sys.stderr)
         return None
 
@@ -158,7 +138,7 @@ def rank_vehicle_candidates(
             continue
         cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
         test_y = y2 if on_road_point == "bottom" else cy
-        if poly is not None and not _point_in_polygon(cx, test_y, poly):
+        if poly is not None and not point_in_polygon(cx, test_y, poly):
             continue
         if hint_c is not None:
             rank = ((cx - hint_c[0]) ** 2 + (cy - hint_c[1]) ** 2) ** 0.5
@@ -275,7 +255,7 @@ class TrajectoryCropDetector:
                         min_vehicle_h_px=self._min_h,
                         on_road_point="bottom",
                     )
-                    if b not in tried and _iou(b, bbox_hint) >= self._retry_min_iou
+                    if b not in tried and iou(b, bbox_hint) >= self._retry_min_iou
                 ][: self._max_candidates]
                 return self._best_plate(image, retry, bottom_retry=True)
         return self._plate_detector.detect(image)

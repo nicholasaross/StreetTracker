@@ -1,4 +1,4 @@
-"""Shared file I/O: atomic writes, a tolerant JSON read, a torn-tail JSONL reader.
+"""Shared file I/O: atomic writes, and a forgiving and a strict read of each format.
 
 Session artefacts are rewritten in place by the enrichment commands while the
 showcase and the control panel read them, and jobs do get killed part-way (the
@@ -92,15 +92,23 @@ def atomic_write_json(
     )
 
 
+def require_json(path: Path) -> Any:
+    """Parse the JSON file at ``path``. A missing or damaged file raises.
+
+    For a command's own input and for settings: going on without them would
+    write a wrong result, or quietly undo a choice someone made."""
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def read_json(path: Path, default: Any = None) -> Any:
     """Parse the JSON file at ``path``, or return ``default`` if it is
     missing, unreadable or not valid JSON.
 
     For optional sidecars and caches, where an absent or damaged file means
-    "nothing there". Use ``json.loads(path.read_text(...))`` where a bad file
-    should stop the command."""
+    "nothing there". Use :func:`require_json` where a bad file should stop the
+    command."""
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return require_json(path)
     except (OSError, ValueError):  # ValueError: bad JSON or bad UTF-8
         return default
 
@@ -123,7 +131,10 @@ def iter_jsonl(
     instead of aborting the read: the logs are appended one fsynced line at a
     time, so a crash or power cut can tear the last line and everything before
     it must stay readable. ``on_torn(line_number, error)`` is called for each
-    such line (line numbers start at 1); by default it logs a warning."""
+    such line (line numbers start at 1); by default it logs a warning.
+
+    Never write back what this returns: a skipped line would be lost for good.
+    That is what :func:`require_jsonl` is for."""
     report = on_torn if on_torn is not None else _log_torn(path)
     # errors="replace": a torn tail can hold bytes that aren't UTF-8 at all.
     # They become U+FFFD, the line fails to parse, and it is skipped like any
@@ -137,3 +148,11 @@ def iter_jsonl(
                 yield json.loads(line)
             except ValueError as exc:
                 report(line_number, exc)
+
+
+def require_jsonl(path: Path) -> list[Any]:
+    """The parsed value of every line of a JSON-lines file. A torn line raises.
+
+    For a command that changes the records and writes the file back."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return [json.loads(line) for line in map(str.strip, lines) if line]

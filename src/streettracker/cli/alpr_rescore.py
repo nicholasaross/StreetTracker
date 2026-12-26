@@ -41,9 +41,11 @@ from streettracker.analysis.alpr.base import (
     PlateRead,
     plate_conf_threshold,
     resolve_plate_conf_threshold,
+    saved_plate_crop,
 )
 from streettracker.cli.alpr_run import _rollup_by_track
-from streettracker.common.fileio import atomic_write_text
+from streettracker.common.fileio import atomic_write_text, read_json, require_json
+from streettracker.common.session_files import SessionFiles
 
 if TYPE_CHECKING:
     import numpy as np
@@ -72,20 +74,6 @@ def is_rescorable(record: dict[str, Any]) -> bool:
     return record.get("pipeline") in FAST_PLATE_OCR_PIPELINES and bool(record.get("crop_path"))
 
 
-def crop_path_for(record: dict[str, Any], session_dir: Path) -> Path | None:
-    """The saved plate crop: ``alpr_crops/<pipeline>/<image>`` in the session
-    (portable if the session moved), else the recorded absolute path."""
-    name, pipeline = record.get("image"), record.get("pipeline")
-    if name and pipeline:
-        p = session_dir / "alpr_crops" / str(pipeline) / str(name)
-        if p.is_file():
-            return p
-    stored = record.get("crop_path")
-    if stored and Path(stored).is_file():
-        return Path(stored)
-    return None
-
-
 def rescore_records(
     records: list[dict[str, Any]],
     session_dir: Path,
@@ -109,7 +97,7 @@ def rescore_records(
         old_text = r.get("ocr_text") or None
         if r.get("ocr_conf") is not None:
             stats.old_conf.append(float(r["ocr_conf"]))
-        path = crop_path_for(r, session_dir)
+        path = saved_plate_crop(r, session_dir)
         image = read_image(path) if path is not None else None
         if image is None:
             stats.n_missing += 1
@@ -202,35 +190,28 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     session_dir: Path = args.session_dir
-    label = session_dir.name
-    alpr_path = session_dir / f"{label}_alpr.json"
-    by_track_path = session_dir / f"{label}_alpr_by_track.json"
-    stamp_path = session_dir / f"{label}_static_plates.json"
+    files = SessionFiles(session_dir)
+    label = files.label
 
-    if not alpr_path.is_file():
+    if not files.alpr.is_file():
         print(
-            f"[alpr-rescore] missing {alpr_path}; run "
+            f"[alpr-rescore] missing {files.alpr}; run "
             f"`streettracker alpr-run {session_dir}` first.",
             file=sys.stderr,
         )
         return 2
 
-    stamp: dict[str, Any] | None = None
-    if stamp_path.is_file():
-        try:
-            loaded = json.loads(stamp_path.read_text(encoding="utf-8"))
-            stamp = loaded if isinstance(loaded, dict) else None
-        except (OSError, json.JSONDecodeError):
-            stamp = None
+    saved_stamp = read_json(files.static_plates)
+    stamp: dict[str, Any] | None = saved_stamp if isinstance(saved_stamp, dict) else None
     if stamp and stamp.get("ocr_conf") == OCR_CONF_METHOD and not args.force:
         print(
             f"[alpr-rescore] {label}: already re-scored (ocr_conf={OCR_CONF_METHOD}); nothing to do"
         )
         return 0
 
-    records: list[dict[str, Any]] = json.loads(alpr_path.read_text(encoding="utf-8"))
+    records: list[dict[str, Any]] = require_json(files.alpr)
     rescorable = [r for r in records if is_rescorable(r)]
-    missing = [r for r in rescorable if crop_path_for(r, session_dir) is None]
+    missing = [r for r in rescorable if saved_plate_crop(r, session_dir) is None]
     print(f"[alpr-rescore] {label}: {len(rescorable)} fast-plate-ocr reads with saved plate crops")
     if missing and not args.allow_missing:
         print(
@@ -284,18 +265,18 @@ def main(argv: list[str] | None = None) -> int:
         print("[alpr-rescore] dry run: nothing written")
         return 0
 
-    atomic_write_text(alpr_path, json.dumps(records, indent=2))
-    atomic_write_text(by_track_path, json.dumps(new_rollup, indent=2))
+    atomic_write_text(files.alpr, json.dumps(records, indent=2))
+    atomic_write_text(files.alpr_by_track, json.dumps(new_rollup, indent=2))
     if stamp is not None:
         stamp["ocr_conf"] = OCR_CONF_METHOD
         stamp["ocr_rescored_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        atomic_write_text(stamp_path, json.dumps(stamp, indent=2))
+        atomic_write_text(files.static_plates, json.dumps(stamp, indent=2))
     else:
         print(
-            f"[alpr-rescore] note: no provenance stamp ({stamp_path.name}), so this session "
-            f"can't be marked as re-scored; a later run will re-score it again"
+            f"[alpr-rescore] note: no provenance stamp ({files.static_plates.name}), so this "
+            f"session can't be marked as re-scored; a later run will re-score it again"
         )
-    print(f"[alpr-rescore] wrote {alpr_path.name} + {by_track_path.name}")
+    print(f"[alpr-rescore] wrote {files.alpr.name} + {files.alpr_by_track.name}")
     print(f"[alpr-rescore] next: streettracker dvsa-label {session_dir} -> dvsa-apply -> vehicles")
     return 0
 

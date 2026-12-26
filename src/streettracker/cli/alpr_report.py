@@ -10,12 +10,12 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
-import json
 import sys
 from pathlib import Path
 
 from streettracker.analysis.alpr.report import render_html
-from streettracker.common.fileio import atomic_write_text
+from streettracker.common.fileio import atomic_write_text, require_json
+from streettracker.common.session_files import SessionFiles, existing_file
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -31,29 +31,17 @@ def main(argv: list[str] | None = None) -> int:
         print(f"not a directory: {session_dir}", file=sys.stderr)
         return 2
 
-    label = session_dir.name
-    alpr_path = session_dir / f"{label}_alpr.json"
-    if not alpr_path.exists():
-        # Fall back to glob if session_dir.name doesn't match the embedded label.
-        candidates = list(session_dir.glob("*_alpr.json"))
-        if not candidates:
-            print(
-                f"no *_alpr.json in {session_dir}; "
-                f"run `streettracker alpr-run {session_dir}` first",
-                file=sys.stderr,
-            )
-            return 1
-        alpr_path = candidates[0]
-    records = json.loads(alpr_path.read_text(encoding="utf-8"))
-
-    labels_path = session_dir / f"{label}_alpr_labels.json"
-    labels: dict[str, dict] = {}
-    if labels_path.exists():
-        labels = json.loads(labels_path.read_text(encoding="utf-8"))
-    else:
-        cands = list(session_dir.glob("*_alpr_labels.json"))
-        if cands:
-            labels = json.loads(cands[0].read_text(encoding="utf-8"))
+    files = SessionFiles(session_dir)
+    alpr_path = existing_file(files.alpr)
+    if alpr_path is None:
+        print(
+            f"no *_alpr.json in {session_dir}; run `streettracker alpr-run {session_dir}` first",
+            file=sys.stderr,
+        )
+        return 1
+    records = require_json(alpr_path)
+    labels_path = existing_file(files.alpr_labels)
+    labels: dict[str, dict] = require_json(labels_path) if labels_path else {}
 
     html = render_html(
         session_dir=session_dir,
@@ -61,9 +49,8 @@ def main(argv: list[str] | None = None) -> int:
         labels=labels,
         generated_at=dt.datetime.now().isoformat(timespec="seconds"),
     )
-    out_path = session_dir / f"{label}_alpr_report.html"
-    atomic_write_text(out_path, html)
-    print(f"[alpr-report] wrote {out_path}")
+    atomic_write_text(files.alpr_report_html, html)
+    print(f"[alpr-report] wrote {files.alpr_report_html}")
     return 0
 
 

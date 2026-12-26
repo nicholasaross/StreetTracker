@@ -60,7 +60,8 @@ from streettracker.analysis.parked import (
     detect_parked,
     load_alpr_entries,
 )
-from streettracker.common.fileio import atomic_write_json
+from streettracker.common.fileio import atomic_write_json, read_json, require_json
+from streettracker.common.session_files import SessionFiles
 
 logger = logging.getLogger(__name__)
 
@@ -260,7 +261,7 @@ def _load_existing(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {"labels": {}, "unknown": [], "skipped_non_canonical": []}
     try:
-        prev = json.loads(path.read_text(encoding="utf-8"))
+        prev = require_json(path)
     except json.JSONDecodeError as exc:
         logger.warning("[dvsa-label] %s is corrupt (%s) -- starting fresh.", path, exc)
         return {"labels": {}, "unknown": [], "skipped_non_canonical": []}
@@ -308,13 +309,12 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
     args = _build_parser().parse_args(argv)
 
     session_dir: Path = args.session_dir.resolve()
-    session_label = session_dir.name
-    by_track_path = session_dir / f"{session_label}_alpr_by_track.json"
-    out_path = session_dir / f"{session_label}_dvsa_labels.json"
+    files = SessionFiles(session_dir)
+    out_path = files.dvsa_labels
 
-    if not by_track_path.exists():
+    if not files.alpr_by_track.exists():
         print(
-            f"[dvsa-label] missing {by_track_path}; "
+            f"[dvsa-label] missing {files.alpr_by_track}; "
             f"run `streettracker alpr-run {session_dir}` first.",
             file=sys.stderr,
         )
@@ -339,34 +339,29 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
     support = load_plate_support(session_dir.parent) if gate.needs_support else None
 
     cfg = DvsaConfig.from_json_file(args.config)
-    by_track = json.loads(by_track_path.read_text(encoding="utf-8"))
+    by_track = require_json(files.alpr_by_track)
 
     # Stationary-beacon suppression: keep parked cars' plates from being
     # attributed (and DVSA-labelled) onto every track that drove past
     # them. Needs the per-image reads + track records; silently skipped
-    # when either file is absent.
+    # when either file is absent or damaged.
     detection: ParkedDetection | None = None
     if not args.no_parked_suppression:
         entries = load_alpr_entries(session_dir)
-        data_path = session_dir / f"{session_label}_data.json"
-        if entries and data_path.exists():
-            try:
-                records = json.loads(data_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                records = []
-            if records:
-                # Every read that could be looked up must be clusterable.
-                detection = detect_parked(
-                    entries, records, min_read_conf=min(PARKED_MIN_READ_CONF, conf_threshold)
+        records = read_json(files.data)
+        if entries and records:
+            # Every read that could be looked up must be clusterable.
+            detection = detect_parked(
+                entries, records, min_read_conf=min(PARKED_MIN_READ_CONF, conf_threshold)
+            )
+            if detection.episodes:
+                n_tracks = len({k[0] for k in detection.suppressed})
+                print(
+                    f"[dvsa-label] parked-plate suppression: "
+                    f"{len(detection.episodes)} beacon(s); "
+                    f"{len(detection.suppressed)} reads across "
+                    f"{n_tracks} passing tracks re-anchored or dropped"
                 )
-                if detection.episodes:
-                    n_tracks = len({k[0] for k in detection.suppressed})
-                    print(
-                        f"[dvsa-label] parked-plate suppression: "
-                        f"{len(detection.episodes)} beacon(s); "
-                        f"{len(detection.suppressed)} reads across "
-                        f"{n_tracks} passing tracks re-anchored or dropped"
-                    )
 
     requests_, skipped_non_canonical = _collect_plate_requests(
         by_track,
@@ -471,7 +466,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
         # multi-day soak.
         _write_output(
             out_path,
-            session_label=session_label,
+            session_label=files.label,
             labels=existing_labels,
             unknown=sorted(existing_unknown),
             skipped_non_canonical=sorted(existing_skipped),
@@ -486,7 +481,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
     # skipped_non_canonical list grew this run).
     _write_output(
         out_path,
-        session_label=session_label,
+        session_label=files.label,
         labels=existing_labels,
         unknown=sorted(existing_unknown),
         skipped_non_canonical=sorted(existing_skipped),

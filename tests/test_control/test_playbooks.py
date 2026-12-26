@@ -27,6 +27,7 @@ from streettracker.control.playbooks import (
     build_playbook,
     enrich_steps,
     guard_steps,
+    platecheck_steps,
     promote_model,
     refresh_showcase,
     reinfer_steps,
@@ -733,6 +734,49 @@ def test_platecheck_colours_every_session_before_any_dvsa(
     assert steps[-1].action is not None  # the showcase refresh
     # Shares the GPU lane with alpr-run so the two never write one _alpr.json.
     assert _lane_for("alpr-colour") == "gpu"
+
+
+def test_the_register_steps_of_the_three_playbooks(tmp_path: Path) -> None:
+    """Every step's label, command and arguments. The panel shows the labels,
+    its history keeps them, and a failed step's prompt quotes them."""
+    ctx = _ctx(tmp_path)
+    a, b = "session_20260101_000000", "session_20260102_000000"
+    old, new = {"crop_mode": "fullframe"}, {"ocr_conf": "min_char"}
+
+    def listed(steps: list[Step]) -> list[tuple[str, str | None, list[str] | None]]:
+        return [(s.label, s.job and s.job.kind, s.job and s.job.args) for s in steps]
+
+    def register(name: str) -> list[tuple[str, str | None, list[str] | None]]:
+        path = str(ctx.output_root / name)
+        return [
+            (f"DVSA lookup: {name}", "dvsa-label", [path]),
+            (f"Apply DVSA labels: {name}", "dvsa-apply", [path]),
+            (f"Per-vehicle aggregation: {name}", "vehicles", [path]),
+        ]
+
+    def before(label: str, kind: str, name: str) -> tuple[str, str | None, list[str] | None]:
+        return (f"{label}: {name}", kind, [str(ctx.output_root / name)])
+
+    refresh = ("Refresh showcase", None, None)
+    for name in (a, b):
+        _alpr_session(ctx.output_root, name, old)
+    assert listed(rescore_steps(ctx)) == [
+        before("Re-score plate confidence", "alpr-rescore", b),
+        *register(b),
+        before("Re-score plate confidence", "alpr-rescore", a),
+        *register(a),
+        refresh,
+    ]
+    assert listed(platecheck_steps(ctx)) == [
+        before("Plate-colour check", "alpr-colour", b),
+        before("Plate-colour check", "alpr-colour", a),
+        *register(b),
+        *register(a),
+        refresh,
+    ]
+    for name in (a, b):
+        (ctx.output_root / name / f"{name}_static_plates.json").write_text(json.dumps(new))
+    assert listed(relabel_steps(ctx)) == [*register(b), *register(a), refresh]
 
 
 @pytest.mark.parametrize(

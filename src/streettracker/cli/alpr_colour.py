@@ -23,7 +23,8 @@ from pathlib import Path
 
 from streettracker.analysis.alpr.plate_colour import PLATE_COLOUR_METHOD, mark_colour_suspects
 from streettracker.cli.alpr_run import _direction_by_track, _rollup_by_track, _stamp
-from streettracker.common.fileio import atomic_write_text
+from streettracker.common.fileio import atomic_write_text, require_json
+from streettracker.common.session_files import SessionFiles
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -57,13 +58,12 @@ def _best_changes(old: dict, new: dict) -> tuple[int, int]:
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     session_dir: Path = args.session_dir
-    label = session_dir.name
-    alpr_path = session_dir / f"{label}_alpr.json"
-    by_track_path = session_dir / f"{label}_alpr_by_track.json"
-    if not alpr_path.is_file():
-        print(f"[alpr-colour] missing {alpr_path}; run alpr-run first", file=sys.stderr)
+    files = SessionFiles(session_dir)
+    label = files.label
+    if not files.alpr.is_file():
+        print(f"[alpr-colour] missing {files.alpr}; run alpr-run first", file=sys.stderr)
         return 2
-    records = json.loads(alpr_path.read_text(encoding="utf-8"))
+    records = require_json(files.alpr)
     old_rollup = _rollup_by_track(records)
     stats = mark_colour_suspects(records, session_dir, _direction_by_track(session_dir))
     new_rollup = _rollup_by_track(records)
@@ -80,10 +80,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.dry_run:
         print("[alpr-colour] dry run: nothing written")
         return 0
-    atomic_write_text(alpr_path, json.dumps(records, indent=2))
-    atomic_write_text(by_track_path, json.dumps(new_rollup, indent=2))
+    atomic_write_text(files.alpr, json.dumps(records, indent=2))
+    atomic_write_text(files.alpr_by_track, json.dumps(new_rollup, indent=2))
     _stamp(session_dir, plate_colour=PLATE_COLOUR_METHOD)
-    print(f"[alpr-colour] wrote {alpr_path.name} + {by_track_path.name}")
+    print(f"[alpr-colour] wrote {files.alpr.name} + {files.alpr_by_track.name}")
     return 0
 
 

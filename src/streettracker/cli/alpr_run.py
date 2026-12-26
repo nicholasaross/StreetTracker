@@ -51,8 +51,9 @@ from streettracker.analysis.snap_assets import (
 from streettracker.analysis.snap_assets import (
     snap_rate as _snap_rate,
 )
-from streettracker.common.fileio import atomic_write_text
+from streettracker.common.fileio import atomic_write_text, read_json, require_json
 from streettracker.common.recover import needs_recovery, not_finalised_reason
+from streettracker.common.session_files import SessionFiles
 
 # Default location for the bespoke detector weights. The repo's
 # top-level ``.gitignore`` carries ``*.pt`` so anything under here stays
@@ -333,7 +334,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
                 print(f"  [{runner.name}] {image_path.name}: ERROR {result.error}")
         print(f"[alpr] {runner.name}: {_snap_rate(len(snaps), time.perf_counter() - start)}")
 
-    session_label = session_dir.name
+    files = SessionFiles(session_dir)
 
     if not args.no_static_filter:
         from streettracker.analysis.alpr.staticfilter import (
@@ -348,11 +349,10 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
         img_size = _first_snap_size(snaps)
         spots, consistent = find_static_spots(all_records, car_index, sub_size, img_size)
         n_suspect = mark_static_suspects(all_records, spots, consistent)
-        spots_path = session_dir / f"{session_label}_static_plates.json"
         from datetime import datetime, timezone
 
         atomic_write_text(
-            spots_path,
+            files.static_plates,
             json.dumps(
                 {
                     # Provenance stamp: which crop path produced this
@@ -371,7 +371,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
         print(
             f"[alpr] static-plate filter: {len(spots)} static spot(s), "
             f"{n_suspect} detection(s) marked static_suspect "
-            f"(excluded from the by-track rollup); map -> {spots_path.name}"
+            f"(excluded from the by-track rollup); map -> {files.static_plates.name}"
         )
 
     if not args.no_colour_check:
@@ -383,14 +383,12 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
             f"labels { {k: v for k, v in colour.items() if k != 'suspect'} }"
         )
 
-    out_path = session_dir / f"{session_label}_alpr.json"
-    atomic_write_text(out_path, json.dumps(all_records, indent=2))
-    print(f"[alpr] wrote {out_path}")
+    atomic_write_text(files.alpr, json.dumps(all_records, indent=2))
+    print(f"[alpr] wrote {files.alpr}")
 
     rollup = _rollup_by_track(all_records)
-    rollup_path = session_dir / f"{session_label}_alpr_by_track.json"
-    atomic_write_text(rollup_path, json.dumps(rollup, indent=2))
-    print(f"[alpr] wrote {rollup_path}")
+    atomic_write_text(files.alpr_by_track, json.dumps(rollup, indent=2))
+    print(f"[alpr] wrote {files.alpr_by_track}")
 
     # Corrupt-input summary. imread failures are unreadable snaps, not a
     # processing fault -- almost always a full-size zero-filled / tail-
@@ -466,7 +464,7 @@ def _load_ghost_mask(
         print(f"[alpr] --ghost-mask {path}: not found, ignoring", file=sys.stderr)
         return [], None
     try:
-        spec = json.loads(path.read_text(encoding="utf-8"))
+        spec = require_json(path)
     except (OSError, json.JSONDecodeError) as e:
         print(f"[alpr] --ghost-mask {path}: parse error ({e}), ignoring", file=sys.stderr)
         return [], None
@@ -586,11 +584,7 @@ def _build_pipelines(args: argparse.Namespace) -> list[PipelineRunner]:
 def _direction_by_track(session_dir: Path) -> dict[int, str]:
     """``track_id -> direction`` from the session's ``data.json`` (empty
     when it's missing, which leaves every read unflagged)."""
-    path = session_dir / f"{session_dir.name}_data.json"
-    try:
-        records = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
+    records = read_json(SessionFiles(session_dir).data)
     out: dict[int, str] = {}
     for r in records if isinstance(records, list) else []:
         try:
@@ -602,11 +596,8 @@ def _direction_by_track(session_dir: Path) -> dict[int, str]:
 
 def _stamp(session_dir: Path, **stamps: str) -> None:
     """Merge provenance stamps into ``<session>_static_plates.json``."""
-    path = session_dir / f"{session_dir.name}_static_plates.json"
-    try:
-        data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-    except (OSError, json.JSONDecodeError):
-        data = {}
+    path = SessionFiles(session_dir).static_plates
+    data = read_json(path)
     if not isinstance(data, dict):
         data = {}
     data.update(stamps)

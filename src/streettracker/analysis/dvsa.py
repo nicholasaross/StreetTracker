@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import dataclasses
 import datetime
-import json
 import logging
 import re
 import time
@@ -33,6 +32,8 @@ from pathlib import Path
 from typing import Any
 
 import requests
+
+from streettracker.common.fileio import require_json
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +107,7 @@ class DvsaConfig:
 
     @classmethod
     def from_json_file(cls, path: Path) -> DvsaConfig:
-        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        raw = require_json(Path(path))
         if "_comment" in raw:
             raw.pop("_comment")
         try:

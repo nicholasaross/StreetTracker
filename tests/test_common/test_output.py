@@ -8,13 +8,11 @@ from pathlib import Path
 import pytest
 
 from streettracker.common import output as output_mod
+from streettracker.common.fileio import iter_jsonl
 from streettracker.common.output import (
     EventLog,
     IREventLog,
     format_wall,
-    read_data_json,
-    read_events_jsonl,
-    read_ir_events_jsonl,
     save_data_json,
     save_json,
     save_meta_json,
@@ -56,9 +54,8 @@ def test_event_log_accepts_plain_dict(tmp_path: Path) -> None:
 def test_save_data_json_round_trip(tmp_path: Path, sample_track: TrackRecord) -> None:
     p = tmp_path / "data.json"
     save_data_json([sample_track, sample_track], p)
-    back = read_data_json(p)
-    assert len(back) == 2
-    assert back[0] == sample_track
+    back = [TrackRecord.from_json_dict(r) for r in json.loads(p.read_text())]
+    assert back == [sample_track, sample_track]
 
 
 def test_save_meta_json_round_trip(tmp_path: Path, sample_session_meta: SessionMeta) -> None:
@@ -129,18 +126,6 @@ def test_session_json_is_replaced_in_one_step(
     assert [f.name for f in tmp_path.iterdir()] == [p.name]  # no temp file left
 
 
-def test_read_events_jsonl_skips_blank_lines(tmp_path: Path, sample_track: TrackRecord) -> None:
-    p = tmp_path / "events.jsonl"
-    with EventLog(p) as log:
-        log.append(sample_track)
-    # Simulate partial-write tail (a blank line)
-    with open(p, "a") as f:
-        f.write("\n\n")
-    back = read_events_jsonl(p)
-    assert len(back) == 1
-    assert back[0] == sample_track
-
-
 def test_format_wall_includes_tz_offset() -> None:
     s = format_wall(1747488725.0)
     # Either "+HH:MM" or "-HH:MM" or "Z" or "+HHMM"; Python's isoformat with
@@ -149,11 +134,11 @@ def test_format_wall_includes_tz_offset() -> None:
     assert s[-6] in ("+", "-") or s.endswith("Z")
 
 
-def test_read_events_jsonl_skips_torn_tail_without_aborting(
+def test_a_torn_event_log_still_gives_every_whole_record(
     tmp_path: Path, sample_track: TrackRecord, caplog
 ) -> None:
     """A SIGKILL between EventLog.write() and the OS journal flush can
-    leave a partial last line. The reader must skip it (with a warning)
+    leave a partial last line. A reader must skip it (with a warning)
     instead of raising and losing every record before it."""
     import logging
 
@@ -165,8 +150,8 @@ def test_read_events_jsonl_skips_torn_tail_without_aborting(
     # newline. Exactly the failure mode SIGKILL produces on a 24/7 service.
     with open(p, "a", encoding="utf-8") as f:
         f.write('{"track_id": 99, "class_name":')
-    with caplog.at_level(logging.WARNING, logger="streettracker.common.output"):
-        back = read_events_jsonl(p)
+    with caplog.at_level(logging.WARNING, logger="streettracker.common.fileio"):
+        back = [TrackRecord.from_json_dict(row) for row in iter_jsonl(p)]
     # Two intact records preserved; the torn tail did not abort the read.
     assert len(back) == 2
     assert back[0] == sample_track
@@ -181,7 +166,7 @@ def test_ir_event_log_round_trip(tmp_path: Path) -> None:
     with IREventLog(p) as log:
         log.append_start(1747488725.0)
         log.append_end(1747490725.0)
-    events = read_ir_events_jsonl(p)
+    events = list(iter_jsonl(p))
     assert len(events) == 2
     assert events[0]["event"] == "start"
     assert events[0]["unix"] == 1747488725.0
@@ -201,21 +186,6 @@ def test_ir_event_log_records_unfinished_period_for_crash_recovery(
     log.append_start(1747488725.0)
     # Simulate SIGKILL: no close() call. The IR -> day "end" never lands.
     del log
-    events = read_ir_events_jsonl(p)
+    events = list(iter_jsonl(p))
     assert len(events) == 1
     assert events[0]["event"] == "start"
-
-
-def test_read_ir_events_jsonl_skips_torn_tail(tmp_path: Path, caplog) -> None:
-    import logging
-
-    p = tmp_path / "ir_events.jsonl"
-    with IREventLog(p) as log:
-        log.append_start(1747488725.0)
-    with open(p, "a", encoding="utf-8") as f:
-        f.write('{"event": "end", "unix":')
-    with caplog.at_level(logging.WARNING, logger="streettracker.common.output"):
-        events = read_ir_events_jsonl(p)
-    assert len(events) == 1
-    assert events[0]["event"] == "start"
-    assert any("torn IR-event line" in r.message for r in caplog.records)

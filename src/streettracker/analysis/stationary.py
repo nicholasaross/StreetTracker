@@ -70,6 +70,8 @@ from typing import Any
 
 import numpy as np
 
+from streettracker.common.geometry import iou
+
 Box = tuple[float, float, float, float]
 SnapKey = tuple[int, int]
 
@@ -139,16 +141,6 @@ def guard_rule() -> dict[str, float]:
         "hidden_frac": HIDDEN_FRAC,
         "own_box_iou": OWN_BOX_IOU,
     }
-
-
-def iou(a: Sequence[float], b: Sequence[float]) -> float:
-    ix = min(a[2], b[2]) - max(a[0], b[0])
-    iy = min(a[3], b[3]) - max(a[1], b[1])
-    if ix <= 0 or iy <= 0:
-        return 0.0
-    inter = ix * iy
-    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
-    return inter / union if union > 0 else 0.0
 
 
 def covered_frac(box: Sequence[float], by: Sequence[float]) -> float:

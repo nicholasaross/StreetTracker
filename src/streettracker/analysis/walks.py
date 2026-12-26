@@ -40,11 +40,7 @@ from typing import Any
 # DoorZone lives in common/ because the live runtime needs it too (it
 # exempts door-touching tracks from the parked-track filter); re-exported
 # here so the analysis-side import path is unchanged.
-from streettracker.common.door_zone import (
-    DEFAULT_DOOR_ZONE_PATH,
-    DoorZone,
-    _point_in_polygon,
-)
+from streettracker.common.door_zone import DEFAULT_DOOR_ZONE_PATH, DoorZone
 
 __all__ = [
     "DEFAULT_DOOR_ZONE_PATH",
@@ -57,7 +53,6 @@ __all__ = [
     "classify_walk_origin",
     "door_origin_for_records",
     "is_own_trip",
-    "_point_in_polygon",
 ]
 
 # A walk's door relationship, from its entry/exit points.

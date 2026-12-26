@@ -172,6 +172,19 @@ class SessionFiles:
         return [path for path in paths if path.suffix == ".json"]
 
 
+def existing_file(path: Path) -> Path | None:
+    """The file at ``path``, one of :class:`SessionFiles`' paths, or the file
+    standing in for it in a renamed folder. ``None`` if there is neither.
+
+    A session folder copied or renamed by hand keeps the old label in its file
+    names. The commands that accept such a folder take the first file with the
+    same suffix, whatever its label."""
+    if path.exists():
+        return path
+    suffix = path.name.removeprefix(path.parent.name)
+    return min(path.parent.glob(f"*{suffix}"), default=None)
+
+
 # Taken from the class, so a file added above can't be left out of the list.
 _PATH_NAMES = tuple(
     name

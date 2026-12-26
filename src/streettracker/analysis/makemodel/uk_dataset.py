@@ -28,7 +28,6 @@ head-agnostic) with a single ``make`` head.
 from __future__ import annotations
 
 import dataclasses
-import json
 import random
 import time
 from collections import Counter, defaultdict
@@ -72,7 +71,8 @@ from streettracker.analysis.vehicle_locator import (
     load_alpr_reads,
     plate_anchored_box,
 )
-from streettracker.common.fileio import atomic_write_json
+from streettracker.common.fileio import atomic_write_json, read_json, require_json
+from streettracker.common.session_files import SessionFiles, existing_file
 
 __all__ = [
     "BODY_TYPES",
@@ -94,13 +94,8 @@ _CANONICAL_CLASSES = {"body_type": BODY_TYPES, "colour": COLOUR_CLASSES}
 
 def _load_session_labels(session_dir: Path) -> dict[str, dict[str, Any]]:
     """``plate -> {make, track_ids}`` from a session's DVSA labels, or {}."""
-    matches = list(session_dir.glob("*_dvsa_labels.json"))
-    if not matches:
-        return {}
-    try:
-        return json.loads(matches[0].read_text(encoding="utf-8")).get("labels", {})
-    except (OSError, json.JSONDecodeError):
-        return {}
+    path = existing_file(SessionFiles(session_dir).dvsa_labels)
+    return {} if path is None else read_json(path, {}).get("labels", {})
 
 
 @dataclasses.dataclass(slots=True)
@@ -391,7 +386,7 @@ class UKMakeDataset(Dataset):
             raise ValueError(f"split must be 'train' or 'val', got {split!r}")
         self._root = Path(dataset_dir)
         self._label_field = label_field
-        manifest = json.loads((self._root / "manifest.json").read_text(encoding="utf-8"))
+        manifest = require_json(self._root / "manifest.json")
 
         names = class_names if class_names is not None else make_names
         if names is None:
@@ -482,7 +477,7 @@ def train_uk_make(
     # Record how the corpus was cropped so inference can reproduce it
     # (vehicle_locator.resolve_crop_settings). Legacy corpora carry neither
     # key, which keeps their checkpoint metadata byte-identical.
-    manifest = json.loads((Path(dataset_dir) / "manifest.json").read_text(encoding="utf-8"))
+    manifest = require_json(Path(dataset_dir) / "manifest.json")
     crop_meta = {
         k_out: manifest[k_in]
         for k_in, k_out in (("crop_mode", "crop_mode"), ("pad_frac", "crop_pad_frac"))
@@ -602,9 +597,8 @@ def train_uk_make(
 
 def _discover_labelled_sessions() -> list[Path]:
     """All ``output/session_*`` dirs that carry a DVSA labels file."""
-    import glob
-
-    return sorted({Path(g).parent for g in glob.glob("output/session_*/*_dvsa_labels.json")})
+    folders = sorted(Path("output").glob("session_*"))
+    return [d for d in folders if existing_file(SessionFiles(d).dvsa_labels) is not None]
 
 
 def build_main(argv: list[str] | None = None) -> int:
@@ -760,9 +754,7 @@ def train_main(argv: list[str] | None = None) -> int:
         force_cpu=args.cpu,
     )
     manifest_key = _TARGET_MANIFEST_KEY.get(args.target)
-    if manifest_key and not json.loads(
-        (args.crops_dir / "manifest.json").read_text(encoding="utf-8")
-    ).get(manifest_key):
+    if manifest_key and not require_json(args.crops_dir / "manifest.json").get(manifest_key):
         print(
             f"[makemodel-train-uk] this corpus has no {args.target} labels "
             f"-- rebuild with makemodel-build-uk to add them"

@@ -31,6 +31,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from streettracker.common.fileio import require_json
 from streettracker.control.introspect import model_sidecar_path, production_model_path
 
 # A current-format UK plate (AB12CDE), with or without the space. Checked on
@@ -175,7 +176,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
     if not sidecar_path.is_file():
         print(f"[model-release] no sidecar at {sidecar_path}", file=sys.stderr)
         return 1
-    sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+    sidecar = require_json(sidecar_path)
     run = sidecar.get("source_run")
     tag = args.tag or (f"makemodel-{run}" if run else None)
     if not tag:

@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from streettracker.analysis.alpr import base
+from streettracker.common.fileio import read_json, require_json
 from streettracker.common.filememo import FileMemo, FileStamp, file_stamp
 from streettracker.common.session_files import SessionFiles
 
@@ -102,7 +103,7 @@ def resolve_plate_gate(override_conf: float | None = None) -> tuple[PlateGate, s
     if not path.is_file():
         return PlateGate(), "default"
     try:
-        cfg = json.loads(path.read_text(encoding="utf-8"))
+        cfg = require_json(path)
     except (OSError, json.JSONDecodeError) as exc:
         raise ValueError(f"{path}: unreadable ({exc})") from exc
     if not isinstance(cfg, dict):
@@ -160,11 +161,8 @@ def _file_support(path: Path) -> Counter[str]:
     from streettracker.analysis.dvsa import is_canonical_uk_plate
 
     support: Counter[str] = Counter()
-    try:
-        tracks = json.loads(path.read_text(encoding="utf-8")).get("tracks", [])
-    except (OSError, json.JSONDecodeError, AttributeError):
-        return support
-    for t in tracks:
+    rollup = read_json(path)
+    for t in rollup.get("tracks", []) if isinstance(rollup, dict) else []:
         best = t.get("best_preferred") if isinstance(t, dict) else None
         if not isinstance(best, dict):
             continue

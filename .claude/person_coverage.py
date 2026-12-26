@@ -34,7 +34,7 @@ TMIN, TMAX = TP["t_min"], TP["t_max"]
 CX, CY = CXF * SW, CYF * SH
 
 # Single global speed calibration (ignores perspective) -- same maths as
-# web/stats.py: m_per_px = road_length_m / DEFAULT_ROAD_AXIS_PX.
+# analysis/calibration.py: m_per_px = road_length_m / DEFAULT_ROAD_AXIS_PX.
 M_PER_PX = 33.71 / 801.0
 
 T_BINS = [(-0.25, 0.0), (0.0, 0.10), (0.10, 0.20), (0.20, 0.30), (0.30, 0.40),

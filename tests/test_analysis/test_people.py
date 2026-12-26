@@ -13,6 +13,7 @@ Covers:
 from __future__ import annotations
 
 import json
+import random
 from pathlib import Path
 
 from streettracker.analysis.people import (
@@ -20,7 +21,6 @@ from streettracker.analysis.people import (
     classify_kind,
     main,
     pair_companions,
-    resolve_m_per_px,
 )
 from streettracker.analysis.walks import DoorZone
 from streettracker.common.schema import TrackRecord
@@ -383,6 +383,38 @@ def test_round_trip_chance_control() -> None:
     assert summary["round_trips_chance"] == 0
 
 
+def test_round_trips_over_three_busy_days() -> None:
+    """400 walks at random, so nearly every pair is coincidence: the pairing and
+    its chance control on more than a hand-made case. The numbers come from the
+    code before the pairing was shared with the showcase (2026-12-26)."""
+    rng = random.Random(7)
+    records = []
+    for tid in range(1, 401):
+        start = rng.uniform(0.0, 3 * 86400.0)
+        records.append(
+            _rec(
+                tid,
+                start=start,
+                end=start + rng.uniform(5.0, 40.0),
+                direction=rng.choice([_L2R, _R2L]),
+                speed_px_s=rng.choice([20.0, 60.0]),  # walkers and joggers
+                color=rng.choice(["unknown", "black", "red"]),
+            )
+        )
+    people, summary = build_people(records, m_per_px=0.05)
+    assert summary["round_trips"] == 155
+    assert summary["round_trips_chance"] == 154
+    assert summary["away_minutes_median"] == 33.5
+    members: dict[int, list[int]] = {}
+    for p in people:
+        if p.round_trip_id is not None:
+            members.setdefault(p.round_trip_id, []).append(p.track_id)
+    # One of the walks was recorded as two tracks, so its pair holds three.
+    assert sorted(len(pair) for pair in members.values()) == [2] * 154 + [3]
+    pairs = sorted(tuple(sorted(pair)) for pair in members.values())
+    assert pairs[:5] == [(1, 300), (2, 137), (3, 143), (4, 236), (6, 184)]
+
+
 def test_round_trip_spans_split_fragments() -> None:
     a1 = _rec(1, start=0.0, end=10.0, direction=_L2R)
     a2 = _rec(2, start=12.0, end=20.0, direction=_L2R)  # fragment of 1's walk
@@ -422,32 +454,6 @@ def test_own_trips_none_without_door_zone() -> None:
     assert summary["own_trips"] is None
     people, _ = build_people([_rec(1, entry=[0.1, 0.85])], m_per_px=0.05)
     assert people[0].door_origin == ""  # unset when no zone configured
-
-
-# ----------------------------------------------------------------------
-# resolve_m_per_px
-# ----------------------------------------------------------------------
-
-
-def test_resolve_explicit_wins(tmp_path: Path) -> None:
-    cfg = tmp_path / "showcase.json"
-    cfg.write_text(json.dumps({"m_per_px": 0.9}))
-    assert resolve_m_per_px(0.05, 100.0, config_path=cfg) == 0.05
-
-
-def test_resolve_road_length(tmp_path: Path) -> None:
-    got = resolve_m_per_px(None, 801.0, config_path=tmp_path / "missing.json")
-    assert got == 1.0  # 801 m over the 801 px axis
-
-
-def test_resolve_from_config(tmp_path: Path) -> None:
-    cfg = tmp_path / "showcase.json"
-    cfg.write_text(json.dumps({"road_length_m": 801.0}))
-    assert resolve_m_per_px(None, None, config_path=cfg) == 1.0
-
-
-def test_resolve_uncalibrated(tmp_path: Path) -> None:
-    assert resolve_m_per_px(None, None, config_path=tmp_path / "missing.json") is None
 
 
 # ----------------------------------------------------------------------

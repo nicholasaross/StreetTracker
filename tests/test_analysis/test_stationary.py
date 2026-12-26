@@ -12,11 +12,11 @@ from streettracker.analysis.stationary import (
     find_stationary_vehicles,
     group_refused,
     hidden_behind,
-    iou,
     same_vehicle,
     sits_on,
     taken_by,
 )
+from streettracker.common.geometry import iou
 
 # A van stopped at the far end, and the same van as the detector sees it a
 # minute later (a pixel or two of jitter).

@@ -43,7 +43,6 @@ labelled "relative".
 
 from __future__ import annotations
 
-import json
 import statistics
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, field
@@ -56,19 +55,16 @@ from streettracker.analysis.alpr.gate import PlateGate, load_plate_support, plat
 from streettracker.analysis.dvsa import is_canonical_uk_plate
 from streettracker.analysis.makemodel.bodytype import body_type_for
 from streettracker.analysis.makemodel.colour import colour_class_for
+from streettracker.analysis.track_results import load_by_track, load_dvsa_labels
+from streettracker.common.fileio import read_json
 from streettracker.common.filememo import FileMemo
+from streettracker.common.schema import LEFT_TO_RIGHT, RIGHT_TO_LEFT
 from streettracker.common.session_files import SessionFiles
 from streettracker.web.aggregate import discover_sessions, resolve_image_urls
 from streettracker.web.uk_makes import make_benchmark
 
 # m/s -> mph.
 MPH_PER_M_S = 2.2369362920544
-
-# Traced-road travel-axis length in the 896x512 inference frame (px). Used to
-# turn a one-number road length (metres) into m_per_px. Measured from the live
-# polygon in .claude/triggers_proposal.json; override via road_length_m only if
-# the polygon/frame changes.
-DEFAULT_ROAD_AXIS_PX = 801.0
 
 _DOW = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 N_FASTEST = 8
@@ -91,8 +87,8 @@ _DWELL_MAX_BUCKETS = 6
 # guards against 2-3 frame BotSORT ID-switch glitches that produce a huge
 # net_disp / duration spike.
 _FASTEST_MIN_DETECTIONS = 6
-_L2R = "left to right"
-_R2L = "right to left"
+# What the page calls each direction, in its keys and its charts.
+_DIRECTION_KEY: dict[str | None, str] = {LEFT_TO_RIGHT: "l2r", RIGHT_TO_LEFT: "r2l"}
 
 # Recurring walk patterns: time-of-day clustering of walks per
 # (category, direction). Only the sparse, distinctive categories are
@@ -154,11 +150,6 @@ class Stats:
 
     def to_json_dict(self) -> dict[str, Any]:
         return asdict(self)
-
-
-def m_per_px_from_road_length(road_length_m: float, axis_px: float = DEFAULT_ROAD_AXIS_PX) -> float:
-    """Metres-per-pixel from the visible road's real length / its axis pixels."""
-    return road_length_m / axis_px
 
 
 def _speed_factor(m_per_px: float | None) -> float | None:
@@ -256,7 +247,6 @@ def _walks_from_people_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             cat = kind
         else:
             cat = None  # plain walker: not mined for patterns
-        direction = first.get("direction")
         rt = first.get("round_trip_id")
         walks.append(
             {
@@ -264,7 +254,7 @@ def _walks_from_people_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "date": dt.date().isoformat(),
                 "minute": dt.hour * 60 + dt.minute,
                 "cat": cat,
-                "dkey": "l2r" if direction == _L2R else "r2l" if direction == _R2L else None,
+                "dkey": _DIRECTION_KEY.get(first.get("direction")),
                 "start_unix": float(first.get("time_start_unix") or 0.0),
                 "end_unix": max(float(r.get("time_end_unix") or 0.0) for r in frags),
                 "round_trip_id": int(rt) if rt is not None else None,
@@ -559,7 +549,7 @@ class _Tally:
     p_away_gaps: list[float] = field(default_factory=list)
     p_round_trips: int = 0
     # Chance-match floor, summed over the sessions whose sidecar carries the
-    # time-shift control (analysis/people.chance_round_trips).
+    # time-shift control (analysis/round_trips.chance_round_trips).
     p_rt_chance: int = 0
     p_rt_chance_known: bool = False
 
@@ -656,13 +646,7 @@ class _TrackAttributes:
 
 def _read_dvsa_attributes(path: Path, tally: _Tally, attrs: _TrackAttributes) -> None:
     """Fold a session's DVSA labels into ``attrs`` and the tally's makes."""
-    if not path.exists():
-        return
-    try:
-        labels = json.loads(path.read_text(encoding="utf-8")).get("labels", {})
-    except (OSError, json.JSONDecodeError):
-        labels = {}
-    for plate, row in labels.items():
+    for plate, row in load_dvsa_labels(path).items():
         make = (row.get("make") or "").strip()
         # Only plates still attributed to a track count as cars: labels
         # are cached forever, and the plate gate / parked-beacon
@@ -683,30 +667,12 @@ def _read_dvsa_attributes(path: Path, tally: _Tally, attrs: _TrackAttributes) ->
                 attrs.make[int(tid)] = make.upper()
 
 
-def _read_cnn_body_types(path: Path, attrs: _TrackAttributes) -> None:
-    if not path.exists():
-        return
-    try:
-        tracks = json.loads(path.read_text(encoding="utf-8")).get("tracks", [])
-    except (OSError, json.JSONDecodeError):
-        tracks = []
-    for t in tracks:
-        tid, bt = t.get("track_id"), t.get("body_type")
-        if bt and tid is not None and tid not in attrs.body:  # DVSA wins
-            attrs.body[int(tid)] = bt
-
-
-def _read_cnn_colours(path: Path, attrs: _TrackAttributes) -> None:
-    if not path.exists():
-        return
-    try:
-        tracks = json.loads(path.read_text(encoding="utf-8")).get("tracks", [])
-    except (OSError, json.JSONDecodeError):
-        tracks = []
-    for t in tracks:
-        tid, col = t.get("track_id"), t.get("colour")
-        if col and tid is not None and int(tid) not in attrs.colour:  # DVSA wins
-            attrs.colour[int(tid)] = col
+def _add_predictions(path: Path, name: str, attributes: dict[int, str]) -> None:
+    """Give each track the register says nothing about the classifier's
+    ``name`` for it."""
+    for tid, row in load_by_track(path).items():
+        if row.get(name):
+            attributes.setdefault(tid, row[name])
 
 
 def _tally_person(tally: _Tally, r: dict[str, Any], dt: datetime, dkey: str | None) -> None:
@@ -795,8 +761,7 @@ def _tally_records(
             dt = datetime.fromisoformat(ts)
         except ValueError:
             continue
-        direction = r.get("direction")
-        dkey = "l2r" if direction == _L2R else "r2l" if direction == _R2L else None
+        dkey = _DIRECTION_KEY.get(r.get("direction"))
         if cls == "person":
             _tally_person(tally, r, dt, dkey)
         else:
@@ -806,12 +771,7 @@ def _tally_records(
 def _tally_people_sidecar(tally: _Tally, path: Path) -> None:
     """Fold a session's ``_people.json`` into the tally: the kind counts, the
     round-trip pairs and the points the pattern miner works from."""
-    if not path.exists():
-        return
-    try:
-        pdoc = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        pdoc = {}
+    pdoc = read_json(path, {})
     psum = pdoc.get("summary", {})
     kinds = tally.p_kinds
     kinds["walkers"] += int(psum.get("walkers") or 0)
@@ -871,15 +831,11 @@ def _tally_session(session_dir: Path) -> _Tally:
     """
     files = SessionFiles(session_dir)
     tally = _Tally()
-    try:
-        data = json.loads(files.data.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        data = []
     attrs = _TrackAttributes()
     _read_dvsa_attributes(files.dvsa_labels, tally, attrs)
-    _read_cnn_body_types(files.bodytype_by_track, attrs)
-    _read_cnn_colours(files.colour_by_track, attrs)
-    _tally_records(tally, session_dir.name, data, attrs)
+    _add_predictions(files.bodytype_by_track, "body_type", attrs.body)
+    _add_predictions(files.colour_by_track, "colour", attrs.colour)
+    _tally_records(tally, session_dir.name, read_json(files.data, []), attrs)
     _tally_people_sidecar(tally, files.people)
     # Stable, so equal speeds keep record order, as they would in one sort
     # over every session's records.
@@ -1099,13 +1055,8 @@ def _track_snap(
 def _best_reads_by_track(path: Path) -> dict[int, dict[str, Any]]:
     """``track_id -> best preferred read`` from one ``_alpr_by_track.json``
     (empty when the file is missing or unreadable)."""
-    if not path.exists():
-        return {}
-    try:
-        tracks = json.loads(path.read_text(encoding="utf-8")).get("tracks", [])
-    except (OSError, json.JSONDecodeError):
-        return {}
-    return {t["track_id"]: t["best_preferred"] for t in tracks if t.get("best_preferred")}
+    rows = load_by_track(path).items()
+    return {tid: row["best_preferred"] for tid, row in rows if row.get("best_preferred")}
 
 
 # A session's best reads, remembered until its rollup changes. Only the

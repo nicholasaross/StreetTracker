@@ -8,9 +8,9 @@ single commands (:mod:`~streettracker.control.jobs`) and multi-step playbooks
 (:mod:`~streettracker.control.playbooks`) as subprocesses.
 
 Mirrors :mod:`streettracker.web.server` deliberately — same ``_State``-behind-a
--typed-app-key holder, same ``AppRunner``/``TCPSite`` bootstrap, same jinja2
-``PackageLoader`` + no-store HTML, same validated image route. The differences
-that matter for a control panel:
+-typed-app-key holder, same ``AppRunner``/``TCPSite`` bootstrap, and the pages,
+logos and pictures of :mod:`streettracker.web.pages`. The differences that
+matter for a control panel:
 
 * **Background pollers.** A ``cleanup_ctx`` task re-reads the Orin (~45 s) and
   rescans local state (~30 s) so the dashboard stays live without per-request
@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import contextlib
 import logging
 import re
 import sys
@@ -37,16 +36,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import jinja2
 from aiohttp import web
 
-import streettracker.web
 from streettracker.control import introspect, jobs, orin, playbooks
+from streettracker.web.pages import BRAND_SVGS, picture, render, set_up_pages
 
 logger = logging.getLogger(__name__)
 
-# Same leaf-JPEG guard as the showcase image route.
-_SAFE_IMAGE = re.compile(r"^[A-Za-z0-9_]+\.jpg$")
 _SAFE_SESSION = re.compile(r"^session_[0-9_]+$")
 
 # Peers we treat as "this machine" for control actions. Covers IPv4/IPv6
@@ -104,8 +100,6 @@ class _State:
 
 
 STATE: web.AppKey[_State] = web.AppKey("state", _State)
-JINJA: web.AppKey[jinja2.Environment] = web.AppKey("jinja", jinja2.Environment)
-BRAND_SVGS: web.AppKey[dict[str, str]] = web.AppKey("brand_svgs", dict)
 RUNNER: web.AppKey[jobs.JobRunner] = web.AppKey("runner", jobs.JobRunner)
 PLAYBOOKS: web.AppKey[playbooks.PlaybookRunner] = web.AppKey("playbooks", playbooks.PlaybookRunner)
 
@@ -133,42 +127,6 @@ ALLOWED_JOB_KINDS = frozenset(
         "export-engine",
     }
 )
-
-# Bundled brand marks live with the showcase package; inline them into the
-# dashboard so the corpus make-distribution chart can show real logos with no
-# extra requests (same approach the showcase stats page uses).
-_BRANDS_DIR = Path(streettracker.web.__file__).resolve().parent / "static" / "brands"
-
-
-def _load_brand_svgs() -> dict[str, str]:
-    out: dict[str, str] = {}
-    if _BRANDS_DIR.is_dir():
-        for p in sorted(_BRANDS_DIR.glob("*.svg")):
-            with contextlib.suppress(OSError):
-                out[p.stem] = p.read_text(encoding="utf-8")
-    return out
-
-
-# ----------------------------------------------------------------------
-# Template env + filters
-# ----------------------------------------------------------------------
-
-
-def _make_jinja() -> jinja2.Environment:
-    env = jinja2.Environment(
-        loader=jinja2.PackageLoader("streettracker.control", "templates"),
-        autoescape=jinja2.select_autoescape(["html", "xml"]),
-    )
-    return env
-
-
-def _render(request: web.Request, template: str, **ctx: Any) -> web.Response:
-    tmpl = request.app[JINJA].get_template(template)
-    return web.Response(
-        text=tmpl.render(**ctx),
-        content_type="text/html",
-        headers={"Cache-Control": "no-store"},
-    )
 
 
 # ----------------------------------------------------------------------
@@ -211,7 +169,7 @@ def _page_status(request: web.Request) -> dict[str, Any]:
 
 
 async def _dashboard(request: web.Request) -> web.Response:
-    return _render(
+    return render(
         request,
         "dashboard.html",
         status=_page_status(request),
@@ -222,7 +180,7 @@ async def _dashboard(request: web.Request) -> web.Response:
 
 
 async def _training(request: web.Request) -> web.Response:
-    return _render(
+    return render(
         request,
         "training.html",
         status=_page_status(request),
@@ -435,15 +393,13 @@ async def _api_refresh(request: web.Request) -> web.Response:
 
 async def _serve_image(request: web.Request) -> web.StreamResponse:
     session = request.match_info["session"]
-    filename = request.match_info["filename"]
-    state = request.app[STATE]
-    if not _SAFE_SESSION.match(session) or not _SAFE_IMAGE.match(filename):
+    if not _SAFE_SESSION.match(session):
         raise web.HTTPNotFound()
-    base = (state.output_root / session).resolve()
-    path = (base / filename).resolve()
-    if base.parent != state.output_root.resolve() or base != path.parent or not path.is_file():
+    root = request.app[STATE].output_root.resolve()
+    folder = (root / session).resolve()
+    if folder.parent != root:
         raise web.HTTPNotFound()
-    return web.FileResponse(path)
+    return picture(folder, request.match_info["filename"])
 
 
 # ----------------------------------------------------------------------
@@ -529,8 +485,7 @@ def build_app(
 
     app = web.Application()
     app[STATE] = state
-    app[JINJA] = _make_jinja()
-    app[BRAND_SVGS] = _load_brand_svgs()
+    set_up_pages(app, "streettracker.control")
     app[RUNNER] = jobs.JobRunner(cwd=Path.cwd(), history_path=output_root / "control_jobs.json")
     app[PLAYBOOKS] = playbooks.PlaybookRunner(
         app[RUNNER], history_path=output_root / "control_playbooks.json"

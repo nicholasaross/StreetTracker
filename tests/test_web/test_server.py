@@ -255,8 +255,38 @@ async def test_image_missing_jpg_404(client: TestClient) -> None:
     assert r.status == 404
 
 
+async def test_image_of_a_session_not_loaded_yet_404(client: TestClient, output_root: Path) -> None:
+    """On disk, but pulled since the last refresh."""
+    (output_root / "session_20260601_120000").mkdir()
+    (output_root / "session_20260601_120000" / "vehicle_1.jpg").write_bytes(_FAKE_JPEG)
+    r = await client.get("/images/session_20260601_120000/vehicle_1.jpg")
+    assert r.status == 404
+
+
+async def test_image_route_serves_files_only(client: TestClient, output_root: Path) -> None:
+    (output_root / SESSION / "vehicle_7.jpg").mkdir()
+    (output_root / "secret.jpg").write_bytes(_FAKE_JPEG)
+    for name in ("vehicle_7.jpg", "..%2Fsecret.jpg", "..%5Csecret.jpg", "vehicle_1.jpg%20"):
+        assert (await client.get(f"/images/{SESSION}/{name}")).status == 404, name
+
+
 # ----------------------------------------------------------------------
 # HTML pages + refresh
+
+
+@pytest.mark.parametrize("page", ["/", "/stats", "/people", "/schedule", "/car/AB12CDE"])
+async def test_pages_are_html_that_is_never_cached(client: TestClient, page: str) -> None:
+    r = await client.get(page)
+    assert (r.status, r.headers["Content-Type"]) == (200, "text/html; charset=utf-8")
+    assert r.headers["Cache-Control"] == "no-store"
+
+
+async def test_stats_page_carries_every_logo(client: TestClient) -> None:
+    html = await (await client.get("/stats")).text()
+    logos = json.loads(html.split("const BRAND_SVG = ", 1)[1].split(";\n", 1)[0])
+    folder = Path(server.__file__).parent / "static" / "brands"
+    assert logos == {p.stem: p.read_text(encoding="utf-8") for p in folder.glob("*.svg")}
+    assert len(logos) > 30 and list(logos) == sorted(logos)
 
 
 async def test_gallery_renders(client: TestClient) -> None:

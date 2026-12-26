@@ -54,13 +54,14 @@ from streettracker.analysis.snap_assets import (
     scale_bbox,
 )
 from streettracker.common.fileio import read_json
+from streettracker.common.schema import LEFT_TO_RIGHT, RIGHT_TO_LEFT
 from streettracker.common.session_files import SessionFiles
 
 Box = tuple[float, float, float, float]
 IntBox = tuple[int, int, int, int]
 Candidate = dict[str, Any]
 
-DIRECTIONS = ("right to left", "left to right")
+DIRECTIONS = (RIGHT_TO_LEFT, LEFT_TO_RIGHT)
 LIGHT_BANDS = ("day", "dusk", "dark")
 # How a best read was reached, as the strata see it. ``rank0`` is split by
 # the plate gate because it holds nearly every read: without the split the

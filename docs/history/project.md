@@ -933,3 +933,72 @@ place is enough.
 | Processor use, share of one core | 48 % (the whole session) | 23 % (45 quiet seconds) |
 
 It lost 30 frames, about as many as the session before it lost while the model loaded.
+
+## One way to read session files, one copy of each helper (2026-12-26)
+
+Item 8 of the December review. It is a clean-up: no command prints, writes or serves anything
+different.
+
+**Reading.** File names built by hand went from 44 lines to one (a path on the Orin), search patterns
+from 13 to none, and hand-written JSON parsing from 61 lines to five: three inside `common/fileio.py`, the
+settings file (`common/config.py`) and another program's output (`model-release`). `require_json` and
+`require_jsonl` are new. The old code sometimes did without a damaged file and sometimes stopped at it,
+and nothing said which was meant. Now the reader's name does
+([which one to use](../../CLAUDE.md#architecture)). Four readers in `common/output.py` that only tests
+used are gone.
+
+**One copy of each:**
+
+| What | Where it is now | Copies before |
+| --- | --- | --- |
+| point in polygon | `common/geometry.py` | 3 |
+| box overlap | `common/geometry.py` | 2 |
+| direction names | `common/schema.py` | 3 |
+| out-and-back pairing and its chance control | `analysis/round_trips.py` | 2 |
+| speed calibration | `analysis/calibration.py` | 3 |
+| register rows by plate, results by track | `analysis/track_results.py` | 3 |
+| the saved plate crop of a read | `analysis/alpr/base.py` | 2 |
+| logos, page rendering, picture serving | `web/pages.py` | 2 |
+| the register steps of rescore, relabel and platecheck | `control/playbooks.py` | 3 |
+
+`src/` is 330 lines shorter.
+
+**How old and new were compared.** First, what each reader does with a missing, empty, cut-short or
+zero-filled file was pinned with tests (165 in `tests/test_damaged_session_files.py`). They pass on the old
+code and on the new. Then both versions ran on copies of the sessions:
+
+| What ran | On | Result |
+| --- | --- | --- |
+| the showcase: car list (4,694 cars), `/stats`, 40 pages and other answers | all 71 sessions | the same |
+| car list, `/stats`, gallery, and 61 of the pictures it links | the real sessions, read-only | the same |
+| `vehicles`, `people`, `dvsa-label`, `dvsa-apply` | all 71 | same files, same printed lines |
+| `alpr-score`, `alpr-report`, `alpr-label`, `recolor` | the 12 smallest | the same |
+| `vehicles --across`; `recover-session` on sessions made unfinished | 12; 8 | the same |
+| the six steps of enrich, `alpr-colour`, `alpr-rescore`, a corpus build, `makemodel-compare` | one session, 277 vehicle snaps | the same, except the plate detector's rounding (below) |
+| the panel: pages, pictures, refused paths, the steps of its playbooks | up to 71 | the same |
+| the three point-in-polygon tests | 6.9 million real points | the same |
+
+`dvsa-label` was given a stand-in for the register, so it looked nothing up.
+
+**Plate reading was never repeatable to the last digit.** As it starts, ONNX Runtime times several ways to
+run the detector on the graphics card and keeps the fastest, so two runs can round differently. The *old*
+code, run twice over the same 150 snaps, gave 134 different detection confidences (by up to 0.0008) and one
+box a pixel wider. Now and then that changes which of two near-equal reads is a car's best. With the choice
+fixed (`cudnn_conv_algo_search` set to `DEFAULT` in `preferred._gpu_first_providers`, for the test only) old
+and new agreed in everything but the timings and one character's probability, by 0.0001. Do the same
+before comparing two versions of `alpr-run`.
+
+**What can differ**, only for files that our tools have never written:
+
+- A file whose bytes aren't UTF-8, or whose JSON has the wrong shape, now counts as damaged in some readers
+  that used to raise.
+- In a folder holding the files of two labels, `dvsa-apply`, `recolor` and the corpus builder take the
+  folder's own, then the first in the alphabet. They used to take whichever came first.
+- If a results file listed a track twice, `/stats` would use the last row, as `vehicles` and the car list
+  do. It used the first.
+- The snap planner's polygon test no longer adds `1e-12` to a division. It matters only for a point exactly
+  on an edge.
+
+**Found, and left alone.** The pattern `*_events.jsonl` also matches `_ir_events.jsonl`. In a session with an
+IR log and no events log, `dvsa-apply` and `recolor` would replace `_data.json` with the IR rows. All 71
+sessions here have their events log.

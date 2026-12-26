@@ -27,7 +27,7 @@ car's first crossing each day**: a resident starts the day inside so their
 first move is OUT; a YMCA person starts outside so their first move is IN. Same-
 day round-trip pairing then supplies the **dwell** that splits IN-first cars
 into visitor vs staff. Certainty is kept honest by a **time-shift chance
-control** (ported from :mod:`streettracker.analysis.people`) so coincidental
+control** (:mod:`streettracker.analysis.round_trips`) so coincidental
 pairings on this quiet street don't inflate it.
 
 Pure and deterministic: no I/O, no wall clock. :func:`classify_vehicle` takes
@@ -42,13 +42,12 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
-# Direction strings (must match TrackRecord.direction / analysis.people).
-_L2R = "left to right"
-_R2L = "right to left"
-_OPPOSITE = {_L2R: _R2L, _R2L: _L2R}
+from streettracker.analysis.round_trips import Leg, chance_round_trips, pair_round_trips
+from streettracker.common.schema import LEFT_TO_RIGHT, RIGHT_TO_LEFT
+
 # Scene semantics: IN = toward the homes + gym, OUT = toward the main road.
-_OUT = _L2R
-_IN = _R2L
+_OUT = LEFT_TO_RIGHT
+_IN = RIGHT_TO_LEFT
 
 # Buckets.
 RESIDENT = "resident"
@@ -137,10 +136,7 @@ Trip = tuple[float, float, str, str]
 
 
 @dataclass(slots=True)
-class _Trip:
-    start: float
-    end: float
-    direction: str
+class _Trip(Leg):
     iso: str
 
 
@@ -151,8 +147,8 @@ class _Pair:
 
 
 def _to_trips(trips: list[Trip]) -> list[_Trip]:
-    out = [_Trip(float(s), float(e), d, iso) for (s, e, d, iso) in trips if d in _OPPOSITE]
-    out.sort(key=lambda t: t.start)
+    out = [_Trip(float(s), float(e), d, iso) for (s, e, d, iso) in trips if d in (_IN, _OUT)]
+    out.sort(key=lambda t: t.start_unix)
     return out
 
 
@@ -181,74 +177,18 @@ def _weekday(iso: str) -> int | None:
     return dt.weekday()
 
 
-def _pair_trips(
-    trips: list[_Trip],
-    *,
-    min_gap_s: float = PAIR_MIN_GAP_S,
-    max_gap_s: float = PAIR_MAX_GAP_S,
-) -> list[_Pair]:
-    """Greedily pair each trip as the RETURN of the most-recently-ended
-    unmatched opposite-direction trip within ``[min_gap_s, max_gap_s]``.
-
-    Ported from :func:`streettracker.analysis.people.pair_round_trips`. The
-    earlier leg's direction sets the polarity: OUT-first (left then returned)
-    is resident-like; IN-first (arrived then left) is YMCA-like. ``dwell`` is
-    the gap between the outbound end and the return start, in minutes.
-    """
-    pairs: list[_Pair] = []
-    candidates: list[_Trip] = []  # ended, so far unmatched
-    for w in trips:  # already start-sorted
-        want = _OPPOSITE.get(w.direction)
-        best: _Trip | None = None
-        best_gap = 0.0
-        if want is not None:
-            for a in candidates:
-                if a.direction != want:
-                    continue
-                gap = w.start - a.end
-                if not (min_gap_s <= gap <= max_gap_s):
-                    continue
-                if best is None or gap < best_gap:
-                    best, best_gap = a, gap
-        if best is not None:
-            polarity = "out_first" if best.direction == _OUT else "in_first"
-            pairs.append(_Pair(polarity=polarity, dwell_min=best_gap / 60.0))
-            candidates.remove(best)
-        else:
-            candidates.append(w)
-        candidates = [a for a in candidates if w.start - a.end <= max_gap_s]
-    return pairs
-
-
-def _chance_pairs(
-    trips: list[_Trip],
-    *,
-    min_gap_s: float = PAIR_MIN_GAP_S,
-    max_gap_s: float = PAIR_MAX_GAP_S,
-) -> int | None:
-    """How many pairs pure coincidence yields (time-shift null model).
-
-    Circularly shifts the IN-direction trips well past the pairing window,
-    preserving density and time-of-day profile while destroying genuine
-    out-and-backs. Returns ``None`` when the record is too short (< 2x the
-    shift) for the control to mean anything. Mirrors
-    :func:`streettracker.analysis.people.chance_round_trips`.
-    """
-    if not trips:
-        return None
-    t0 = min(t.start for t in trips)
-    span = max(t.end for t in trips) - t0
-    shift = max_gap_s + 600.0
-    if span < 2.0 * shift:
-        return None
-    shifted: list[_Trip] = []
-    for t in trips:
-        if t.direction == _IN:
-            new_start = t0 + (t.start - t0 + shift) % span
-            t = _Trip(new_start, new_start + (t.end - t.start), t.direction, t.iso)
-        shifted.append(t)
-    shifted.sort(key=lambda t: t.start)
-    return len(_pair_trips(shifted, min_gap_s=min_gap_s, max_gap_s=max_gap_s))
+def _pair_trips(trips: list[_Trip]) -> list[_Pair]:
+    """The car's round trips. The earlier leg's direction sets the polarity:
+    OUT-first (left then returned) is resident-like; IN-first (arrived then
+    left) is YMCA-like. ``dwell_min`` is the time between the two legs."""
+    pairs = pair_round_trips(trips, min_gap_s=PAIR_MIN_GAP_S, max_gap_s=PAIR_MAX_GAP_S)
+    return [
+        _Pair(
+            polarity="out_first" if there.direction == _OUT else "in_first",
+            dwell_min=(back.start_unix - there.end_unix) / 60.0,
+        )
+        for there, back in pairs
+    ]
 
 
 def _clamp(x: float, lo: float = 0.0, hi: float = 1.0) -> float:
@@ -306,7 +246,7 @@ def classify_vehicle(  # noqa: C901
     ev["n_days"] = len(by_day)
     days_out_first = days_in_first = 0
     for day_trips in by_day.values():
-        first = min(day_trips, key=lambda t: t.start).direction
+        first = min(day_trips, key=lambda t: t.start_unix).direction
         if first == _OUT:
             days_out_first += 1
         elif first == _IN:
@@ -316,7 +256,7 @@ def classify_vehicle(  # noqa: C901
 
     # Same-day round-trip pairing -> polarity + dwell, with a chance floor.
     pairs = _pair_trips(ts)
-    chance = _chance_pairs(ts)
+    chance = chance_round_trips(ts, min_gap_s=PAIR_MIN_GAP_S, max_gap_s=PAIR_MAX_GAP_S)
     in_first = [p for p in pairs if p.polarity == "in_first"]
     out_first = [p for p in pairs if p.polarity == "out_first"]
     ev["round_trips"] = len(pairs)

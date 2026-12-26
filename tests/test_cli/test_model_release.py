@@ -183,3 +183,18 @@ def test_unsafe_strings_walks_keys_values_and_lists() -> None:
     sidecar_like = {"production": {"path": "D:\\Projects\\x.pt"}}
     assert mr.unsafe_strings(sidecar_like, check_paths=False) == []
     assert mr.unsafe_strings(sidecar_like, check_paths=True) == ["D:\\Projects\\x.pt"]
+
+
+@pytest.mark.parametrize("left", [None, b"", b'{"source_run": "uk_', b"\x00" * 64])
+def test_nothing_is_published_on_a_damaged_sidecar(tmp_path: Path, left: bytes | None) -> None:
+    model, gh = _model(tmp_path), _FakeGh()
+    sidecar = tmp_path / "makemodel_b0.meta.json"
+    with patch.object(mr, "_gh", side_effect=gh):
+        if left is None:
+            sidecar.unlink()
+            assert mr.main(["--model", str(model)]) == 1
+        else:
+            sidecar.write_bytes(left)
+            with pytest.raises(json.JSONDecodeError):
+                mr.main(["--model", str(model)])
+    assert gh.calls == []

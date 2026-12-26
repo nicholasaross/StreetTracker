@@ -43,7 +43,8 @@ from streettracker.common import output as output_mod
 from streettracker.common import summary as summary_mod
 from streettracker.common.config import StreetTrackerConfig
 from streettracker.common.door_zone import DoorZone
-from streettracker.common.output import EventLog, read_trajectories_jsonl
+from streettracker.common.fileio import iter_jsonl
+from streettracker.common.output import EventLog, IREventLog
 from streettracker.common.schema import DeviceClocks, TrackRecord
 from streettracker.common.types import Detection
 from streettracker.device import runtime as runtime_mod
@@ -437,7 +438,7 @@ def test_finalize_track_writes_trajectory_sidecar(tmp_path: Path) -> None:
     tr = _moving_track()
     finalize_track(ctx, tr)
     ctx.trajectory_log.close()
-    rows = read_trajectories_jsonl(ctx.output_dir / "trajectories.jsonl")
+    rows = list(iter_jsonl(ctx.output_dir / "trajectories.jsonl"))
     assert len(rows) == 1
     row = rows[0]
     assert row["track_id"] == 42
@@ -461,7 +462,7 @@ def test_finalize_track_dropped_track_writes_no_trajectory(tmp_path: Path) -> No
     )
     finalize_track(ctx, tr)
     ctx.trajectory_log.close()
-    assert read_trajectories_jsonl(ctx.output_dir / "trajectories.jsonl") == []
+    assert list(iter_jsonl(ctx.output_dir / "trajectories.jsonl")) == []
 
 
 def test_finalize_track_marks_html_dirty(tmp_path: Path) -> None:
@@ -688,8 +689,6 @@ async def test_process_frame_records_ir_transitions_to_sidecar(
     """day -> IR transition appends a "start" line to the IR events log
     BEFORE meta.json would normally be written; IR -> day appends "end".
     The sidecar is what survives a SIGKILL between transitions."""
-    from streettracker.common.output import IREventLog, read_ir_events_jsonl
-
     ctx = _build_ctx(tmp_path)
     ctx.yolo = _StubYolo()
     sidecar = tmp_path / "ir_events.jsonl"
@@ -723,7 +722,7 @@ async def test_process_frame_records_ir_transitions_to_sidecar(
     assert ctx.ir.in_ir_mode is False
 
     ctx.ir_events_log.close()
-    events = read_ir_events_jsonl(sidecar)
+    events = list(iter_jsonl(sidecar))
     kinds = [e["event"] for e in events]
     # One day -> IR, one IR -> day.
     assert "start" in kinds
@@ -736,8 +735,6 @@ def test_close_open_ir_period_writes_end_to_sidecar(tmp_path: Path) -> None:
     """A graceful shutdown synthesises the closing IRPeriod for meta.json
     and must record the synthetic "end" on the sidecar too, so a
     subsequent SIGKILL during write_session_outputs can't lose it."""
-    from streettracker.common.output import IREventLog, read_ir_events_jsonl
-
     ctx = _build_ctx(tmp_path)
     sidecar = tmp_path / "ir_events.jsonl"
     ctx.ir_events_log = IREventLog(sidecar)
@@ -750,7 +747,7 @@ def test_close_open_ir_period_writes_end_to_sidecar(tmp_path: Path) -> None:
     _close_open_ir_period(ctx)
     ctx.ir_events_log.close()
 
-    events = read_ir_events_jsonl(sidecar)
+    events = list(iter_jsonl(sidecar))
     # _close_open_ir_period only writes the "end" -- the "start" would
     # have been written by process_frame at the day -> IR transition,
     # which this test bypasses.

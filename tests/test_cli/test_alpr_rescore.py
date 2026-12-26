@@ -274,3 +274,48 @@ def test_malformed_plate_gate_config_stops_before_writing(
     assert alpr_rescore.main([str(d)]) == 2
     assert (d / f"{SESSION}_alpr.json").read_text() == before
     assert _FakeRecognizer.constructed == 0
+
+
+def test_a_moved_session_s_crop_wins_over_the_recorded_path(tmp_path: Path) -> None:
+    session, recorded = tmp_path / SESSION, tmp_path / "elsewhere" / "vehicle_1_main_1.jpg"
+    own = session / "alpr_crops" / "preferred" / "vehicle_1_main_1.jpg"
+    _write_crop(recorded, 40)
+    _write_crop(own, 70)
+
+    def text_found() -> tuple[str | None, int]:
+        record = _rec(1, "preferred", "AB12CDE", 1.0, str(recorded))
+        stats = alpr_rescore.rescore_records([record], session, _fake_recognize)
+        return record["ocr_text"], stats.n_missing
+
+    assert text_found() == ("XY12CDE", 0)  # the session's own crop
+    own.unlink()
+    assert text_found() == ("AB12CDE", 0)  # the recorded one
+    recorded.unlink()
+    assert text_found() == ("AB12CDE", 1)
+
+
+@pytest.mark.parametrize("left", [None, b"", b'{"crop_mode": "ful', b"\x00" * 64, b"[1, 2]"])
+def test_a_damaged_stamp_is_no_stamp(
+    tmp_path: Path, left: bytes | None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The session is re-scored, and the stamp file is left for ``alpr-run``."""
+    d = _session(tmp_path, stamp={"ocr_conf": "min_char"})
+    path = d / f"{SESSION}_static_plates.json"
+    if left is None:
+        path.unlink()
+    else:
+        path.write_bytes(left)
+    assert alpr_rescore.main([str(d)]) == 0
+    out = capsys.readouterr().out
+    assert "[alpr-rescore] re-scored 2 reads" in out
+    assert f"no provenance stamp ({SESSION}_static_plates.json)" in out
+    assert (path.read_bytes() if path.exists() else None) == left
+
+
+@pytest.mark.parametrize("left", [b"", b'[{"image": "veh', b"\x00" * 64])
+def test_half_written_reads_stop_the_command(tmp_path: Path, left: bytes) -> None:
+    d = _session(tmp_path)
+    (d / f"{SESSION}_alpr.json").write_bytes(left)
+    with pytest.raises(json.JSONDecodeError):
+        alpr_rescore.main([str(d)])
+    assert _FakeRecognizer.constructed == 0

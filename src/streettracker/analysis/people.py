@@ -87,19 +87,21 @@ Run via the CLI::
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from streettracker.analysis.calibration import DEFAULT_ROAD_AXIS_PX, resolve_m_per_px
+from streettracker.analysis.round_trips import Leg, chance_round_trips, pair_round_trips
 from streettracker.analysis.walks import (
     DEFAULT_DOOR_ZONE_PATH,
     DoorZone,
     door_origin_for_records,
     is_own_trip,
 )
-from streettracker.common.fileio import atomic_write_json
+from streettracker.common.fileio import atomic_write_json, require_json
+from streettracker.common.session_files import SessionFiles
 
 # Walker/jogger boundary, m/s. Empirical: the pooled five-soak person
 # speed histogram (13,350 tracks) shows the walking mass ending ~2.0-2.5
@@ -127,11 +129,6 @@ OVERLAP_FRAC_DEFAULT = 0.6
 # whose displacement/duration spikes.
 MIN_DETECTIONS_FOR_SPEED = 6
 
-# Traced-road travel-axis length in the 896x512 inference frame (px).
-# Mirrors web/stats.py DEFAULT_ROAD_AXIS_PX (kept local: analysis/ does
-# not import from web/). Measured from .claude/triggers_proposal.json.
-DEFAULT_ROAD_AXIS_PX = 801.0
-
 # Walk dedup: BotSORT can split one pass into consecutive tracks. Track
 # B joins A's walk when it starts within [-WALK_OVERLAP_MAX_S,
 # +walk_gap_s] of A's end, same direction, and their clothing-colour
@@ -158,10 +155,6 @@ _WALK_PRUNE_S = 30.0  # drop open walks this stale (bounds the scan)
 # rule, so downstream consumers should label it as such.
 RT_MIN_GAP_S_DEFAULT = 180.0
 RT_MAX_GAP_S_DEFAULT = 7200.0
-
-_L2R = "left to right"
-_R2L = "right to left"
-_OPPOSITE = {_L2R: _R2L, _R2L: _L2R}
 
 
 @dataclass(slots=True)
@@ -293,13 +286,10 @@ def group_walks(
 
 
 @dataclass(slots=True)
-class _Walk:
+class _Walk(Leg):
     """Per-walk aggregate over its split fragments, for round-trip pairing."""
 
     walk_id: int
-    start_unix: float
-    end_unix: float
-    direction: str
     kind: str
     dog_walker: bool
     color: str
@@ -331,90 +321,14 @@ def _aggregate_walks(rows: list[PersonTrack]) -> list[_Walk]:
     return walks
 
 
-def chance_round_trips(
-    walks: list[_Walk],
-    *,
-    min_gap_s: float = RT_MIN_GAP_S_DEFAULT,
-    max_gap_s: float = RT_MAX_GAP_S_DEFAULT,
-) -> int | None:
-    """How many round-trip pairs pure coincidence produces.
-
-    Re-runs the pairing with one direction's walks circularly
-    time-shifted (well past the pairing window) inside the session's
-    span -- genuine out-and-backs are destroyed, walk density and the
-    time-of-day profile are preserved, so surviving pairs measure the
-    chance-match floor. Measured 2026-07-19 on three multi-day soaks:
-    ~75-80 % of raw pairs are chance on this pavement, so the honest
-    headline is the EXCESS of real over chance, not the raw count.
-    Returns ``None`` when the session is too short (< 2x the shift) for
-    the control to mean anything.
-    """
-    if not walks:
-        return None
-    t0 = min(w.start_unix for w in walks)
-    span = max(w.end_unix for w in walks) - t0
-    shift = max_gap_s + 600.0
-    if span < 2.0 * shift:
-        return None
-    shifted: list[_Walk] = []
-    for w in walks:
-        if w.direction == _R2L:
-            new_start = t0 + (w.start_unix - t0 + shift) % span
-            w = _Walk(
-                walk_id=w.walk_id,
-                start_unix=new_start,
-                end_unix=new_start + (w.end_unix - w.start_unix),
-                direction=w.direction,
-                kind=w.kind,
-                dog_walker=w.dog_walker,
-                color=w.color,
-            )
-        shifted.append(w)
-    pairs = pair_round_trips(shifted, min_gap_s=min_gap_s, max_gap_s=max_gap_s)
-    return len(set(pairs.values()))
-
-
-def pair_round_trips(
-    walks: list[_Walk],
-    *,
-    min_gap_s: float = RT_MIN_GAP_S_DEFAULT,
-    max_gap_s: float = RT_MAX_GAP_S_DEFAULT,
-) -> dict[int, int]:
-    """Pair walks into out-and-back round trips.
-
-    Greedy over walks in start order: each walk tries to be the RETURN
-    of the most recently ended unmatched walk in the opposite direction
-    with the same kind + dog_walker flag, colours not known-different,
-    and a gap (this start - that end) inside ``[min_gap_s, max_gap_s]``.
-    Each walk joins at most one round trip. Returns ``{walk_id:
-    round_trip_id}`` for both members of every pair (the outbound
-    walk's id); unpaired walks are absent.
-    """
-    result: dict[int, int] = {}
-    candidates: list[_Walk] = []  # ended, so far unmatched
-    for w in sorted(walks, key=lambda w: w.start_unix):
-        want_dir = _OPPOSITE.get(w.direction)
-        best: _Walk | None = None
-        best_gap = 0.0
-        if want_dir is not None:
-            for a in candidates:
-                if a.direction != want_dir or a.kind != w.kind or a.dog_walker != w.dog_walker:
-                    continue
-                gap = w.start_unix - a.end_unix
-                if not (min_gap_s <= gap <= max_gap_s):
-                    continue
-                if a.color != "unknown" and w.color != "unknown" and a.color != w.color:
-                    continue
-                if best is None or gap < best_gap:
-                    best, best_gap = a, gap
-        if best is not None:
-            result[best.walk_id] = best.walk_id
-            result[w.walk_id] = best.walk_id
-            candidates.remove(best)
-        else:
-            candidates.append(w)
-        candidates = [a for a in candidates if w.start_unix - a.end_unix <= max_gap_s]
-    return result
+def _could_be_same_walker(there: _Walk, back: _Walk) -> bool:
+    """The same kind of walk, both with a dog or both without, and clothing
+    colours that aren't known to differ."""
+    return (
+        there.kind == back.kind
+        and there.dog_walker == back.dog_walker
+        and (there.color == back.color or "unknown" in (there.color, back.color))
+    )
 
 
 def classify_kind(
@@ -513,22 +427,24 @@ def build_people(
         )
 
     # Out-and-back pairing over walk aggregates; stamp both members'
-    # fragments with the shared round_trip_id.
+    # fragments with the outbound walk's id.
     walk_aggs = _aggregate_walks(out)
-    rt_by_walk = pair_round_trips(walk_aggs, min_gap_s=rt_min_gap_s, max_gap_s=rt_max_gap_s)
+    pairs = pair_round_trips(
+        walk_aggs,
+        min_gap_s=rt_min_gap_s,
+        max_gap_s=rt_max_gap_s,
+        could_be_same=_could_be_same_walker,
+    )
+    n_chance = chance_round_trips(
+        walk_aggs,
+        min_gap_s=rt_min_gap_s,
+        max_gap_s=rt_max_gap_s,
+        could_be_same=_could_be_same_walker,
+    )
+    round_trip_of = {w.walk_id: there.walk_id for there, back in pairs for w in (there, back)}
     for p in out:
-        p.round_trip_id = rt_by_walk.get(p.walk_id)
-    agg_by_id = {w.walk_id: w for w in walk_aggs}
-    away_minutes: list[float] = []
-    for rt_id in set(rt_by_walk.values()):
-        pair = sorted(
-            (agg_by_id[wid] for wid, r in rt_by_walk.items() if r == rt_id),
-            key=lambda w: w.start_unix,
-        )
-        if len(pair) == 2:
-            away_minutes.append((pair[1].start_unix - pair[0].end_unix) / 60.0)
-    away_minutes.sort()
-    n_chance = chance_round_trips(walk_aggs, min_gap_s=rt_min_gap_s, max_gap_s=rt_max_gap_s)
+        p.round_trip_id = round_trip_of.get(p.walk_id)
+    away_minutes = sorted((back.start_unix - there.end_unix) / 60.0 for there, back in pairs)
 
     summary = {
         "n_person_tracks": len(out),
@@ -563,30 +479,6 @@ def build_people(
         "own_trips": (sum(1 for p in out if is_own_trip(p.door_origin)) if door_zone else None),
     }
     return out, summary
-
-
-def resolve_m_per_px(
-    m_per_px: float | None,
-    road_length_m: float | None,
-    config_path: Path = Path("configs/showcase.json"),
-) -> float | None:
-    """Calibration resolution, mirroring the showcase's scheme: explicit
-    ``--m-per-px`` wins, then ``--road-length-m`` / road-axis pixels,
-    then ``configs/showcase.json`` (either key), else uncalibrated."""
-    if m_per_px is not None:
-        return m_per_px
-    if road_length_m is not None:
-        return road_length_m / DEFAULT_ROAD_AXIS_PX
-    if config_path.exists():
-        try:
-            cfg = json.loads(config_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return None
-        if cfg.get("m_per_px") is not None:
-            return float(cfg["m_per_px"])
-        if cfg.get("road_length_m") is not None:
-            return float(cfg["road_length_m"]) / DEFAULT_ROAD_AXIS_PX
-    return None
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -671,12 +563,11 @@ def main(argv: list[str] | None = None) -> int:
     if not session_dir.is_dir():
         print(f"not a directory: {session_dir}", file=sys.stderr)
         return 2
-    session = session_dir.name
-    data_path = session_dir / f"{session}_data.json"
-    if not data_path.exists():
-        print(f"missing {data_path}", file=sys.stderr)
+    files = SessionFiles(session_dir)
+    if not files.data.exists():
+        print(f"missing {files.data}", file=sys.stderr)
         return 2
-    records = json.loads(data_path.read_text(encoding="utf-8"))
+    records = require_json(files.data)
 
     m_per_px = resolve_m_per_px(args.m_per_px, args.road_length_m)
     door_zone = DoorZone.load(args.door_zone)
@@ -692,11 +583,11 @@ def main(argv: list[str] | None = None) -> int:
         door_zone=door_zone,
     )
 
-    out_path = args.out or (session_dir / f"{session}_people.json")
+    out_path = args.out or files.people
     atomic_write_json(
         out_path,
         {
-            "session": session,
+            "session": files.label,
             "params": {
                 "m_per_px": m_per_px,
                 "jogger_min_m_s": args.jogger_min_ms,
