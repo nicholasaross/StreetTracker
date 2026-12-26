@@ -1079,8 +1079,9 @@ later picture replaces the earlier one. The snap planner could use one twice in 
 | The count started again when a track ID came back. The tracker remembers a lost ID for 30 frames (`track_buffer`), but the runtime closes its track after 15 (`max_misses`). The second track's snaps took the first one's numbers. This could happen to a car too. | 8 |
 
 **How much was lost.** Of the 798,148 snaps the camera gave from the evening of 20 July, when the door path
-went live, 65,205 are not on disk: 8.2 %. From 1 June to that day it was 0.6 %. Nearly all are of people,
-which makes it about 15 % of the snaps taken of them. In the three closed sessions the journal still
+went live, 65,205 are not on disk: 8.2 %. Nearly all are of people, which makes it about 15 % of the snaps
+taken of them. From 1 June to that day it was 0.6 %, when only the second fault was there. It hit tracks
+with no record too, such as cars stopped in the road. In the three closed sessions the journal still
 covers, the snaps written over account for every missing file (22, 15 and 50). They can't be recovered. The
 records alone show a number taken again for 19.5 % of the people since 4 October, but that is a minimum:
 they can't show it when the highest number is the one taken again.
