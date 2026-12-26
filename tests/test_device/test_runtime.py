@@ -34,6 +34,7 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import numpy as np
@@ -1957,6 +1958,87 @@ async def test_a_trigger_fire_is_not_dropped_for_another_tracks_pipeline_fire(
     assert snapshotter.accepted == ["vehicle_2_main_1.jpg"]
     assert snapshotter.refused == ["vehicle_1_main_1.jpg"]
     assert ctx.pipeline_fires_total == 1  # counted when decided, as before
+
+
+class _InstantCamera:
+    """A snapshotter whose pictures land at once, no two of them the same."""
+
+    def __init__(self) -> None:
+        self.stats = SnapshotStats()
+        self.taken: list[str] = []
+
+    def submit(self, path: Path) -> Any:
+        self.taken.append(f"picture {len(self.taken) + 1}, taken as {path.name}")
+        path.write_text(self.taken[-1], encoding="utf-8")
+
+        class _Landed:
+            def add_done_callback(self, callback: Any) -> None:
+                callback(self)
+
+            def result(self) -> bool:
+                return True
+
+        return _Landed()
+
+
+async def test_no_snap_is_written_over_by_a_later_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Someone leaves the house and walks up the road, is out of sight for long
+    enough that the track closes, and walks back to the door under the same id.
+    Every picture taken is on disk at the end, listed by the track that took it."""
+    ctx = _build_ctx(tmp_path)
+    ctx.is_file_source = True  # the frames carry the time
+    ctx.door_zone = _DOOR_ZONE
+    ctx.planner = SnapPlanner(
+        _FRAME_W,
+        _FRAME_H,
+        SnapPlannerConfig(
+            area_threshold_frac=0.0,
+            road_gate=RoadGateConfig(
+                polygon_frac=[(0.0, 0.5), (0.7, 0.5), (0.7, 1.0), (0.0, 1.0)],
+                trigger_t_prime=[0.5],
+                pipeline_interval_ms=400,
+            ),
+        ),
+        door_zone=_DOOR_ZONE,
+    )
+    camera = _InstantCamera()
+    ctx.snapshotter = cast("Any", camera)
+    yolo = _StubYolo()
+    ctx.yolo = yolo
+
+    at_the_door, up_the_road = [600.0] * 10, [float(x) for x in range(580, 80, -20)]
+    out_of_sight = [None] * (ctx.buffer.max_misses + 1)
+    walk = [*at_the_door, *up_the_road, *out_of_sight, *up_the_road[::-1], *out_of_sight]
+    now = 0.0
+    monkeypatch.setattr(
+        runtime_mod,
+        "time",
+        SimpleNamespace(
+            monotonic=lambda: 100.0 + now,
+            time=lambda: _T0_WALL + now,
+            perf_counter=time.perf_counter,
+        ),
+    )
+    for i, x in enumerate(walk):
+        now = i * 0.1
+        yolo.returns = (
+            [] if x is None else [Detection(x - 20, 200.0, x + 20, 300.0, 0.9, 0, track_id=5)]
+        )
+        await process_frame(ctx, QueuedFrame(i, now, _colour_frame()))
+
+    out, back = ctx.records
+    assert (out.track_id, back.track_id) == (5, 5)
+    assert out.main_snaps + back.main_snaps == list(range(1, len(camera.taken) + 1))
+    on_disk = [
+        (ctx.output_dir / f"person_5_main_{n}.jpg").read_text(encoding="utf-8")
+        for n in out.main_snaps + back.main_snaps
+    ]
+    assert on_disk == camera.taken
+    # Both tracks took door and road pictures, or this would prove little.
+    assert min(len(out.main_snaps), len(back.main_snaps)) >= 5
+    assert ctx.door_fires_total >= 5 and ctx.pipeline_fires_total >= 8
 
 
 # ----------------------------------------------------------------------

@@ -8,7 +8,8 @@ exercised against synthetic trajectories in unit tests.
 Algorithm
 ---------
 
-Three paths, each with its own budget:
+Three paths, each with its own budget. All of them number their snaps
+from one count per track id, because the number names the file:
 
 * **Trigger crossings** (``SnapPlanner.consider``), on the road.
 * **Pipeline** (``SnapPlanner.consider_pipeline``), on the road: a snap
@@ -44,6 +45,7 @@ Without a road gate only the door path fires.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -214,9 +216,10 @@ class SnapPlannerConfig:
 
 @dataclass(slots=True)
 class SnapDecision:
-    """Per-frame decision. ``snap_index`` is the 1-based fire ordinal
-    (matches the ``vehicle_<id>_main_<N>.jpg`` filename convention) and
-    is only populated when ``should_fire`` is True."""
+    """Per-frame decision. ``snap_index`` is the snap's number, the ``N``
+    of its file ``<prefix>_<id>_main_<N>.jpg``: 1 for the first snap of a
+    track id, and never the same twice. Only set when ``should_fire`` is
+    True."""
 
     should_fire: bool
     reason: SnapReason
@@ -587,6 +590,10 @@ class SnapPlanner:
     door_approach_interval_ms: float = DOOR_APPROACH_INTERVAL_MS
     door_approach_max_per_track: int = DOOR_APPROACH_MAX_PER_TRACK
     _state: dict[int, _TrackState] = field(default_factory=dict, init=False, repr=False)
+    # How many snap numbers each track id has been given this session. Kept
+    # apart from ``_state`` because ``forget`` must not touch it: see
+    # ``_next_index``.
+    _numbers_given: Counter[int] = field(default_factory=Counter, init=False, repr=False)
     _road_gate: RoadGate | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -602,6 +609,20 @@ class SnapPlanner:
     @property
     def road_gate(self) -> RoadGate | None:
         return self._road_gate
+
+    def _next_index(self, track_id: int) -> int:
+        """The number for a new snap of ``track_id``.
+
+        Every firing path takes its number here. The number is part of the
+        file's name, so one given twice means a picture written over. That
+        is also why it outlives the track: the tracker remembers a lost id
+        for longer (``track_buffer`` in ``inference/botsort.yaml``) than the
+        runtime keeps its track open (``tracking.max_misses``), so an id can
+        come back after ``forget``, to a second track whose files carry the
+        same id.
+        """
+        self._numbers_given[track_id] += 1
+        return self._numbers_given[track_id]
 
     def consider(
         self,
@@ -677,7 +698,7 @@ class SnapPlanner:
         # any further triggers in the same forward motion are still
         # detected on subsequent frames.
         st.prev_t_prime = gate.triggers_t_prime[trig_idx]
-        return SnapDecision(True, "trigger_crossing", score, st.fires_committed + st.pipeline_fires)
+        return SnapDecision(True, "trigger_crossing", score, self._next_index(track_id))
 
     def consider_door(
         self,
@@ -716,8 +737,7 @@ class SnapPlanner:
         Approach fires only on motion TOWARD the door; a departure is
         unrecoverable, so firing at one just spends the shared HTTP
         budget. The two paths hold separate budgets so a subject who
-        lingers at the door can't starve the face shots, and share one
-        filename ordinal so snaps never collide.
+        lingers at the door can't starve the face shots.
 
         Gated fires return ``"door_throttled"`` /
         ``"door_budget_exhausted"``; ``"out_of_gate"`` when there is no
@@ -757,7 +777,7 @@ class SnapPlanner:
                 return SnapDecision(False, "door_throttled", 0.0)
             st.door_approach_fires += 1
             st.last_door_approach_wall_ms = wall_ms
-            return SnapDecision(True, "door_approach", 1.0, self._door_index(st))
+            return SnapDecision(True, "door_approach", 1.0, self._next_index(track_id))
 
         if in_zone and self.door_interval_ms > 0 and self.door_max_per_track > 0:
             if st.door_fires >= self.door_max_per_track:
@@ -767,14 +787,9 @@ class SnapPlanner:
                 return SnapDecision(False, "door_throttled", 0.0)
             st.door_fires += 1
             st.last_door_submit_wall_ms = wall_ms
-            return SnapDecision(True, "door", 1.0, self._door_index(st))
+            return SnapDecision(True, "door", 1.0, self._next_index(track_id))
 
         return SnapDecision(False, "out_of_gate", 0.0)
-
-    def _door_index(self, st: _TrackState) -> int:
-        """Per-track filename ordinal, shared across every firing path so
-        two snaps can never claim the same ``_main_<N>.jpg``."""
-        return st.fires_committed + st.pipeline_fires + st.door_fires + st.door_approach_fires
 
     def door_is_right(self) -> bool:
         """Whether the door sits on the right of frame (most installs)."""
@@ -809,8 +824,8 @@ class SnapPlanner:
         """Pipeline-mode opportunistic fire while in the usable t-band.
 
         Independent decision path from :meth:`consider`. Designed to be
-        called *after* ``consider()`` on the same frame so trigger
-        crossings retain priority on the snap_index ordering. Returns
+        called *after* ``consider()`` on the same frame, so that a
+        trigger crossing comes first and gets the lower number. Returns
         a ``SnapDecision`` with reason ``"pipeline"`` (fire),
         ``"pipeline_throttled"`` (interval not yet elapsed since last
         pipeline fire for this track), ``"pipeline_budget_exhausted"``
@@ -908,10 +923,7 @@ class SnapPlanner:
 
         st.pipeline_fires += 1
         st.last_pipeline_submit_wall_ms = wall_ms
-        # Filename ordinal spans both pools so trigger and pipeline
-        # captures never collide on a single track's _main_N.jpg path.
-        snap_index = st.fires_committed + st.pipeline_fires
-        return SnapDecision(True, "pipeline", 0.0, snap_index)
+        return SnapDecision(True, "pipeline", 0.0, self._next_index(track_id))
 
     @staticmethod
     def _close_in_band_span(st: _TrackState, wall_ms: float) -> None:
@@ -940,5 +952,6 @@ class SnapPlanner:
         }
 
     def forget(self, track_id: int) -> None:
-        """Drop state for ``track_id``. Call after a track is finalized."""
+        """Drop what ``track_id`` has fired. Call once its track has closed.
+        Its snap numbers stay taken (:meth:`_next_index`)."""
         self._state.pop(track_id, None)
