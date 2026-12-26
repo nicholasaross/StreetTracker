@@ -9,9 +9,9 @@ Each car is classified by how it repeats (``kind``: different-day, same-day
 or one-off) and keeps the pictures of every sighting. The pooling is built
 from two pieces of the per-session aggregator:
 
-* ``build_vehicles`` -- per-session, DVSA-joined, fuzzy-clustered, canonical
-  -only plated vehicles (its ``Vehicle.visits`` carry ``track_id`` +
-  ``best_image``).
+* ``read_cars`` and ``group_cars``, the two halves of ``build_vehicles`` --
+  per-session, DVSA-joined, fuzzy-clustered, canonical-only plated vehicles
+  (their ``Vehicle.visits`` carry ``track_id`` + ``best_image``).
 * ``_cluster_plates_by_similarity`` -- the cross-session canonical mapping so
   a 1-character OCR diff doesn't split one car across two sessions.
 
@@ -22,32 +22,50 @@ On top of that we join the *richer* DVSA fields (``primary_colour`` /
 
 The on-disk ``<session>_vehicles.json`` is deliberately ignored: several were
 written before ``dvsa-label`` ran and carry zero make/model. We always rebuild
-live.
+live, but only the sessions something changed for (:func:`_session_cars`): with
+nothing kept, a rebuild reads every session's files, and that took 20 s of the
+21 s the operator waited for a refresh (2026-12-26, 73 sessions).
 """
 
 from __future__ import annotations
 
 import os
 from collections import Counter
-from collections.abc import Collection
-from dataclasses import asdict, dataclass, field
+from collections.abc import Collection, Iterable, Mapping
+from copy import deepcopy
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from streettracker.analysis.alpr.gate import load_plate_support, plate_gate
-from streettracker.analysis.track_results import load_by_track, load_dvsa_labels
+from streettracker.analysis.alpr.gate import (
+    PlateGate,
+    load_plate_support,
+    plate_gate,
+    plates_with_support,
+)
+from streettracker.analysis.track_results import load_by_track
 from streettracker.analysis.vehicles import (
     FUZZY_RATIO_DEFAULT,
-    Vehicle,
+    SessionCars,
     _cluster_plates_by_similarity,
-    build_vehicles,
+    car_files,
+    group_cars,
     make_distinct_vehicle_checker,
+    read_cars,
 )
+from streettracker.common.filememo import FileMemo, folder_stamp
 from streettracker.common.session_files import SessionFiles
 from streettracker.web.classify import classify_vehicle
 
 
-@dataclass(slots=True)
+def _as_dict(obj: Any) -> dict[str, Any]:
+    """``dataclasses.asdict`` of a slotted dataclass, without its deep copies:
+    for every car and sighting they took 0.5 s of each gallery page, against
+    0.05 s for this (2026-12-26)."""
+    return {name: getattr(obj, name) for name in obj.__slots__}
+
+
+@dataclass(slots=True, frozen=True)
 class ShowcaseImage:
     """One sighting's images, as **existence-checked**, server-relative URLs
     (``/images/<session>/<file>``; the server route maps them back to the
@@ -72,7 +90,7 @@ class ShowcaseImage:
     thumb_small: bool
 
     def to_json_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return _as_dict(self)
 
 
 @dataclass(slots=True)
@@ -130,10 +148,9 @@ class ShowcaseCar:
     images: list[ShowcaseImage] = field(default_factory=list)
 
     def to_json_dict(self) -> dict[str, Any]:
-        d = asdict(self)
-        d["images"] = [
-            im.to_json_dict() if isinstance(im, ShowcaseImage) else im for im in d["images"]
-        ]
+        """The lists and dicts inside are the car's own: read-only."""
+        d = _as_dict(self)
+        d["images"] = [im.to_json_dict() for im in self.images]
         return d
 
 
@@ -163,6 +180,11 @@ def list_session_images(session_dir: Path) -> frozenset[str]:
             return frozenset(e.name for e in entries if e.name.endswith(".jpg") and e.is_file())
     except OSError:
         return frozenset()
+
+
+def _crop_names(prefix: str, track_id: int) -> tuple[str, str]:
+    """A track's two small pictures: its tile and its HQ crop."""
+    return f"{prefix}_{track_id}.jpg", f"{prefix}_{track_id}_hq.jpg"
 
 
 def resolve_image_urls(
@@ -198,8 +220,7 @@ def resolve_image_urls(
     def _url(name: str | None) -> str | None:
         return f"/images/{session}/{name}" if name and _exists(name) else None
 
-    tile = _url(f"{prefix}_{track_id}.jpg")
-    hq = _url(f"{prefix}_{track_id}_hq.jpg")
+    tile, hq = (_url(name) for name in _crop_names(prefix, track_id))
     best = _url(best_image)
     small = (hq or tile) if prefer_hq else (tile or hq)
     return small or best, best or hq or tile, small is not None
@@ -315,7 +336,116 @@ def _apply_operator_merges(pool: dict[str, dict[str, Any]], merge_map: dict[str,
         _merge_pool_rec(tgt_rec, src_rec)
 
 
-def build_showcase(  # noqa: C901
+@dataclass(slots=True, eq=False)
+class _SessionRead:
+    """What the gallery takes from one session's folder."""
+
+    cars: SessionCars
+    cnn_colours: dict[int, str]  # track id -> colour
+    pictures: frozenset[str]  # those on disk, of the ones a card could show
+
+
+@dataclass(slots=True, eq=False)
+class _SessionCar:
+    """One plated car of one session."""
+
+    plate: str
+    plate_conf: float
+    seen: dict[str, Any]  # as :func:`_new_pool_rec`, for this session alone
+
+
+def _read_session(session_dir: Path, gate: PlateGate) -> _SessionRead:
+    """Depends on the session's own folder and on ``gate``, and on nothing
+    else. That is what makes it safe to remember."""
+    cars = read_cars(session_dir, gate, include_unread=False)
+    tids = {visit.track_id for visit in cars.visits}
+    could_show = {read.image for read in cars.reads}
+    for visit in cars.visits:
+        could_show.update(_crop_names(visit.asset_prefix or "vehicle", visit.track_id))
+    return _SessionRead(
+        cars=cars,
+        cnn_colours={
+            tid: str(row["colour"])
+            for tid, row in load_by_track(SessionFiles(session_dir).colour_by_track).items()
+            if tid in tids and row.get("colour")  # confident tracks only
+        },
+        pictures=list_session_images(session_dir) & could_show,
+    )
+
+
+def _group_session(
+    session_dir: Path, read: _SessionRead, supported: frozenset[str], fuzzy_ratio: int | None
+) -> list[_SessionCar]:
+    """The session's plated cars, given which of its plates have support."""
+    out: list[_SessionCar] = []
+    for v in group_cars(read.cars, supported, include_unread=False, fuzzy_ratio=fuzzy_ratio):
+        if v.plate is None:  # never, without the unread ones
+            continue
+        seen = _new_pool_rec()
+        seen["sessions"].add(session_dir.name)
+        # Track every raw plate string folded in (this vehicle's plate + its
+        # within-session fuzzy variants) so the DVSA extras join can match on
+        # any of them.
+        seen["plates"].update((v.plate, *(p for p, _c in v.plate_variants)))
+        if v.make:
+            seen["make"], seen["model"], seen["year"] = v.make, v.model, v.year
+            seen["make_model_source"] = v.make_model_source
+        seen["directions"].update(v.directions)
+        seen["colors"].update(v.colors)
+        seen["parked"].extend(v.parked_episodes)
+        for visit in v.visits:
+            seen["dates"].add(visit.time_start[:10])
+            seen["images"].append(
+                _image_urls(session_dir.parent, session_dir.name, visit, on_disk=read.pictures)
+            )
+            seen["trips"].append(
+                (visit.time_start_unix, visit.time_end_unix, visit.direction, visit.time_start)
+            )
+            colour = read.cnn_colours.get(visit.track_id)
+            if colour:
+                seen["cnn_colors"][colour] += 1
+        out.append(_SessionCar(v.plate, v.plate_conf or 0.0, seen))
+    return out
+
+
+# One session's part of the gallery comes in two steps, and each is remembered
+# until something it was worked out from changes. Reading takes nearly all the
+# time and depends on that session alone. Grouping is quick, and depends too on
+# which of the session's plates the others have read.
+_READ: FileMemo[_SessionRead] = FileMemo()
+_GROUPED: FileMemo[list[_SessionCar]] = FileMemo()
+
+
+def _session_files(session_dir: Path) -> list[Path]:
+    """The files :func:`_read_session` reads. It also asks which pictures are
+    there, which only the folder itself can tell."""
+    return [*car_files(session_dir), SessionFiles(session_dir).colour_by_track]
+
+
+def _session_cars(
+    session_dir: Path, gate: PlateGate, supported: frozenset[str], fuzzy_ratio: int | None
+) -> tuple[_SessionRead, list[_SessionCar]]:
+    """A session's files and its plated cars, remembered: treat both as
+    read-only."""
+    read = _READ.get(
+        str(session_dir),
+        _session_files(session_dir),
+        lambda: _read_session(session_dir, gate),
+        given=(gate, folder_stamp(session_dir)),
+    )
+    # A new session changes the support of many plates. Only the ones this
+    # session needs it for make a difference here.
+    here = frozenset(p for r in read.cars.reads for p in r.needs if p in supported)
+    grouped = _GROUPED.get(
+        str(session_dir),
+        (),
+        lambda: _group_session(session_dir, read, here, fuzzy_ratio),
+        given=(read, here, fuzzy_ratio),
+    )
+    return read, grouped
+
+
+def build_showcase(
     output_root: Path,
     *,
     fuzzy_ratio: int | None = FUZZY_RATIO_DEFAULT,
@@ -329,161 +459,128 @@ def build_showcase(  # noqa: C901
     count desc, then plate) so the gallery's natural order leads with the
     recurring vehicles.
     """
-    sessions = discover_sessions(output_root)
-
-    # (session_name, Vehicle) for every plated vehicle, plus the max OCR
-    # confidence per raw plate string (seeds the cross-session clustering) and
-    # the richer DVSA rows keyed by raw plate.
-    plated: list[tuple[str, str, Vehicle]] = []
-    conf_by_plate: dict[str, float] = {}
-    support_by_plate: Counter = Counter()  # total sightings backing each spelling
-    extras_by_plate: dict[str, dict[str, Any]] = {}
-    colours_by_plate: dict[str, Counter] = {}
-    cnn_by_session: dict[str, dict[int, str]] = {}
     # One plate gate (and its cross-session support) for every session.
     gate = plate_gate()
-    gate_support = load_plate_support(output_root) if gate.needs_support else None
-    for d in sessions:
-        files = SessionFiles(d)
-        cnn_by_session[d.name] = {
-            tid: str(row["colour"])
-            for tid, row in load_by_track(files.colour_by_track).items()
-            if row.get("colour")  # confident tracks only
-        }
-        for v in build_vehicles(d, fuzzy_ratio=fuzzy_ratio, gate=gate, support=gate_support):
-            if v.plate is None:
-                continue
-            plated.append((d.name, v.plate, v))
-            conf_by_plate[v.plate] = max(conf_by_plate.get(v.plate, 0.0), v.plate_conf or 0.0)
-            support_by_plate[v.plate] += v.n_visits
-            colours_by_plate.setdefault(v.plate, Counter()).update(v.colors)
-        # The rows carry the colour, fuel type and engine size too, which the
-        # Vehicle dataclass drops.
-        for plate, row in load_dvsa_labels(files.dvsa_labels).items():
+    support = load_plate_support(output_root) if gate.needs_support else None
+    supported = plates_with_support(gate, support)
+
+    found: list[_SessionCar] = []
+    # The register's rows, for the colour, fuel type and engine size, which
+    # the Vehicle dataclass drops.
+    dvsa_rows: dict[str, dict[str, Any]] = {}
+    for session_dir in discover_sessions(output_root):
+        read, cars = _session_cars(session_dir, gate, supported, fuzzy_ratio)
+        found.extend(cars)
+        for plate, row in read.cars.dvsa_rows.items():
             if isinstance(row, dict):
-                extras_by_plate.setdefault(plate, row)
+                dvsa_rows.setdefault(plate, row)
 
-    # Cross-session canonical map: collapse OCR variants of one physical plate
-    # seen in different sessions (the fuzzy logic build_vehicles uses in one).
-    # The DVSA-distinct veto keeps provably different registered vehicles
-    # (e.g. a red UP and a white GOLF one character apart) on separate cards.
-    # ``support`` (total sightings) is the primary canonical order so the plate
-    # the OCR reads MOST OFTEN anchors the card -- a one-off high-conf misread
-    # can't hijack the label from the real, frequently-read plate.
-    if fuzzy_ratio is not None:
-        canonical = _cluster_plates_by_similarity(
-            list(conf_by_plate.items()),
-            ratio=fuzzy_ratio,
-            is_distinct=make_distinct_vehicle_checker(extras_by_plate, colours_by_plate),
-            support=dict(support_by_plate),
-        )
-    else:
-        canonical = {p: p for p in conf_by_plate}
-
-    # One directory listing per session, taken the first time one of its
-    # sightings needs an image (see list_session_images).
-    images_on_disk: dict[str, frozenset[str]] = {}
-
+    canonical = _canonical_plates(found, dvsa_rows, fuzzy_ratio)
     pool: dict[str, dict[str, Any]] = {}
-    for sname, vplate, v in plated:
-        key = canonical.get(vplate, vplate)
-        rec = pool.setdefault(key, _new_pool_rec())
-        rec["sessions"].add(sname)
-        # Track every raw plate string folded in (canonical + this vehicle's
-        # plate + its within-session fuzzy variants) so the DVSA extras join
-        # can match on any of them.
-        rec["plates"].add(vplate)
-        for pv, _c in v.plate_variants:
-            rec["plates"].add(pv)
-        if v.make and rec["make"] is None:
-            rec["make"], rec["model"], rec["year"], rec["make_model_source"] = (
-                v.make,
-                v.model,
-                v.year,
-                v.make_model_source,
-            )
-        rec["directions"].update(v.directions)
-        rec["colors"].update(v.colors)
-        rec["parked"].extend(v.parked_episodes)
-        sess_cnn = cnn_by_session.get(sname, {})
-        on_disk = images_on_disk.get(sname)
-        if on_disk is None:
-            on_disk = images_on_disk[sname] = list_session_images(output_root / sname)
-        for visit in v.visits:
-            rec["dates"].add(visit.time_start[:10])
-            rec["images"].append(_image_urls(output_root, sname, visit, on_disk=on_disk))
-            rec["trips"].append(
-                (visit.time_start_unix, visit.time_end_unix, visit.direction, visit.time_start)
-            )
-            cc = sess_cnn.get(visit.track_id)
-            if cc:
-                rec["cnn_colors"][cc] += 1
+    for car in found:
+        key = canonical[car.plate]
+        if key not in pool:
+            pool[key] = _new_pool_rec()
+        _merge_pool_rec(pool[key], car.seen)
 
     # Operator plate merges (e.g. SH69NJZ + SK59NJZ -> SK69NJZ) after automatic
     # clustering, for OCR splits fuzzy matching can't safely catch.
     if merge_map:
         _apply_operator_merges(pool, merge_map)
 
-    out: list[ShowcaseCar] = []
-    for plate, rec in pool.items():
-        images = sorted(rec["images"], key=lambda im: im.time)
-        # Card thumbnail: prefer a sighting with a real small crop; otherwise
-        # fall back to the earliest sighting's (possibly 4K) thumb.
-        card_img = next((im for im in images if im.thumb_small), images[0] if images else None)
-        n_visits = len(images)
-        n_dates = len(rec["dates"])
-        kind = "different-day" if n_dates >= 2 else "same-day" if n_visits >= 2 else "one-off"
-        # DVSA extras: the canonical plate's row wins, else the first matching
-        # raw plate among the folded-in strings (checked canonical-first).
-        extras: dict[str, Any] = {}
-        for cand in (plate, *sorted(rec["plates"])):
-            if cand in extras_by_plate:
-                extras = extras_by_plate[cand]
-                break
-        # Make/model/year: prefer the DVSA row of the canonical plate -- the same
-        # source `extras` uses for colour, so make and colour agree and a misread
-        # variant's DVSA row (a different registered car) can't supply the make
-        # (e.g. KV64FYH is a RENAULT CAPTUR, but a variant RV64FYH is a real VW
-        # GOLF). Fall back to the pooled value (e.g. a CNN prediction) only when
-        # no DVSA row backs this card.
-        if extras.get("make"):
-            make, model, year = extras.get("make"), extras.get("model"), extras.get("year")
-            make_source: str | None = "dvsa"
-        else:
-            make, model, year = rec["make"], rec["model"], rec["year"]
-            make_source = rec["make_model_source"]
-        variants = sorted(p for p in rec["plates"] if p != plate)
-        cls = classify_vehicle(rec["trips"], parked_episodes=rec["parked"])
-        out.append(
-            ShowcaseCar(
-                plate=plate,
-                make=make,
-                model=model,
-                year=year,
-                make_model_source=make_source,
-                primary_colour=extras.get("primary_colour") or None,
-                fuel_type=extras.get("fuel_type") or None,
-                engine_size_cc=extras.get("engine_size_cc"),
-                n_visits=n_visits,
-                n_sessions=len(rec["sessions"]),
-                n_dates=n_dates,
-                kind=kind,
-                first_seen=images[0].time if images else "",
-                last_seen=images[-1].time if images else "",
-                thumb=card_img.thumb if card_img else None,
-                directions=dict(rec["directions"]),
-                colors=dict(rec["colors"]),
-                cnn_colour=(rec["cnn_colors"].most_common(1)[0][0] if rec["cnn_colors"] else None),
-                plate_variants=variants,
-                classification=cls.bucket,
-                classification_certainty=cls.certainty,
-                classification_score=cls.score,
-                classification_reason=cls.reason,
-                classification_evidence=cls.evidence,
-                parked_episodes=sorted(rec["parked"], key=lambda e: e.get("first_seen") or ""),
-                images=images,
-            )
-        )
-
+    out = [_showcase_car(plate, rec, dvsa_rows) for plate, rec in pool.items()]
     out.sort(key=lambda c: (_KIND_RANK[c.kind], -c.n_visits, c.plate))
     return out
+
+
+def _canonical_plates(
+    found: Iterable[_SessionCar],
+    dvsa_rows: Mapping[str, Mapping[str, Any]],
+    fuzzy_ratio: int | None,
+) -> dict[str, str]:
+    """Cross-session canonical map: collapse OCR variants of one physical plate
+    seen in different sessions (the fuzzy logic ``group_cars`` uses in one).
+
+    The DVSA-distinct veto keeps provably different registered vehicles
+    (e.g. a red UP and a white GOLF one character apart) on separate cards.
+    ``support`` (total sightings) is the primary canonical order so the plate
+    the OCR reads MOST OFTEN anchors the card -- a one-off high-conf misread
+    can't hijack the label from the real, frequently-read plate.
+    """
+    conf_by_plate: dict[str, float] = {}
+    support_by_plate: Counter[str] = Counter()  # total sightings backing each spelling
+    colours_by_plate: dict[str, Counter[str]] = {}
+    for car in found:
+        conf_by_plate[car.plate] = max(conf_by_plate.get(car.plate, 0.0), car.plate_conf)
+        support_by_plate[car.plate] += len(car.seen["images"])
+        colours_by_plate.setdefault(car.plate, Counter()).update(car.seen["colors"])
+    if fuzzy_ratio is None:
+        return {p: p for p in conf_by_plate}
+    return _cluster_plates_by_similarity(
+        list(conf_by_plate.items()),
+        ratio=fuzzy_ratio,
+        is_distinct=make_distinct_vehicle_checker(dvsa_rows, colours_by_plate),
+        support=dict(support_by_plate),
+    )
+
+
+def _showcase_car(
+    plate: str, rec: dict[str, Any], dvsa_rows: Mapping[str, Mapping[str, Any]]
+) -> ShowcaseCar:
+    """The card of one pooled car."""
+    images = sorted(rec["images"], key=lambda im: im.time)
+    # Card thumbnail: prefer a sighting with a real small crop; otherwise
+    # fall back to the earliest sighting's (possibly 4K) thumb.
+    card_img = next((im for im in images if im.thumb_small), images[0] if images else None)
+    n_visits = len(images)
+    n_dates = len(rec["dates"])
+    kind = "different-day" if n_dates >= 2 else "same-day" if n_visits >= 2 else "one-off"
+    # DVSA extras: the canonical plate's row wins, else the first matching
+    # raw plate among the folded-in strings (checked canonical-first).
+    extras: Mapping[str, Any] = {}
+    for cand in (plate, *sorted(rec["plates"])):
+        if cand in dvsa_rows:
+            extras = dvsa_rows[cand]
+            break
+    # Make/model/year: prefer the DVSA row of the canonical plate -- the same
+    # source `extras` uses for colour, so make and colour agree and a misread
+    # variant's DVSA row (a different registered car) can't supply the make
+    # (e.g. KV64FYH is a RENAULT CAPTUR, but a variant RV64FYH is a real VW
+    # GOLF). Fall back to the pooled value (e.g. a CNN prediction) only when
+    # no DVSA row backs this card.
+    if extras.get("make"):
+        make, model, year = extras.get("make"), extras.get("model"), extras.get("year")
+        make_source: str | None = "dvsa"
+    else:
+        make, model, year = rec["make"], rec["model"], rec["year"]
+        make_source = rec["make_model_source"]
+    cls = classify_vehicle(rec["trips"], parked_episodes=rec["parked"])
+    return ShowcaseCar(
+        plate=plate,
+        make=make,
+        model=model,
+        year=year,
+        make_model_source=make_source,
+        primary_colour=extras.get("primary_colour") or None,
+        fuel_type=extras.get("fuel_type") or None,
+        engine_size_cc=extras.get("engine_size_cc"),
+        n_visits=n_visits,
+        n_sessions=len(rec["sessions"]),
+        n_dates=n_dates,
+        kind=kind,
+        first_seen=images[0].time if images else "",
+        last_seen=images[-1].time if images else "",
+        thumb=card_img.thumb if card_img else None,
+        directions=dict(rec["directions"]),
+        colors=dict(rec["colors"]),
+        cnn_colour=(rec["cnn_colors"].most_common(1)[0][0] if rec["cnn_colors"] else None),
+        plate_variants=sorted(p for p in rec["plates"] if p != plate),
+        classification=cls.bucket,
+        classification_certainty=cls.certainty,
+        classification_score=cls.score,
+        classification_reason=cls.reason,
+        classification_evidence=cls.evidence,
+        # Copies: the episodes belong to the remembered sessions.
+        parked_episodes=deepcopy(sorted(rec["parked"], key=lambda e: e.get("first_seen") or "")),
+        images=images,
+    )

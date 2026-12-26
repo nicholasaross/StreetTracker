@@ -594,10 +594,11 @@ def promote_steps(ctx: PlaybookContext, run_name: str | None = None) -> list[Ste
     ]
 
 
-# /api/refresh rebuilds every session's vehicle aggregation, so it can take well
-# over a minute on a large output root (~45s observed at ~4.5k cars). The old 30s
-# cap timed out — and aiohttp's timeout raises an empty-str TimeoutError, which
-# surfaced as the unhelpful "not reachable (  )".
+# /api/refresh reads again every session whose files changed, which after a
+# reinfer is all of them (about 30 s for 73 sessions, 2026-12-26), and competes
+# with the panel's jobs for the disk. The old 30s cap timed out — and aiohttp's
+# timeout raises an empty-str TimeoutError, which surfaced as the unhelpful
+# "not reachable (  )".
 SHOWCASE_REFRESH_TIMEOUT_S = 300
 
 

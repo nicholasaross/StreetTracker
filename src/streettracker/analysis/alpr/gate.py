@@ -205,10 +205,34 @@ def read_passes(
     """Gate one read dict (a rollup best read or a per-image read).
     ``n_agree`` defaults to the read's own ``n_agree`` field (rollups since
     2026-10-04; absent = 0)."""
-    plate = str(read.get("ocr_text") or "").replace(" ", "").upper()
     agree = int(read.get("n_agree") or 0) if n_agree is None else n_agree
     return gate.passes(
         read.get("ocr_conf"),
         n_agree=agree,
-        support=(support or {}).get(plate, 0),
+        support=(support or {}).get(_plate_of(read), 0),
     )
+
+
+def _plate_of(read: Mapping[str, Any]) -> str:
+    """The read's plate as the support counts are keyed."""
+    return str(read.get("ocr_text") or "").replace(" ", "").upper()
+
+
+# :func:`read_passes` in two steps. The first looks only at the read, so its
+# answer holds for as long as the session's own files do. The second asks the
+# other sessions, and has to be asked again whenever one of them changes.
+
+
+def support_needed(gate: PlateGate, read: Mapping[str, Any]) -> tuple[str, ...] | None:
+    """The plates that need support (:func:`plates_with_support`) for ``read``
+    to pass ``gate``. Empty when it passes without; ``None`` when no support
+    would let it."""
+    if read_passes(gate, read, None):
+        return ()
+    plate = _plate_of(read)
+    return (plate,) if read_passes(gate, read, {plate: gate.min_support}) else None
+
+
+def plates_with_support(gate: PlateGate, support: Mapping[str, int] | None) -> frozenset[str]:
+    """The plates that are the best read of as many tracks as ``gate`` asks."""
+    return frozenset(plate for plate, n in (support or {}).items() if n >= gate.min_support)
