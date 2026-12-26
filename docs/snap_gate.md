@@ -1,11 +1,12 @@
 # Snap gate: geometry, artefacts and procedures
 
 The live geometry table, the files in `.claude/` that define the scene, how to move a trigger
-or re-sketch the road, and the planner's modes. [`CLAUDE.md`](../CLAUDE.md#snap-gate-road-polygon--axis-triggers)
+or re-sketch the road, and how the planner decides. [`CLAUDE.md`](../CLAUDE.md#snap-gate-road-polygon--axis-triggers)
 keeps the live config block, the rules for editing it and how pipeline mode works. The
 reasons behind each value are in [`history/anpr_tuning.md`](history/anpr_tuning.md).
 
-Moved from `CLAUDE.md` on 2026-11-11 with the text unchanged.
+Moved from `CLAUDE.md` on 2026-11-11 with the text unchanged. The last section was rewritten on
+2026-12-26, when the planner's old modes went.
 
 ## Live geometry (current values)
 
@@ -98,11 +99,23 @@ For schema-additive changes (new key in `SnapGateSpec`), see
    iterate with operator until approved. Continue from "Adjusting"
    step 3.
 
-## Live planner behaviour
+## How the planner decides
 
-| `SnapPlannerConfig.road_gate`                       | Mode                        | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| --------------------------------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `None`, `right_half_only=True`                      | Right-half zone-thirds      | Pre-polygon fallback. Not used live.                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `None`, `right_half_only=False`                     | Legacy peak/decay           | Benchmark only.                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `RoadGateConfig(...)` w/ `pipeline_interval_ms = 0` | Road polygon + trigger-only | Crossing semantics: each frame compares bbox-centre's t' with previous frame's; a not-yet-fired trigger between them fires _if its direction tag matches the motion sign_. After a fire, `prev_t_prime` advances to the trigger's t' so subsequent triggers in the same motion remain detectable one-per-frame. Asymmetric triggers let R→L and L→R each have their own early-capture trigger without one direction consuming the other's. |
-| `RoadGateConfig(...)` w/ `pipeline_interval_ms > 0` | + pipeline mode             | **Live deployment since 2026-05-23.** Trigger crossings as above. _Additionally_, while a track sits inside `t_usable`, fire a snap every `pipeline_interval_ms` (or per-direction override), capped at `pipeline_max_per_track`. Pipeline fires share `max_concurrent` with trigger fires; dominate by ~10×. See `consider_pipeline` in `snap_planner.py`.                                                                                |
+`SnapPlanner` (`device/snap_planner.py`) takes a track's snaps on three paths. Each has its own
+budget; `max_concurrent` limits the snaps in flight across all of them.
+
+- **Triggers** (`consider`). Each frame compares the t' of the box centre with the previous frame's. A
+  trigger lying between the two fires if it hasn't fired for this track yet and its direction tag
+  matches the motion. The remembered t' then moves on to that trigger, not to the box, so when one
+  step jumps several of them the rest still fire, one at a time, each after the cooldown
+  (`post_fire_cooldown_frames`). The direction tags give R→L and L→R an early trigger each, without one
+  using up the other's. The box must cover `area_threshold_frac` of the frame.
+- **Pipeline** (`consider_pipeline`; **live since 2026-05-23**). While a track is inside its band, a snap
+  every `pipeline_interval_ms`, or the direction's own interval, up to `pipeline_max_per_track`. It takes
+  about ten times as many snaps as the triggers do. `pipeline_interval_ms: 0` turns it off.
+- **Door zone** (`consider_door`). For a person at the door or walking up to it. The door lies outside
+  the road polygon, so this path needs no road gate, only `configs/door_zone.json`.
+
+Without a road gate (no `snapshot.snap_gate` in `camera.json`) only the door path fires. Until
+2026-12-26 the planner had two older modes for that case, right half and peak/decay
+([why they went](history/project.md#old-tools-retired-2026-12-26)).

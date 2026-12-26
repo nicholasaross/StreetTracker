@@ -1002,3 +1002,65 @@ before comparing two versions of `alpr-run`.
 **Found, and left alone.** The pattern `*_events.jsonl` also matches `_ir_events.jsonl`. In a session with an
 IR log and no events log, `dvsa-apply` and `recolor` would replace `_data.json` with the IR rows. All 71
 sessions here have their events log.
+
+## Old tools retired (2026-12-26)
+
+Item 9 of the December review: six tools and modes that nothing used any more. `src/` is about 2,600 lines
+shorter and the tests about 1,460. What the remaining commands print and write is the same as before.
+
+| What went | Lines of `src/` | Why | What does the job now |
+| --- | --- | --- | --- |
+| `alpr-label`, `alpr-score`, `alpr-report` | 927 | No session held any of their files | the audit set (`.claude/audit_e12.py`) |
+| `makemodel-train`, the CompCars trainer | 559 | Its model scored 98.8 % on CompCars and about 1 % on this street | `makemodel-train-uk` |
+| `recolor`, `debug-color` | 363 | They worked on the colour vote (`color`), which nothing should use; `recolor` also rewrote the records | `colour` |
+| Two old snap modes: right half, and peak/decay | 306 | The road polygon replaced them | `snapshot.snap_gate` |
+| `vehicles --across` | 229 | Last run on 1 June | the showcase, which merges all sessions live |
+| The second plate reader (YOLOv8 + EasyOCR): `alpr-run --pipeline bespoke` and `--ablation` | 218 | It added no useful reads | `alpr-run` |
+
+**To get something back**, take it from the last commit that had it, `e96a7b5`: `git show e96a7b5:<path>`. That
+includes the second reader's weights, `src/streettracker/analysis/alpr/models/license_plate_detector.pt`
+(6 MB).
+
+**What changes in use:**
+
+- **Six keys under `snapshot` in `camera.json` are refused**: `max_snaps_per_track`, `refire_growth_factor`,
+  `decay_ratio`, `plateau_frames`, `max_wait_frames` and `exit_margin_frac`. The Orin's file held the first two,
+  at their default values. They were taken out on 2026-12-26 at 18:06 GMT, before this code went there and
+  without a restart: the code then running read the same settings from the file before and after. The
+  backup is `camera.json.bak.20261226T180607Z`. Every older backup still has them.
+- **Without a `snap_gate` no vehicle is photographed**, and the runtime warns as it starts. It used to fall
+  back to an old mode.
+- **No snap is taken as a track ends.** The old code could take a last one there for a vehicle that had none.
+  With the live settings it never did.
+- `alpr-run` needs no `--pipeline`. It still accepts `--pipeline preferred`, because a panel started before
+  the change passes it.
+- `makemodel` refuses a checkpoint that isn't one of ours (`... is not a UK make model`).
+- EasyOCR and nine packages it needed leave the PC with the next `uv sync --extra alpr --extra dev`. Stop the
+  panel and the showcase first.
+
+**How old and new were compared.** On copies, with both versions side by side:
+
+| What ran | On | Result |
+| --- | --- | --- |
+| the snap planner, every decision of its three paths | the 110,125 tracks recorded since 4 October, with the live gate; about 19,000 of them with two other gates; 152,306 made-up ones. 28 million frames | the same |
+| a live session, with a stand-in camera answering the snaps | 42 s of recorded traffic, 12 tracks | the same 48 decisions to snap in the same order, the same 41 pictures |
+| `batch` | 80 s of daylight video, 8 tracks kept | the same |
+| `alpr-run`, `alpr-rescore`, `alpr-colour`, `dvsa-label`, `dvsa-apply`, `vehicles` | 150 snaps | the same, but for one character's probability (by 0.0001), which the old code also changes between two runs of its own |
+| `classify`, `makemodel --only-changed`, `bodytype` | 313 snaps | byte for byte the same |
+| a corpus build, a small training run and `makemodel-compare` | that session | the same, the trained weights included |
+| `vehicles`, with and without fuzzy matching | 9 sessions | byte for byte the same |
+
+`dvsa-label` was given a stand-in for the register, so it looked nothing up. Sixteen faults planted in the
+planner and the runtime were each caught by a test.
+
+**Left alone, because they are data.** 16 early sessions hold the second reader's crops
+(`alpr_crops/bespoke/`, 42,556 files, 347 MB), and the output root a `cross_session_repeats.json` from 1 June.
+Nothing reads either.
+
+**Found, and not fixed: some 4K snaps of people are overwritten.** It is older than this work. A track's
+snaps are numbered from 1, and the number is part of the file name. The door path counts every snap of the
+track. The trigger and pipeline paths leave the door's out (`SnapPlanner.consider`, `consider_pipeline`), so
+once a person has door snaps, their next road snaps use the same numbers again. The snapshotter writes over
+the file, and the record keeps the later time. Of the 35,323 people with 4K snaps since 4 October, 6,897
+(19.5 %) have a number that was taken again, against 49 of 64,514 vehicles. That is a minimum: when the highest
+number is the one taken again, the record doesn't show it. The fix is one count for all three paths.
