@@ -22,7 +22,8 @@ from streettracker.analysis.alpr.metrics import (
     per_pipeline_read_rate,
     per_track_best_of_n,
 )
-from streettracker.common.fileio import atomic_write_text
+from streettracker.common.fileio import atomic_write_text, require_json
+from streettracker.common.session_files import SessionFiles, existing_file
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -38,26 +39,19 @@ def main(argv: list[str] | None = None) -> int:
         print(f"not a directory: {session_dir}", file=sys.stderr)
         return 2
 
-    label = session_dir.name
-    alpr_path = session_dir / f"{label}_alpr.json"
-    if not alpr_path.exists():
-        cands = list(session_dir.glob("*_alpr.json"))
-        if not cands:
-            print(
-                f"no *_alpr.json in {session_dir}; run `streettracker alpr-run` first",
-                file=sys.stderr,
-            )
-            return 1
-        alpr_path = cands[0]
-    records = json.loads(alpr_path.read_text(encoding="utf-8"))
-
-    labels_path = session_dir / f"{label}_alpr_labels.json"
-    labels: dict[str, dict] = {}
-    if labels_path.exists():
-        labels = json.loads(labels_path.read_text(encoding="utf-8"))
+    files = SessionFiles(session_dir)
+    alpr_path = existing_file(files.alpr)
+    if alpr_path is None:
+        print(
+            f"no *_alpr.json in {session_dir}; run `streettracker alpr-run` first",
+            file=sys.stderr,
+        )
+        return 1
+    records = require_json(alpr_path)
+    labels: dict[str, dict] = require_json(files.alpr_labels) if files.alpr_labels.exists() else {}
 
     scores = {
-        "session": session_dir.name,
+        "session": files.label,
         "n_records": len(records),
         "n_labels": len(labels),
         "detection_rate": per_pipeline_detection_rate(records),
@@ -68,9 +62,8 @@ def main(argv: list[str] | None = None) -> int:
         "char_confusions": char_confusion_table(records, labels) if labels else {},
     }
 
-    out_path = session_dir / f"{label}_alpr_scores.json"
-    atomic_write_text(out_path, json.dumps(scores, indent=2))
-    print(f"[alpr-score] wrote {out_path}")
+    atomic_write_text(files.alpr_scores, json.dumps(scores, indent=2))
+    print(f"[alpr-score] wrote {files.alpr_scores}")
 
     _print_summary(scores)
     return 0

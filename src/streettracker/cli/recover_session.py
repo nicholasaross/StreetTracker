@@ -14,6 +14,7 @@ import argparse
 from pathlib import Path
 
 from streettracker.common.recover import needs_recovery, recover_session
+from streettracker.common.session_files import SessionFiles
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -26,13 +27,10 @@ def main(argv: list[str] | None = None) -> int:
 
     rc = 0
     for session_dir in args.session_dirs:
-        label = session_dir.name
+        files = SessionFiles(session_dir)
+        label = files.label
         if not needs_recovery(session_dir):
-            reason = (
-                "already has _data.json"
-                if (session_dir / f"{label}_data.json").exists()
-                else "has no _events.jsonl"
-            )
+            reason = "already has _data.json" if files.data.exists() else "has no _events.jsonl"
             print(f"[recover] {label}: nothing to do ({reason})")
             continue
         try:

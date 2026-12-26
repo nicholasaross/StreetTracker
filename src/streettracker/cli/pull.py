@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from streettracker.common.recover import needs_recovery, recover_session
+from streettracker.common.session_files import SessionFiles
 
 DEFAULT_HOST = "orin"
 DEFAULT_USER = "streettracker"
@@ -694,7 +695,7 @@ def main(argv: list[str] | None = None) -> int:
         if not args.crops_only:
             recover_if_crashed(args.host, args.user, key, session, landed)
         print(f"[pull] done -> {landed}")
-        html = landed / f"{session}_summary.html"
+        html = SessionFiles(landed).summary_html
         if html.exists():
             url = str(html).replace("\\", "/")
             print(f"[pull] open:   file:///{url}")
