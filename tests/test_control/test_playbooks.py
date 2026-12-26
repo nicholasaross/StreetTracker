@@ -276,7 +276,12 @@ def test_enrich_steps_chain() -> None:
         "classify",  # make, body type and colour, in one pass
         "people",
     ]
-    assert "--ghost-mask" in steps[0].job.args  # type: ignore[union-attr]
+    assert steps[0].job.args == [  # type: ignore[union-attr]
+        "output/session_x",
+        "--pre-crop",
+        "--ghost-mask",
+        ".claude/ghost_mask.json",
+    ]
 
 
 def test_build_playbook_enrich(tmp_path: Path) -> None:

@@ -1,6 +1,6 @@
 """Lightweight tests for the ALPR CLI wrappers.
 
-These avoid pulling in torch / EasyOCR by exercising:
+These avoid pulling in torch / the plate models by exercising:
 - the top-level dispatcher's routing into each ALPR subcommand
 - the snap-discovery and per-track rollup helpers in ``cli.alpr_run``
 """
@@ -56,7 +56,7 @@ def test_discover_snaps_filters_to_vehicle(tmp_path: Path) -> None:
 def test_rollup_by_track_picks_highest_confidence_per_pipeline() -> None:
     records = [
         {
-            "pipeline": "bespoke",
+            "pipeline": "other",
             "track_id": 1,
             "snap_index": 1,
             "image": "a.jpg",
@@ -66,7 +66,7 @@ def test_rollup_by_track_picks_highest_confidence_per_pipeline() -> None:
             "canonical_uk_shape": False,
         },
         {
-            "pipeline": "bespoke",
+            "pipeline": "other",
             "track_id": 1,
             "snap_index": 2,
             "image": "b.jpg",
@@ -89,7 +89,7 @@ def test_rollup_by_track_picks_highest_confidence_per_pipeline() -> None:
         },
         # Records with no OCR are skipped entirely
         {
-            "pipeline": "bespoke",
+            "pipeline": "other",
             "track_id": 2,
             "snap_index": 1,
             "image": "c.jpg",
@@ -102,17 +102,17 @@ def test_rollup_by_track_picks_highest_confidence_per_pipeline() -> None:
     rollup = alpr_run._rollup_by_track(records)
     by_tid = {t["track_id"]: t for t in rollup["tracks"]}
     assert 1 in by_tid
-    assert by_tid[1]["best_bespoke"]["ocr_conf"] == 0.7
-    assert by_tid[1]["best_bespoke"]["ocr_text"] == "ABC2"
+    assert by_tid[1]["best_other"]["ocr_conf"] == 0.7
+    assert by_tid[1]["best_other"]["ocr_text"] == "ABC2"
     # The canonical_uk_shape annotation forwards from per-image records
     # into the per-track rollup -- downstream consumers (vehicles.py,
     # dvsa-label) read it without re-running the regex.
-    assert by_tid[1]["best_bespoke"]["canonical_uk_shape"] is False
+    assert by_tid[1]["best_other"]["canonical_uk_shape"] is False
     assert by_tid[1]["best_preferred"]["ocr_text"] == "AB12CDE"
     assert by_tid[1]["best_preferred"]["canonical_uk_shape"] is True
     # Per-character probabilities ride along for auditing the confidence.
     assert by_tid[1]["best_preferred"]["ocr_char_probs"][2] == 0.95
-    assert by_tid[1]["best_bespoke"]["ocr_char_probs"] is None
+    assert by_tid[1]["best_other"]["ocr_char_probs"] is None
     # Track 2 had no OCR at all — should not appear
     assert 2 not in by_tid
 

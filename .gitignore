@@ -32,7 +32,6 @@ StreetTracker_ControlPanel.pptx
 # makemodel_b0.meta.json sidecar for which release/model is in production).
 !src/streettracker/analysis/makemodel/models/bodytype_b0.pt
 !src/streettracker/analysis/makemodel/models/colour_b0.pt
-!src/streettracker/analysis/alpr/models/license_plate_detector.pt
 *.weights
 output/
 # make/model CNN training runs (checkpoints, history.json, logs)

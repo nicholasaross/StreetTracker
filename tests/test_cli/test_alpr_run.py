@@ -7,7 +7,7 @@ filter, the plate-colour check, the per-track rollup, the files written) and
 only the two models replaced: a detector that returns the plate box painted
 into each snap, and a recogniser that returns that snap's scripted text.
 
-Also covered: which detector and recogniser ``_build_pipelines`` wires up for
+Also covered: which detector and recogniser ``_build_pipeline`` wires up for
 each flag combination, and the small loaders around ``main()``.
 """
 
@@ -24,7 +24,6 @@ import numpy as np
 import pytest
 
 from streettracker.analysis import snap_assets
-from streettracker.analysis.alpr import bespoke as bespoke_mod
 from streettracker.analysis.alpr import preferred as preferred_mod
 from streettracker.analysis.alpr.base import PlateDetection, PlateRead
 from streettracker.analysis.alpr.fullframe import TrajectoryCropDetector
@@ -180,13 +179,13 @@ def session(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def models(monkeypatch: pytest.MonkeyPatch) -> _SceneModels:
-    """Make ``alpr-run`` build one pipeline, "preferred", from the stubs."""
+    """Make ``alpr-run`` build its pipeline from the stubs."""
     scene = _SceneModels()
 
-    def build(args: Any) -> list[PipelineRunner]:
-        return [PipelineRunner("preferred", scene, scene, plate_pad_frac=args.plate_pad_frac)]
+    def build(args: Any) -> PipelineRunner:
+        return PipelineRunner("preferred", scene, scene, plate_pad_frac=args.plate_pad_frac)
 
-    monkeypatch.setattr(alpr_run, "_build_pipelines", build)
+    monkeypatch.setattr(alpr_run, "_build_pipeline", build)
     return scene
 
 
@@ -405,45 +404,6 @@ def test_run_without_the_colour_check_keeps_the_other_cars_plate(
     assert "plate_colour" not in _load(session, "static_plates")
 
 
-def test_run_checks_colour_on_the_preferred_pipeline_only(
-    session: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    scene = _SceneModels()
-    monkeypatch.setattr(
-        alpr_run, "_build_pipelines", lambda args: [PipelineRunner("bespoke", scene, scene)]
-    )
-    assert alpr_run.main([str(session)]) == 0
-    records = _load(session, "alpr")
-    assert {record["pipeline"] for record in records} == {"bespoke"}
-    assert not any("plate_colour" in record for record in records)
-    assert (session / "alpr_crops" / "bespoke" / "vehicle_1_main_1.jpg").is_file()
-    tracks = {track["track_id"]: track for track in _load(session, "alpr_by_track")["tracks"]}
-    assert tracks[2]["best_bespoke"]["ocr_text"] == "XY99ZZZ"
-
-
-def test_run_with_two_pipelines_records_each_snap_twice(
-    session: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    scene = _SceneModels()
-    monkeypatch.setattr(
-        alpr_run,
-        "_build_pipelines",
-        lambda args: [
-            PipelineRunner("bespoke", scene, scene),
-            PipelineRunner("preferred", scene, scene),
-        ],
-    )
-    assert alpr_run.main([str(session)]) == 0
-    records = _load(session, "alpr")
-    assert [record["pipeline"] for record in records] == ["bespoke"] * _N_SNAPS + [
-        "preferred"
-    ] * _N_SNAPS
-    track = _load(session, "alpr_by_track")["tracks"][0]
-    assert {"best_bespoke", "best_preferred", "consensus_bespoke", "consensus_preferred"} <= set(
-        track
-    )
-
-
 # ----------------------------------------------------------------------
 # What it prints. The control panel reads these lines.
 
@@ -551,27 +511,18 @@ def test_run_refuses_a_path_that_is_not_a_directory(
 def test_run_refuses_a_session_with_no_vehicle_snaps(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def must_not_build(args: Any) -> list[PipelineRunner]:
+    def must_not_build(args: Any) -> PipelineRunner:
         raise AssertionError("models were loaded for a session with nothing to read")
 
-    monkeypatch.setattr(alpr_run, "_build_pipelines", must_not_build)
+    monkeypatch.setattr(alpr_run, "_build_pipeline", must_not_build)
     (tmp_path / "person_1_main_1.jpg").write_bytes(b"x")
     assert alpr_run.main([str(tmp_path)]) == 1
     assert "no vehicle_*_main_*.jpg snaps" in capsys.readouterr().err
 
 
-def test_run_refuses_when_no_pipeline_is_selected(
-    session: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    monkeypatch.setattr(alpr_run, "_build_pipelines", lambda args: [])
-    assert alpr_run.main([str(session)]) == 2
-    assert "no pipelines selected" in capsys.readouterr().err
-    assert not (session / "session_scene_alpr.json").exists()
-
-
 # ----------------------------------------------------------------------
-# _build_pipelines: which detector and recogniser each flag combination gets.
-# The four model classes load weights when built, so they are replaced; the
+# _build_pipeline: which detector and recogniser each flag combination gets.
+# The two model classes load weights when built, so they are replaced; the
 # crop wrappers load theirs on first use and are the real ones.
 
 
@@ -579,14 +530,6 @@ class _Model:
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self.args = args
         self.kwargs = kwargs
-
-
-class _BespokeDetector(_Model):
-    name = "bespoke"
-
-
-class _EasyOcr(_Model):
-    name = "easyocr"
 
 
 class _OimDetector(_Model):
@@ -599,8 +542,6 @@ class _FastOcr(_Model):
 
 @pytest.fixture
 def stub_models(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(bespoke_mod, "BespokeDetector", _BespokeDetector)
-    monkeypatch.setattr(bespoke_mod, "EasyOcrRecognizer", _EasyOcr)
     monkeypatch.setattr(preferred_mod, "OpenImageModelsDetector", _OimDetector)
     monkeypatch.setattr(preferred_mod, "FastPlateOcrRecognizer", _FastOcr)
 
@@ -615,11 +556,11 @@ def road_polygon(tmp_path: Path) -> Path:
     return path
 
 
-def _build(*flags: str, road_polygon: Path | None = None) -> list[PipelineRunner]:
+def _build(*flags: str, road_polygon: Path | None = None) -> PipelineRunner:
     argv = ["some_session", *flags]
     if road_polygon is not None:
         argv += ["--road-polygon", str(road_polygon)]
-    return alpr_run._build_pipelines(alpr_run._build_parser().parse_args(argv))
+    return alpr_run._build_pipeline(alpr_run._build_parser().parse_args(argv))
 
 
 def _parts(runner: PipelineRunner) -> tuple[Any, Any]:
@@ -627,14 +568,13 @@ def _parts(runner: PipelineRunner) -> tuple[Any, Any]:
 
 
 @pytest.mark.usefixtures("stub_models")
-def test_preferred_pipeline_defaults_to_the_fullframe_crop(road_polygon: Path) -> None:
-    (runner,) = _build("--pipeline", "preferred", road_polygon=road_polygon)
+def test_the_fullframe_crop_is_the_default(road_polygon: Path) -> None:
+    runner = _build(road_polygon=road_polygon)
     detector, recognizer = _parts(runner)
     assert runner.name == "preferred"
     assert runner._plate_pad_frac == 0.10
 
     assert isinstance(detector, TrajectoryCropDetector)
-    assert detector.name == "fullframe-preferred"
     assert detector._vehicle_model_spec == "yolov8m.pt"
     assert detector._poly_frac == [(0.1, 0.5), (0.9, 0.5), (0.9, 0.9), (0.1, 0.9)]
     assert isinstance(detector._plate_detector, _OimDetector)
@@ -648,16 +588,14 @@ def test_preferred_pipeline_defaults_to_the_fullframe_crop(road_polygon: Path) -
 def test_fullframe_runs_without_a_road_polygon_file(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    (runner,) = _build("--pipeline", "preferred", road_polygon=tmp_path / "missing.json")
+    runner = _build(road_polygon=tmp_path / "missing.json")
     assert runner._detector._poly_frac is None
     assert "runs without the on-road filter" in capsys.readouterr().err
 
 
 @pytest.mark.usefixtures("stub_models")
 def test_model_names_and_padding_come_from_the_flags(road_polygon: Path) -> None:
-    (runner,) = _build(
-        "--pipeline",
-        "preferred",
+    runner = _build(
         "--detector-model",
         "some-detector",
         "--ocr-model",
@@ -677,99 +615,35 @@ def test_model_names_and_padding_come_from_the_flags(road_polygon: Path) -> None
 
 @pytest.mark.usefixtures("stub_models")
 def test_hint_crop_mode_uses_the_plate_detector_directly() -> None:
-    (runner,) = _build("--pipeline", "preferred", "--crop-mode", "hint")
+    runner = _build("--crop-mode", "hint")
     assert isinstance(runner._detector, _OimDetector)
 
 
 @pytest.mark.usefixtures("stub_models")
 def test_hint_crop_mode_with_pre_crop_wraps_the_detector() -> None:
-    (runner,) = _build("--pipeline", "preferred", "--crop-mode", "hint", "--pre-crop")
+    runner = _build("--crop-mode", "hint", "--pre-crop")
     detector = runner._detector
     assert isinstance(detector, PreCropDetector)
-    assert detector.name == "precrop-preferred"
     assert detector._vehicle_model_spec == "yolov8n.pt"
     assert isinstance(detector._plate_detector, _OimDetector)
     # The default hint is a motion window, so vehicles are found inside it.
     assert detector._vehicle_stage_in_hint is True
 
-    (runner,) = _build(
-        "--pipeline", "preferred", "--crop-mode", "hint", "--pre-crop", "--hint-lookahead", "0"
-    )
+    runner = _build("--crop-mode", "hint", "--pre-crop", "--hint-lookahead", "0")
     assert runner._detector._vehicle_stage_in_hint is False
 
 
-@pytest.mark.usefixtures("stub_models")
-def test_default_selection_builds_both_pipelines(road_polygon: Path) -> None:
-    runners = _build(road_polygon=road_polygon)
-    assert [runner.name for runner in runners] == ["bespoke", "preferred"]
-    bespoke, preferred = runners
-    assert bespoke._detector.name == "fullframe-bespoke"
-    assert isinstance(bespoke._detector._plate_detector, _BespokeDetector)
-    assert isinstance(bespoke._recognizer, _EasyOcr)
-    assert bespoke._recognizer.kwargs == {"use_gpu": False}
-    assert isinstance(preferred._recognizer, _FastOcr)
+def test_an_older_command_line_still_runs(session: Path, models: _SceneModels) -> None:
+    """``--pipeline preferred`` was the panel's way of leaving out a second
+    pipeline. A panel that hasn't been restarted since still passes it."""
+    assert alpr_run.main([str(session), "--pipeline", "preferred"]) == 0
+    assert {record["pipeline"] for record in _load(session, "alpr")} == {"preferred"}
 
 
-@pytest.mark.usefixtures("stub_models")
-def test_bespoke_alone_loads_no_preferred_models(
-    monkeypatch: pytest.MonkeyPatch, road_polygon: Path
-) -> None:
-    def must_not_load(*args: Any, **kwargs: Any) -> None:
-        raise AssertionError("the preferred models were loaded for --pipeline bespoke")
-
-    monkeypatch.setattr(preferred_mod, "OpenImageModelsDetector", must_not_load)
-    monkeypatch.setattr(preferred_mod, "FastPlateOcrRecognizer", must_not_load)
-    (runner,) = _build("--pipeline", "bespoke", "--gpu", road_polygon=road_polygon)
-    assert runner.name == "bespoke"
-    assert runner._recognizer.kwargs == {"use_gpu": True}
-
-
-@pytest.mark.usefixtures("stub_models")
-def test_preferred_alone_loads_no_bespoke_models(
-    monkeypatch: pytest.MonkeyPatch, road_polygon: Path
-) -> None:
-    def must_not_load(*args: Any, **kwargs: Any) -> None:
-        raise AssertionError("the bespoke models were loaded for --pipeline preferred")
-
-    monkeypatch.setattr(bespoke_mod, "BespokeDetector", must_not_load)
-    monkeypatch.setattr(bespoke_mod, "EasyOcrRecognizer", must_not_load)
-    (runner,) = _build("--pipeline", "preferred", road_polygon=road_polygon)
-    assert runner.name == "preferred"
-
-
-@pytest.mark.usefixtures("stub_models")
-def test_ablation_pairs_the_bespoke_detector_with_the_fast_ocr(road_polygon: Path) -> None:
-    runners = _build("--ablation", road_polygon=road_polygon)
-    assert [runner.name for runner in runners] == [
-        "bespoke",
-        "preferred",
-        "ablation_bespokedet_fastocr",
-    ]
-    bespoke, _preferred, ablation = runners
-    assert ablation._detector.name == "fullframe-ablation_bespokedet_fastocr"
-    assert isinstance(ablation._recognizer, _FastOcr)
-    # One set of bespoke weights, shared by both pipelines that use it.
-    assert ablation._detector._plate_detector is bespoke._detector._plate_detector
-
-
-@pytest.mark.usefixtures("stub_models")
-def test_ablation_with_preferred_alone_still_loads_the_bespoke_detector(
-    road_polygon: Path,
-) -> None:
-    runners = _build("--pipeline", "preferred", "--ablation", road_polygon=road_polygon)
-    assert [runner.name for runner in runners] == ["preferred", "ablation_bespokedet_fastocr"]
-    assert isinstance(runners[1]._detector._plate_detector, _BespokeDetector)
-
-
-@pytest.mark.usefixtures("stub_models")
-def test_a_relative_bespoke_model_path_is_taken_from_the_working_directory(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, road_polygon: Path
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    (runner,) = _build(
-        "--pipeline", "bespoke", "--bespoke-model", "weights/plates.pt", road_polygon=road_polygon
-    )
-    assert runner._detector._plate_detector.args == (tmp_path / "weights" / "plates.pt",)
+def test_the_retired_pipeline_is_refused(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        _build("--pipeline", "bespoke")
+    assert "invalid choice: 'bespoke'" in capsys.readouterr().err
 
 
 # ----------------------------------------------------------------------

@@ -525,8 +525,6 @@ def build_vehicles(  # noqa: C901
     # capture different parked / passing vehicles, so a disagreeing
     # consensus is unreliable and the best-of-N pick is the right
     # anchor. See ``measure_consensus.py`` for the empirical study.
-    # Bespoke pipeline is not the read authority (Step 6 of the ANPR
-    # tuning loop).
     best_by_tid: dict[int, dict[str, Any]] = {}
     for t in alpr_rollup.get("tracks", []):
         best = t.get("best_preferred")

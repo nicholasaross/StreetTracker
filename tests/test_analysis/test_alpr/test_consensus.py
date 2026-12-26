@@ -134,7 +134,7 @@ def test_consensus_by_track_groups_per_track_and_filters_pipeline() -> None:
         _read(1, 1, "PLATE1", 0.55, pipeline="preferred"),
         _read(1, 2, "PLATE1", 0.55, pipeline="preferred"),
         _read(2, 1, "PLATE2", 0.10, pipeline="preferred"),  # below floor
-        _read(3, 1, "BESPOKE", 0.99, pipeline="bespoke"),  # wrong pipeline
+        _read(3, 1, "OTHER", 0.99, pipeline="other"),  # wrong pipeline
         _read(4, 1, "PLATE4", 0.40, pipeline="preferred"),
     ]
     out = consensus_by_track(records, pipeline="preferred")

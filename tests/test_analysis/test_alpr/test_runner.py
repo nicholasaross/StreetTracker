@@ -1,4 +1,4 @@
-"""PipelineRunner: stub detector + recognizer so we don't need torch / EasyOCR.
+"""PipelineRunner: stub detector + recognizer so we don't need the plate models.
 
 Covers the imread / detect-miss / detect+recognize / crop-save / error paths.
 """

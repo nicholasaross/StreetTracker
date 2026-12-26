@@ -1,8 +1,4 @@
-"""Shared types and helpers for ALPR pipelines.
-
-Pipelines conform to the ``Pipeline`` protocol: ``name`` + ``run(image_path,
-track_id, snap_index, class_name, crop_out_dir)``. The runner treats them
-uniformly so adding a third pipeline is one file.
+"""Shared types and helpers for reading plates.
 
 Ported from NanoTracker's ``alpr/pipelines/base.py``.
 """
@@ -14,7 +10,7 @@ import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any
 
 from streettracker.common.fileio import require_json
 
@@ -167,20 +163,6 @@ class PlateResult:
         if self.detection is not None and self.detection.bottom_retry:
             out["bottom_retry"] = True
         return out
-
-
-@runtime_checkable
-class Pipeline(Protocol):
-    name: str
-
-    def run(
-        self,
-        image_path: Path,
-        track_id: int,
-        snap_index: int,
-        class_name: str,
-        crop_out_dir: Path,
-    ) -> PlateResult: ...
 
 
 def parse_snap_filename(name: str) -> tuple[str, int, int] | None:
