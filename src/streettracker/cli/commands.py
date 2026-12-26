@@ -90,17 +90,6 @@ COMMANDS: tuple[Command, ...] = (
         "streettracker.cli.alpr_colour:main",
     ),
     Command(
-        "alpr-score",
-        "score ALPR pipelines against labels",
-        "streettracker.cli.alpr_score:main",
-    ),
-    Command("alpr-label", "interactive plate labeling", "streettracker.cli.alpr_label:main"),
-    Command(
-        "alpr-report",
-        "render the ALPR comparison HTML",
-        "streettracker.cli.alpr_report:main",
-    ),
-    Command(
         "dvsa-label",
         "look up make/model via DVSA MOT API per plate",
         "streettracker.cli.dvsa_label:main",

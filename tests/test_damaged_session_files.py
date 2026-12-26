@@ -18,7 +18,6 @@ from collections import Counter
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import ModuleType
 from typing import Any
 
 import numpy as np
@@ -37,14 +36,7 @@ from streettracker.analysis.snap_assets import (
 )
 from streettracker.analysis.vehicle_locator import VehicleBoxCache, load_alpr_reads
 from streettracker.analysis.vehicles import build_vehicles
-from streettracker.cli import (
-    alpr_colour,
-    alpr_label,
-    alpr_report,
-    alpr_run,
-    alpr_score,
-    dvsa_label,
-)
+from streettracker.cli import alpr_colour, alpr_run, dvsa_label
 from streettracker.common.door_zone import DoorZone
 from streettracker.common.fileio import atomic_write_json
 from streettracker.common.recover import recover_session
@@ -538,37 +530,7 @@ def test_recolor_writes_only_the_files_that_exist(session: Path) -> None:
 
 
 # ----------------------------------------------------------------------
-# alpr-colour, alpr-label, alpr-report, alpr-score: the plate reads are the
-# whole input.
-
-_PLATE_TOOLS = [alpr_label, alpr_report, alpr_score]
-plate_tools = pytest.mark.parametrize(
-    "tool", _PLATE_TOOLS, ids=[m.__name__.rsplit(".", 1)[1] for m in _PLATE_TOOLS]
-)
-
-
-@plate_tools
-def test_plate_tools_say_there_are_no_reads(
-    session: Path, tool: ModuleType, capsys: pytest.CaptureFixture[str]
-) -> None:
-    _leave(SessionFiles(session).alpr, None)
-    assert tool.main([str(session)]) == 1
-    assert capsys.readouterr().err.startswith(f"no *_alpr.json in {session}; run `streettracker")
-
-
-@half_written
-@plate_tools
-@pytest.mark.parametrize("name", ["alpr", "alpr_labels"])
-def test_plate_tools_stop_at_a_half_written_file(
-    session: Path, tool: ModuleType, name: str, left: bytes
-) -> None:
-    path = getattr(SessionFiles(session), name)
-    path.touch()
-    _leave(path, left)
-    names = {p.name for p in session.iterdir()}
-    with pytest.raises(json.JSONDecodeError):
-        tool.main([str(session)])
-    assert {p.name for p in session.iterdir()} == names
+# alpr-colour: the plate reads are its whole input.
 
 
 def test_alpr_colour_says_which_file_it_misses(
@@ -619,17 +581,6 @@ def test_recolor_in_a_renamed_folder(renamed: Path) -> None:
         "ir_periods": [],
     }
     assert {p.name for p in renamed.iterdir()} == names
-
-
-def test_plate_tools_in_a_renamed_folder(renamed: Path) -> None:
-    """All three find the reads. Only the report also finds the old hand
-    labels; label and score look for them under the folder's own name."""
-    old_labels = {"vehicle_1_main_1.jpg": {"plate": "ZZ99ZZZ"}}
-    atomic_write_json(renamed / f"{_LABEL}_alpr_labels.json", old_labels)
-    assert [tool.main([str(renamed)]) for tool in _PLATE_TOOLS] == [0, 0, 0]
-    scores = json.loads((renamed / "copied_alpr_scores.json").read_text())
-    assert (scores["n_records"], scores["n_labels"]) == (1, 0)
-    assert "ZZ99ZZZ" in (renamed / "copied_alpr_report.html").read_text(encoding="utf-8")
 
 
 # ----------------------------------------------------------------------
