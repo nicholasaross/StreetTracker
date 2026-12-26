@@ -641,10 +641,11 @@ disturb the running tracker. **Not yet seen:** a reboot.
 Not changed: the power mode. The 25 W mode would let the GPU run at 918 MHz but
 cap the CPU at 1,344 instead of 1,498 MHz, so it needs measuring first.
 
-Found on the way, and not fixed: the same queue drops frames when
-`streettracker batch` reads a video file faster than the detector can follow (58
-of 120 in a test at three times the detector's speed), although `FileSource`
-promises every frame. `frames_dropped` now shows it.
+Found on the way: the same queue drops frames when `streettracker batch` reads a
+video file faster than the detector can follow (58 of 120 in a test at three
+times the detector's speed), although `FileSource` promises every frame.
+`frames_dropped` now shows it. Fixed the next day
+([below](#every-frame-of-a-file-only-the-newest-live-one-2026-12-26)).
 
 ## Timings of an enrich (2026-12-25)
 
@@ -797,3 +798,50 @@ car that the tracker saw was lost.
 times: 37 s for 27 vehicle snaps, every step and file in order, and no `pipeline_ms` of 0. No plate
 passed the gate, as expected in the dark. It is far too small to test the 25 minutes estimated for
 8,083 snaps, so the first full-size enrich still has to be timed.
+
+## Every frame of a file, only the newest live one (2026-12-26)
+
+**`streettracker batch` skipped most of a video file.** The queue between the reader and the tracker
+threw away its oldest frame when it was full. That suits a camera, which can't wait. A file went
+through the same queue, and a file is read many times faster than it can be tracked. Both versions
+were tried on the dawn clip of 5 October (20 minutes, 11,890 frames), whose content is known from the
+October analysis: 6 cars, all right to left, 3 people and a dog.
+
+| `batch` | Frames tracked | Found |
+| --- | --- | --- |
+| before | 261 (2.2 %) | nothing |
+| now | 11,890 (all) | 6 cars, all right to left, 3 people, 1 dog |
+
+The reader of a file now waits until there is room (`runtime._frame_sender`). Don't use a `batch`
+session made before this. The Orin's own sessions come from the camera, and lost frames only while
+its tracker was too slow (see the clocks, above).
+
+**From the camera, one frame waits instead of two.** Once the tracker falls behind, the queue is
+always full, so every frame it takes has waited there. Simulated with the real queue code, 400 frames
+at 10 a second for each row:
+
+| Time per frame | Frames that may wait | Median wait | 90 % under | Lost |
+| --- | --- | --- | --- | --- |
+| 109 ms | 2 (before) | 146 ms | 188 ms | 35 |
+| 109 ms | 1 (now) | 47 ms | 89 ms | 36 |
+| 60 ms | 1 or 2 | 0.2 ms | 0.4 ms | 0 |
+
+The same number is lost either way, but the frames that are left are 0.1 s fresher, and a snap is fired
+by where the car is in the frame. With the clocks locked (59 ms a frame) nothing waits, so this is a
+safety net.
+
+**Frames are dated when they are read.** They used to be dated when the tracker got to them, which put
+that uneven wait into the times of each track's path.
+
+**True frame times.** `avg_infer_ms` was a moving average of about the session's last second. It is now
+the mean of the whole session, and `frame_times` in `_meta.json` gives the median, 90th percentile,
+maximum and mean of each part of a frame's time ([field notes](../session_files.md)). A session holds
+millions of frames, so the times are counted in steps of 0.1 ms instead of being kept: 2 µs a frame, and
+0.5 ms each time the summary page is rebuilt.
+
+**Checked.** Of 18 faults put into the code on purpose, one at a time, each was caught by a test.
+
+**Not seen yet:** the Orin running it. `session_20261225_162805` lost 44 of its 152,638 frames (0.03 %),
+about as many as arrive while the model loads. A clearly higher share in the first session with this
+code would mean that one waiting place is too few for this camera. `process` in `frame_times` should be
+under 100 ms for at least 90 % of the frames.

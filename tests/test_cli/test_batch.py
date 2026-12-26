@@ -3,17 +3,22 @@
 Mirrors ``test_cli/test_run.py`` -- the batch CLI is the file-source
 counterpart of ``run``. The runtime itself is exercised in
 ``test_device/test_runtime.py``; here we only cover argument parsing,
-error paths, and the disable-snapshotter / disable-dashboard wiring
-into ``run_session``.
+error paths, the disable-snapshotter / disable-dashboard wiring
+into ``run_session``, and one whole run over a small video file.
 """
 
 from __future__ import annotations
 
+import json
+import time
 from pathlib import Path
+from typing import Any
 
+import numpy as np
 import pytest
 
 from streettracker.cli.batch import build_parser, main
+from streettracker.sources.file import FileSource
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE_CONFIG = REPO_ROOT / "configs" / "camera.example.json"
@@ -121,6 +126,55 @@ def test_main_returns_2_when_engine_missing(
     assert rc == 2
     err = capsys.readouterr().err
     assert "engine_path" in err
+
+
+# ----------------------------------------------------------------------
+# A whole run.
+
+
+def test_every_frame_of_the_file_is_processed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The file is read faster than the tracker runs, as on a real clip. Until
+    2026-12 the frames it couldn't keep up with were thrown away."""
+    cv2 = pytest.importorskip("cv2")
+    video = tmp_path / "clip.mp4"
+    writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"mp4v"), 10.0, (64, 64))
+    if not writer.isOpened():
+        pytest.skip("cv2.VideoWriter could not open mp4v encoder")
+    for i in range(30):
+        writer.write(np.full((64, 64, 3), (0, i * 8, 255), dtype=np.uint8))
+    writer.release()
+    source = FileSource(video)
+    source.open()
+    in_file = sum(1 for _ in source.frames())
+    source.close()
+    assert in_file >= 25  # mp4v encoders sometimes lose 1-2 trailing frames
+
+    class _SlowTracker:
+        def __init__(self, *_args: Any, **_kwargs: Any) -> None: ...
+
+        def track(self, _frame: np.ndarray) -> list[Any]:
+            time.sleep(0.01)
+            return []
+
+    monkeypatch.setattr(
+        "streettracker.inference.ultralytics_runner.UltralyticsTracker", _SlowTracker
+    )
+    config = json.loads(EXAMPLE_CONFIG.read_text(encoding="utf-8"))
+    engine = tmp_path / "yolov8m.engine"
+    engine.touch()
+    config["inference"]["engine_path"] = str(engine)
+    cfg = tmp_path / "c.json"
+    cfg.write_text(json.dumps(config), encoding="utf-8")
+
+    rc = main([str(video), "--config", str(cfg), "--output-dir", str(tmp_path / "out")])
+
+    assert rc == 0
+    [meta_path] = (tmp_path / "out").glob("*/*_meta.json")
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    assert (meta["frames_processed"], meta["frames_dropped"]) == (in_file, 0)
+    assert meta["frame_times"]["infer"]["n"] == in_file - 1  # not the one that loads the model
 
 
 # ----------------------------------------------------------------------

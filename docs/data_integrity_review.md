@@ -1075,7 +1075,8 @@ Next-steps item 5).
 **E3.1 — Tracker ground truth (R9).**
 
 - Record three 20-minute sub-stream clips (day, dusk, dark) with ffmpeg on the
-  dev box, and run `streettracker batch` on them.
+  dev box, and run `streettracker batch` on them. (It needs the code of
+  2026-12-26: before that, `batch` tracked 2 % of the frames of such a clip.)
 - Hand-count passes by direction and class (car / van / truck / bike / person).
 - *Outputs:* recall by lighting, split rate, direction accuracy, and the
   car-vs-truck share for vans.

@@ -177,6 +177,8 @@ class SessionMeta:
     session_start_unix: float
     frames_processed: int = 0
     pipe_fps: float = 0.0
+    # Mean time of detection and tracking per frame. In a session without
+    # ``frame_times`` it is a moving average of about its last second instead.
     avg_infer_ms: float = 0.0
     ir_periods: list[IRPeriod] = field(default_factory=list)
     # Reolink snapshot stats: counters + fire-latency percentiles + the
@@ -205,6 +207,11 @@ class SessionMeta:
     # The clock limits when the session started. ``None`` away from a Jetson
     # and for sessions recorded before 2026-12.
     device_clocks: DeviceClocks | None = None
+    # How long frames took, over the whole session: ``{part: {n, p50_ms,
+    # p90_ms, max_ms, mean_ms}}``. The parts are described in
+    # ``streettracker.device.frame_times.FrameTimes``. ``None`` when nothing
+    # was inferred and for sessions recorded before it was measured (2026-12).
+    frame_times: dict[str, dict[str, float | int]] | None = None
 
     def to_json_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -226,6 +233,7 @@ class SessionMeta:
             frame_size=d.get("frame_size"),
             frames_dropped=d.get("frames_dropped"),
             device_clocks=DeviceClocks(**clocks) if clocks else None,
+            frame_times=d.get("frame_times"),
         )
 
 

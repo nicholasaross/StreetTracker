@@ -12,8 +12,9 @@ been brought up to date (2026-11-14, the stationary-vehicle guard of PR #156; pu
 version 4), and the `EN-6` / `EXT-1` DVSA coverage lines corrected: the MOT history API returns
 new cars too, and its 404s are mostly misreads (2026-12-07, PR #166; published as version 6, which
 also added the page's `claude:search` meta tag). `HW-2`, `WEB-3` and the `SessionMeta` list in
-`ST-2` were updated on 2026-12-25 for the Orin's clock lock, and `EN` and `EN-8` the same day
-for the one-pass `classify`. That is **not published yet**.
+`ST-2` were updated on 2026-12-25 for the Orin's clock lock, `EN` and `EN-8` the same day
+for the one-pass `classify`, and `RT-1` and the `SessionMeta` list on 2026-12-26 for the frame
+queue and the frame times. That is **not published yet**.
 
 ## Files
 

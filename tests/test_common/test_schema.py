@@ -102,13 +102,14 @@ def test_session_meta_frame_size_round_trip() -> None:
 
 
 def test_session_meta_speed_fields_round_trip() -> None:
-    """What says a session ran slow. Older files have neither, and read as
+    """What says a session ran slow. Older files have none of it, and read as
     "not known" rather than as no frames dropped."""
     meta = SessionMeta(
         session_label="s",
         session_start_unix=0.0,
         frames_dropped=12,
         device_clocks=DeviceClocks(306, 612, power_mode=0),
+        frame_times={"infer": {"n": 9, "p50_ms": 58.9, "p90_ms": 61.4}},
     )
     d = json.loads(json.dumps(meta.to_json_dict()))
     assert d["device_clocks"] == {"gpu_min_mhz": 306, "gpu_max_mhz": 612, "power_mode": 0}
@@ -119,6 +120,7 @@ def test_session_meta_speed_fields_round_trip() -> None:
     older = SessionMeta.from_json_dict({"session_label": "s", "session_start_unix": 0.0})
     assert older.frames_dropped is None
     assert older.device_clocks is None
+    assert older.frame_times is None
 
 
 def test_session_meta_round_trip(sample_session_meta: SessionMeta) -> None:
