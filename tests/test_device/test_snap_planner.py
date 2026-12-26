@@ -5,6 +5,8 @@ The trajectories are synthetic: a box moving along a straight stripe of road.
 
 from __future__ import annotations
 
+from itertools import permutations
+
 import pytest
 
 from streettracker.common.door_zone import DoorZone
@@ -1141,3 +1143,51 @@ def test_approach_ignores_non_persons() -> None:
     planner.consider_door(1, _approach_bbox(0.55), wall_ms=0.0, is_person=False)
     dec = planner.consider_door(1, _approach_bbox(0.60), wall_ms=500.0, is_person=False)
     assert not dec.should_fire
+
+
+# ----------------------------------------------------------------------
+# Snap numbers. The number is part of the file's name, so a number given twice
+# to one track id is a picture written over. Until 2026-12 the road's snaps left
+# the door's out of their count, and an id that came back started at 1 again:
+# about 8 % of all the pictures taken were lost, nearly all of them of people.
+
+
+def _fire(p: SnapPlanner, path: str, track_id: int, turn: int) -> SnapDecision:
+    """Have ``path`` fire once for a person. ``turn`` keeps the fires of one
+    track apart in time, so that no throttle or cooldown applies."""
+    frame, wall_ms = turn * 100, turn * 10_000.0
+    if path == "trigger":
+        p.consider(track_id, _bbox_at(200, FH * 0.5), frame, sharpness=200.0)
+        return p.consider(track_id, _bbox_at(275, FH * 0.5), frame + 1, sharpness=200.0)
+    if path == "pipeline":
+        return p.consider_pipeline(track_id, _bbox_at(FW * 0.5, FH * 0.5), frame, wall_ms)
+    if path == "approach":
+        p.consider_door(track_id, _approach_bbox(0.55), wall_ms, is_person=True)
+        return p.consider_door(track_id, _approach_bbox(0.60), wall_ms + 100, is_person=True)
+    return p.consider_door(track_id, _IN_DOOR_BBOX, wall_ms, is_person=True)
+
+
+def _road_and_door_planner() -> SnapPlanner:
+    return SnapPlanner(FW, FH, _pipeline_planner(interval_ms=400).config, door_zone=_DOOR_ZONE)
+
+
+def test_every_path_takes_its_numbers_from_one_count() -> None:
+    """In whatever order they fire: a person who leaves the house has door
+    snaps first and road snaps after them."""
+    p = _road_and_door_planner()
+    for track_id, order in enumerate(permutations(("trigger", "pipeline", "approach", "door"))):
+        fired = [_fire(p, path, track_id, turn) for turn, path in enumerate(order, start=1)]
+        assert [d.snap_index for d in fired] == [1, 2, 3, 4], order
+
+
+def test_an_id_that_comes_back_goes_on_from_its_last_number() -> None:
+    """The tracker remembers a lost id for longer than the runtime keeps its
+    track open, so an id can come back to a second track. What the first one
+    fired is forgotten, but not its numbers: they are the names of its files."""
+    p = _road_and_door_planner()
+    assert _fire(p, "door", 7, 1).snap_index == 1
+    assert _fire(p, "trigger", 7, 2).snap_index == 2
+    p.forget(7)
+    assert _fire(p, "trigger", 7, 1).snap_index == 3
+    assert _fire(p, "door", 7, 2).snap_index == 4
+    assert _fire(p, "trigger", 8, 1).snap_index == 1  # each id has its own count

@@ -1065,10 +1065,44 @@ planner and the runtime were each caught by a test.
 (`alpr_crops/bespoke/`, 42,556 files, 347 MB), and the output root a `cross_session_repeats.json` from 1 June.
 Nothing reads either.
 
-**Found, and not fixed: some 4K snaps of people are overwritten.** It is older than this work. A track's
-snaps are numbered from 1, and the number is part of the file name. The door path counts every snap of the
-track. The trigger and pipeline paths leave the door's out (`SnapPlanner.consider`, `consider_pipeline`), so
-once a person has door snaps, their next road snaps use the same numbers again. The snapshotter writes over
-the file, and the record keeps the later time. Of the 35,323 people with 4K snaps since 4 October, 6,897
-(19.5 %) have a number that was taken again, against 49 of 64,514 vehicles. That is a minimum: when the highest
-number is the one taken again, the record doesn't show it. The fix is one count for all three paths.
+**Found on the way: some 4K snaps of people were overwritten.** It was older than this work, and was fixed
+next (below).
+
+## Every 4K snap keeps its file (2026-12-26)
+
+A snap's number is part of its file's name (`person_40_main_3.jpg`), so when a number is used twice, the
+later picture replaces the earlier one. The snap planner could use one twice in two ways:
+
+| What happened | Losses it explains, of 88 in the Orin's journal (25-26 December) |
+| --- | --- |
+| The trigger and pipeline paths left the door's snaps out of their count. When someone came out of the door and walked up the road, the road snaps took the door snaps' numbers. | 80 |
+| The count started again when a track ID came back. The tracker remembers a lost ID for 30 frames (`track_buffer`), but the runtime closes its track after 15 (`max_misses`). The second track's snaps took the first one's numbers. This could happen to a car too. | 8 |
+
+**How much was lost.** Of the 798,148 snaps the camera gave from the evening of 20 July, when the door path
+went live, 65,205 are not on disk: 8.2 %. Nearly all are of people, which makes it about 15 % of the snaps
+taken of them. From 1 June to that day it was 0.6 %, when only the second fault was there. It hit tracks
+with no record too, such as cars stopped in the road. In the three closed sessions the journal still
+covers, the snaps written over account for every missing file (22, 15 and 50). They can't be recovered. The
+records alone show a number taken again for 19.5 % of the people since 4 October, but that is a minimum:
+they can't show it when the highest number is the one taken again.
+
+**The fix.** Every path now takes its number from one count per track ID (`SnapPlanner._next_index`). The
+count isn't cleared when the track closes, so it lasts as long as the file names do: the session. Which
+snaps are taken, and when, is the same as before.
+
+**What changes in use:**
+
+- A week's session keeps about 2,000 more pictures (2.6 GB), so a pull has about 8 % more to copy.
+- An ID can still have two records. Its snaps now run on from one to the other, and each record lists its
+  own. Before, both could list the same file.
+
+**How it was checked:**
+
+| What ran | On | Result |
+| --- | --- | --- |
+| the old and the new planner side by side | the 114,291 tracks recorded since 4 October | the same 387,192 snaps at the same moments. About 31,000 of them had a number already used in the old planner, none in the new. The number changed only for tracks with both road and door snaps, and for an ID that came back |
+| a live session, with a stand-in camera that puts a serial number in every picture | two stretches of 42 s of recorded traffic, each with people at the door and an ID that came back | the same 18 and 30 pictures taken. The old code lost 4 in each. The new code lost none, and the records list every file once, in the order taken |
+| the tests, with the new count broken in six ways | | each one caught |
+
+**Not on the Orin yet.** It needs a `git pull` there and a roll. `camera.json` stays as it is, and nothing on
+the PC runs this code.
