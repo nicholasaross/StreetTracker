@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import os
 import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from streettracker.common import filememo
 from streettracker.common.fileio import atomic_write_text
-from streettracker.common.filememo import FileMemo, file_stamp
+from streettracker.common.filememo import FileMemo, file_stamp, folder_stamp
 
 
 class _Counter:
@@ -132,6 +136,58 @@ def test_keys_are_independent(tmp_path: Path) -> None:
     assert memo.get("lower", [path], lambda: "one") == "one"
     assert memo.get("upper", [path], lambda: "recomputed") == "ONE"
     assert len(memo) == 2
+
+
+def test_a_different_given_is_recomputed_and_replaces_the_value(tmp_path: Path) -> None:
+    path = tmp_path / "a.json"
+    path.write_text("one", encoding="utf-8")
+    compute = _Counter(path)
+    memo: FileMemo[str] = FileMemo()
+    memo.get("a", [path], compute, given=("setting", 1))
+    memo.get("a", [path], compute, given=("setting", 1))
+    assert compute.calls == 1  # equal is enough, it needn't be the same object
+    memo.get("a", [path], compute, given=("setting", 2))
+    assert compute.calls == 2
+    memo.get("a", [path], compute, given=("setting", 1))
+    assert compute.calls == 3  # one value is kept per key, for the last setting
+    path.write_text("two!", encoding="utf-8")
+    assert memo.get("a", [path], compute, given=("setting", 1)) == "two!"
+    assert len(memo) == 1
+
+
+def _add(folder: Path) -> None:
+    (folder / "b.jpg").write_bytes(b"b")
+
+
+def _remove(folder: Path) -> None:
+    (folder / "a.jpg").unlink()
+
+
+def _rename(folder: Path) -> None:
+    (folder / "a.jpg").rename(folder / "b.jpg")
+
+
+@pytest.mark.parametrize("change", [_add, _remove, _rename])
+def test_a_folder_stamp_follows_the_list_of_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: Callable[[Path], None]
+) -> None:
+    (tmp_path / "a.jpg").write_bytes(b"a")
+    now = time.time()
+    os.utime(tmp_path, (now - 3600, now - 3600))
+    before = folder_stamp(tmp_path)
+    assert before == folder_stamp(tmp_path)
+
+    change(tmp_path)
+    monkeypatch.setattr(filememo, "time", SimpleNamespace(time=lambda: now + 3600))
+    assert folder_stamp(tmp_path) == folder_stamp(tmp_path)  # still again
+    assert folder_stamp(tmp_path) != before
+
+
+def test_a_folder_that_just_changed_has_no_stamp_to_rely_on(tmp_path: Path) -> None:
+    """The next file can arrive without moving the folder's date."""
+    (tmp_path / "a.jpg").write_bytes(b"a")
+    assert folder_stamp(tmp_path) != folder_stamp(tmp_path)
+    assert folder_stamp(tmp_path / "missing") is None
 
 
 def test_a_failed_compute_is_not_remembered(tmp_path: Path) -> None:

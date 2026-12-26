@@ -60,7 +60,7 @@ import argparse
 import sys
 from collections import Counter
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -68,12 +68,14 @@ from streettracker.analysis.alpr.gate import (
     PlateGate,
     load_plate_support,
     plate_gate,
-    read_passes,
+    plates_with_support,
+    support_needed,
 )
 from streettracker.analysis.dvsa import is_canonical_uk_plate
 from streettracker.analysis.parked import (
     PARKED_MIN_READ_CONF,
     ParkedDetection,
+    ParkedEpisode,
     best_unsuppressed_read,
     detect_parked,
     load_alpr_entries,
@@ -108,7 +110,7 @@ CNN_MAKE_MIN_CONF = 0.5
 FUZZY_RATIO_DEFAULT = 85
 
 
-@dataclass(slots=True)
+@dataclass(slots=True, frozen=True)
 class VehicleVisit:
     """A single track attributed to a vehicle."""
 
@@ -418,7 +420,36 @@ def _attach_cnn_makes(
     return n
 
 
-def build_vehicles(  # noqa: C901
+@dataclass(slots=True, frozen=True)
+class PlateRead:
+    """The read that names one track's car."""
+
+    track_id: int
+    plate: str  # as the OCR wrote it
+    conf: float
+    image: str | None  # the snap it was read from
+    # Plates that enough tracks anywhere must have read for this read to
+    # count (``gate.support_needed``). Empty when it counts on its own.
+    needs: tuple[str, ...]
+
+
+@dataclass(slots=True, eq=False)
+class SessionCars:
+    """What a session's own files say about its cars (:func:`read_cars`).
+
+    Nothing in it depends on another session, so it holds until one of the
+    files (:func:`car_files`) or the plate gate changes. Read-only: it can be
+    grouped any number of times.
+    """
+
+    visits: list[VehicleVisit]  # one per car record, in record order; no best_image yet
+    reads: list[PlateRead]
+    parked: list[ParkedEpisode]
+    dvsa_rows: dict[str, dict[str, Any]]
+    cnn_makes: dict[int, dict[str, Any]]
+
+
+def build_vehicles(
     session_dir: Path,
     *,
     conf_threshold: float | None = None,
@@ -491,22 +522,64 @@ def build_vehicles(  # noqa: C901
 
     Vehicles are returned sorted by ``first_seen`` ascending.
     """
-    files = SessionFiles(session_dir)
-
-    data = require_json(files.data)
-    if files.alpr_by_track.exists():
-        alpr_rollup = require_json(files.alpr_by_track)
-    else:
-        alpr_rollup = {"tracks": []}
-
-    # Stationary-beacon detection over the per-image reads. Empty
-    # detection (no _alpr.json, or suppression disabled) is a no-op.
     if conf_threshold is not None:
         gate = plate_gate(conf_threshold)
     elif gate is None:
         gate = plate_gate()
     if support is None and gate.needs_support:
         support = load_plate_support(session_dir.parent)
+    cars = read_cars(
+        session_dir,
+        gate,
+        include_unread=include_unread,
+        canonical_only=canonical_only,
+        dvsa_labels_path=dvsa_labels_path,
+        suppress_parked=suppress_parked,
+        cnn_make=cnn_make,
+    )
+    return group_cars(
+        cars,
+        plates_with_support(gate, support),
+        include_unread=include_unread,
+        fuzzy_ratio=fuzzy_ratio,
+    )
+
+
+def car_files(session_dir: Path) -> list[Path]:
+    """The files :func:`read_cars` takes its answer from."""
+    files = SessionFiles(session_dir)
+    return [
+        files.data,
+        files.alpr_by_track,
+        files.alpr,
+        files.dvsa_labels,
+        files.makemodel_by_track,
+    ]
+
+
+def read_cars(
+    session_dir: Path,
+    gate: PlateGate,
+    *,
+    include_unread: bool = True,
+    canonical_only: bool = True,
+    dvsa_labels_path: Path | None = None,
+    suppress_parked: bool = True,
+    cnn_make: bool = True,
+) -> SessionCars:
+    """The first half of :func:`build_vehicles`: everything that needs the
+    session's files, and nothing that needs the other sessions.
+
+    A caller that keeps the result watches :func:`car_files`, and passes
+    ``include_unread=False`` if it has no use for the unread tracks: they are
+    most of them.
+    """
+    files = SessionFiles(session_dir)
+    data = require_json(files.data)
+    rollup = require_json(files.alpr_by_track) if files.alpr_by_track.exists() else {}
+
+    # Stationary-beacon detection over the per-image reads. Empty
+    # detection (no _alpr.json, or suppression disabled) is a no-op.
     detection = ParkedDetection()
     if suppress_parked:
         entries = load_alpr_entries(session_dir)
@@ -516,160 +589,208 @@ def build_vehicles(  # noqa: C901
                 entries, data, min_read_conf=min(PARKED_MIN_READ_CONF, gate.min_conf)
             )
 
-    # tid -> anchor read dict. Use the per-image best as the default
-    # anchor (max-conf single read). Substitute the consensus rollup
-    # ONLY when (a) it agrees with the best on plate text and (b) its
-    # confidence is higher -- this is the "multi-frame agreement
-    # boost" case where multiple low-conf reads all support the same
-    # answer. On this camera's data the per-image reads frequently
-    # capture different parked / passing vehicles, so a disagreeing
-    # consensus is unreliable and the best-of-N pick is the right
+    reads = []
+    for row in rollup.get("tracks", []):
+        read = _anchor_read(row, gate, detection, canonical_only=canonical_only)
+        if read is not None:
+            reads.append(read)
+
+    records = [rec for rec in data if rec.get("class_name") == "car"]
+    cnn_makes = load_by_track(files.makemodel_by_track) if cnn_make else {}
+    if not include_unread:
+        nameable = {read.track_id for read in reads}
+        records = [rec for rec in records if rec.get("track_id") in nameable]
+        cnn_makes = {tid: row for tid, row in cnn_makes.items() if tid in nameable}
+    return SessionCars(
+        visits=[_make_visit(rec) for rec in records],
+        reads=reads,
+        parked=detection.episodes,
+        dvsa_rows=load_dvsa_labels(
+            dvsa_labels_path if dvsa_labels_path is not None else files.dvsa_labels
+        ),
+        cnn_makes=cnn_makes,
+    )
+
+
+def _anchor_read(
+    row: dict[str, Any],
+    gate: PlateGate,
+    detection: ParkedDetection,
+    *,
+    canonical_only: bool,
+) -> PlateRead | None:
+    """The read that names a track's car, from the track's row in the plate
+    rollup. ``None`` when no read can, whatever the other sessions hold."""
+    best = row.get("best_preferred")
+    if not best:
+        return None
+    needs = support_needed(gate, best)
+    if needs is None:
+        return None
+    # A read of the wrong shape leaves the track unread, so it falls into the
+    # plate=None bucket and doesn't seed a synthetic-cluster vehicle. Older
+    # sessions (pre-PR #37) whose alpr_by_track.json doesn't carry
+    # ``canonical_uk_shape`` still work: we re-derive it from ``ocr_text``
+    # here rather than trusting the absent field.
+    if canonical_only and not is_canonical_uk_plate(
+        (best.get("ocr_text") or "").strip().upper().replace(" ", "")
+    ):
+        return None
+
+    tid = int(row["track_id"])
+    try:
+        best_key = (tid, int(best.get("snap_index")))
+    except (TypeError, ValueError):
+        best_key = None
+    if best_key is not None and best_key in detection.suppressed:
+        # The rollup anchor is a parked-car beacon read -- the plate
+        # belongs to a stationary car, not this passing track.
+        # Re-anchor to the track's own best remaining read (the
+        # consensus is not trusted here either: it aggregated the
+        # same contaminated reads).
+        fallback = best_unsuppressed_read(
+            detection.reads_by_track.get(tid, []),
+            detection.suppressed,
+            conf_threshold=gate.min_conf,
+            canonical_only=canonical_only,
+        )
+        more_needs = None if fallback is None else support_needed(gate, fallback)
+        if fallback is None or more_needs is None:
+            return None
+        return _plate_read(row, fallback, needs + more_needs)
+
+    # Use the per-image best as the default anchor (max-conf single read).
+    # Substitute the consensus rollup ONLY when (a) it agrees with the best
+    # on plate text and (b) its confidence is higher -- this is the
+    # "multi-frame agreement boost" case where multiple low-conf reads all
+    # support the same answer. On this camera's data the per-image reads
+    # frequently capture different parked / passing vehicles, so a
+    # disagreeing consensus is unreliable and the best-of-N pick is the right
     # anchor. See ``measure_consensus.py`` for the empirical study.
-    best_by_tid: dict[int, dict[str, Any]] = {}
-    for t in alpr_rollup.get("tracks", []):
-        best = t.get("best_preferred")
-        if not best or not read_passes(gate, best, support):
-            continue
-        if canonical_only and not is_canonical_uk_plate(
-            (best.get("ocr_text") or "").strip().upper().replace(" ", "")
-        ):
-            # Non-canonical-shape "read" -- treat the track as unread
-            # so it falls into the plate=None bucket and doesn't seed
-            # a synthetic-cluster vehicle. Older sessions (pre-PR #37)
-            # whose alpr_by_track.json doesn't carry
-            # ``canonical_uk_shape`` still work: we re-derive it from
-            # ``ocr_text`` here rather than trusting the absent field.
-            continue
-        tid = int(t["track_id"])
-        try:
-            best_key = (tid, int(best.get("snap_index")))
-        except (TypeError, ValueError):
-            best_key = None
-        if best_key is not None and best_key in detection.suppressed:
-            # The rollup anchor is a parked-car beacon read -- the plate
-            # belongs to a stationary car, not this passing track.
-            # Re-anchor to the track's own best remaining read (the
-            # consensus is not trusted here either: it aggregated the
-            # same contaminated reads).
-            fallback = best_unsuppressed_read(
-                detection.reads_by_track.get(tid, []),
-                detection.suppressed,
-                conf_threshold=gate.min_conf,
-                canonical_only=canonical_only,
-            )
-            if fallback is not None and read_passes(gate, fallback, support):
-                best_by_tid[t["track_id"]] = fallback
-            continue
-        consensus = t.get("consensus_preferred")
-        anchor = best
-        if (
-            consensus
-            and consensus.get("ocr_text") == best.get("ocr_text")
-            and (consensus.get("ocr_conf") or 0) > (best.get("ocr_conf") or 0)
-        ):
-            anchor = dict(consensus)
-            anchor.setdefault("image", consensus.get("best_image"))
-            anchor.setdefault("snap_index", consensus.get("best_snap_index"))
-        best_by_tid[t["track_id"]] = anchor
+    consensus = row.get("consensus_preferred")
+    if (
+        consensus
+        and consensus.get("ocr_text") == best.get("ocr_text")
+        and (consensus.get("ocr_conf") or 0) > (best.get("ocr_conf") or 0)
+    ):
+        return _plate_read(row, {"image": consensus.get("best_image"), **consensus}, needs)
+    return _plate_read(row, best, needs)
+
+
+def _plate_read(row: dict[str, Any], read: dict[str, Any], needs: tuple[str, ...]) -> PlateRead:
+    return PlateRead(
+        track_id=row["track_id"],
+        plate=read["ocr_text"],
+        conf=read.get("ocr_conf") or 0.0,
+        image=read.get("image"),
+        needs=needs,
+    )
+
+
+# A car track with the read that names it, or ``None`` when none does.
+_Sighting = tuple[VehicleVisit, PlateRead | None]
+
+
+def group_cars(
+    cars: SessionCars,
+    supported: frozenset[str],
+    *,
+    include_unread: bool = True,
+    fuzzy_ratio: int | None = FUZZY_RATIO_DEFAULT,
+) -> list[Vehicle]:
+    """The second half of :func:`build_vehicles`: name the tracks and fold
+    them into vehicles.
+
+    ``supported`` is what the other sessions add
+    (:func:`~streettracker.analysis.alpr.gate.plates_with_support`): of
+    ``cars.reads``, those whose ``needs`` it covers count.
+    """
+    read_by_tid = {read.track_id: read for read in cars.reads if supported.issuperset(read.needs)}
 
     # First pass: group by strict-string plate equality. Tracks whose
     # best read is below threshold (or absent) collect under ``None``.
-    strict_groups: dict[str | None, list[tuple[dict, dict | None]]] = {}
-    for rec in data:
-        if rec.get("class_name") != "car":
-            continue
-        tid = rec.get("track_id")
-        best = best_by_tid.get(tid)
-        plate = best["ocr_text"] if best else None
-        strict_groups.setdefault(plate, []).append((rec, best))
+    strict_groups: dict[str | None, list[_Sighting]] = {}
+    for visit in cars.visits:
+        read = read_by_tid.get(visit.track_id)
+        strict_groups.setdefault(read.plate if read else None, []).append((visit, read))
 
-    # Second pass: fuzzy plate clustering on the plated subset.
-    # ``canonical`` maps each strict plate to its cluster representative
-    # (the highest-conf plate in the cluster). The plate=None bucket
-    # is not eligible -- those tracks are anonymous already.
-    #
-    # Note: an earlier version of this code rejected merges whose
-    # tracks overlapped in wall-clock time, on the theory that the
-    # same physical car cannot be in frame twice at the same
-    # instant. That logic was wrong on this setup: BotSORT routinely
-    # ID-switches mid-transit (brief occlusion / detection gap),
-    # producing two overlapping tracks for ONE physical vehicle --
-    # often with disagreeing direction labels because the new track's
-    # motion vector takes a couple of frames to settle. A real
-    # example surfaced visually on session_20260526_124704 tracks
-    # 1516 (LD22BMG, R→L, "black") and 1517 (LD22BWG, L→R,
-    # "unknown") -- both 4K snaps show the same silver hatchback
-    # driving R→L, one second apart. Rejecting that merge produced
-    # a false negative more often than the temporal-overlap heuristic
-    # caught a true positive, so the rejection is gone.
-    dvsa_labels_file = dvsa_labels_path if dvsa_labels_path is not None else files.dvsa_labels
-    dvsa_rows = load_dvsa_labels(dvsa_labels_file)
-
-    if fuzzy_ratio is not None:
-        plated_plates: list[tuple[str, float]] = []
-        colours_by_plate: dict[str, Counter] = {}
-        for plate, items in strict_groups.items():
-            if plate is None:
-                continue
-            max_conf = max((b.get("ocr_conf") or 0.0) for _r, b in items if b)
-            plated_plates.append((plate, max_conf))
-            colours_by_plate[plate] = Counter((rec.get("color") or "unknown") for rec, _b in items)
-        canonical = _cluster_plates_by_similarity(
-            plated_plates,
-            ratio=fuzzy_ratio,
-            is_distinct=make_distinct_vehicle_checker(dvsa_rows, colours_by_plate),
-        )
-    else:
-        canonical = {p: p for p in strict_groups if p is not None}
-
-    # Fold strict groups into clusters (by canonical plate).
-    clusters: dict[str | None, list[tuple[dict, dict | None]]] = {}
+    # Second pass: fold the spellings of one plate together.
+    canonical = _canonical_spellings(strict_groups, cars.dvsa_rows, fuzzy_ratio)
+    clusters: dict[str | None, list[_Sighting]] = {}
     cluster_variants: dict[str, list[tuple[str, float]]] = {}
     for plate, items in strict_groups.items():
         if plate is None:
             clusters[None] = items
             continue
-        can = canonical.get(plate, plate)
+        can = canonical[plate]
         clusters.setdefault(can, []).extend(items)
         if can != plate:
             # Record this OCR variant under the cluster's canonical.
-            variant_conf = max((b.get("ocr_conf") or 0.0) for _r, b in items if b)
-            cluster_variants.setdefault(can, []).append((plate, variant_conf))
+            cluster_variants.setdefault(can, []).append((plate, _best_conf(items)))
 
     out: list[Vehicle] = []
     for plate, items in clusters.items():
-        if plate is None and not include_unread:
-            continue
-        if plate is None:
-            for rec, _best in items:
-                out.append(_make_single_vehicle(rec, best=None))
-            continue
-        v = _make_grouped_vehicle(plate, items)
-        variants = cluster_variants.get(plate)
-        if variants:
-            # Stable order: highest-conf variant first, alphabetical
-            # tie-break.
-            v.plate_variants = sorted(variants, key=lambda x: (-x[1], x[0]))
-        out.append(v)
-
+        if plate is not None:
+            out.append(_make_grouped_vehicle(plate, items, cluster_variants.get(plate, [])))
+        elif include_unread:
+            out.extend(_make_unread_vehicle(visit) for visit, _read in items)
     out.sort(key=lambda v: v.first_seen)
 
     # DVSA-first make/model: join the plate-keyed MOT label harvest
     # (``streettracker dvsa-label``) onto the plated vehicles. Absent
     # file -> make/model/year stay None.
-    _attach_dvsa_labels(out, dvsa_rows)
-
-    if cnn_make:
-        _attach_cnn_makes(out, load_by_track(files.makemodel_by_track))
-
-    if detection.episodes:
-        _attach_parked_episodes(out, detection, fuzzy_ratio)
+    _attach_dvsa_labels(out, cars.dvsa_rows)
+    _attach_cnn_makes(out, cars.cnn_makes)
+    if cars.parked:
+        _attach_parked_episodes(out, cars.parked, fuzzy_ratio)
     return out
+
+
+def _best_conf(items: list[_Sighting]) -> float:
+    return max(read.conf for _visit, read in items if read)
+
+
+def _canonical_spellings(
+    strict_groups: Mapping[str | None, list[_Sighting]],
+    dvsa_rows: Mapping[str, Mapping[str, Any]],
+    fuzzy_ratio: int | None,
+) -> dict[str, str]:
+    """``plate -> canonical plate`` for the plated groups: each strict plate's
+    cluster representative (the highest-conf plate in the cluster). The
+    plate=None bucket is not eligible -- those tracks are anonymous already.
+
+    Note: an earlier version of this code rejected merges whose
+    tracks overlapped in wall-clock time, on the theory that the
+    same physical car cannot be in frame twice at the same
+    instant. That logic was wrong on this setup: BotSORT routinely
+    ID-switches mid-transit (brief occlusion / detection gap),
+    producing two overlapping tracks for ONE physical vehicle --
+    often with disagreeing direction labels because the new track's
+    motion vector takes a couple of frames to settle. A real
+    example surfaced visually on session_20260526_124704 tracks
+    1516 (LD22BMG, R→L, "black") and 1517 (LD22BWG, L→R,
+    "unknown") -- both 4K snaps show the same silver hatchback
+    driving R→L, one second apart. Rejecting that merge produced
+    a false negative more often than the temporal-overlap heuristic
+    caught a true positive, so the rejection is gone.
+    """
+    plated = {plate: items for plate, items in strict_groups.items() if plate is not None}
+    if fuzzy_ratio is None:
+        return {plate: plate for plate in plated}
+    colours_by_plate = {
+        plate: Counter(visit.color or "unknown" for visit, _read in items)
+        for plate, items in plated.items()
+    }
+    return _cluster_plates_by_similarity(
+        [(plate, _best_conf(items)) for plate, items in plated.items()],
+        ratio=fuzzy_ratio,
+        is_distinct=make_distinct_vehicle_checker(dvsa_rows, colours_by_plate),
+    )
 
 
 def _attach_parked_episodes(
     vehicles: list[Vehicle],
-    detection: ParkedDetection,
+    episodes: list[ParkedEpisode],
     fuzzy_ratio: int | None,
 ) -> None:
     """Attach merged parked episodes to the Vehicle owning that plate.
@@ -689,7 +810,7 @@ def _attach_parked_episodes(
         norm = normalize_plate(v.plate)
         anchor_confs[norm] = max(anchor_confs.get(norm, 0.0), v.plate_conf or 0.0)
     joint = list(anchor_confs.items()) + [
-        (ep.plate, 0.0) for ep in detection.episodes if ep.plate not in anchor_confs
+        (ep.plate, 0.0) for ep in episodes if ep.plate not in anchor_confs
     ]
     if fuzzy_ratio is not None:
         canonical = _cluster_plates_by_similarity(joint, ratio=fuzzy_ratio)
@@ -704,38 +825,36 @@ def _attach_parked_episodes(
         for pv, _c in v.plate_variants:
             by_norm.setdefault(normalize_plate(pv), v)
 
-    for ep in merge_episodes(detection.episodes, canonical):
+    for ep in merge_episodes(episodes, canonical):
         target = by_norm.get(ep.plate)
         if target is not None:
             target.parked_episodes.append(ep.to_json_dict())
 
 
-def _make_single_vehicle(rec: dict, best: dict | None) -> Vehicle:
-    visit = _make_visit(rec, best)
-    plate = best["ocr_text"] if best else None
-    plate_conf = best.get("ocr_conf") if best else None
+def _make_unread_vehicle(visit: VehicleVisit) -> Vehicle:
     return Vehicle(
-        plate=plate,
-        plate_conf=plate_conf,
+        plate=None,
+        plate_conf=None,
         n_visits=1,
-        track_ids=[rec["track_id"]],
-        first_seen=rec["time_start"],
-        last_seen=rec["time_end"],
+        track_ids=[visit.track_id],
+        first_seen=visit.time_start,
+        last_seen=visit.time_end,
         gap_minutes_max=0.0,
         gap_minutes_min=0.0,
-        directions={rec["direction"]: 1},
-        colors={rec["color"]: 1},
+        directions={visit.direction: 1},
+        colors={visit.color: 1},
         visits=[visit],
     )
 
 
-def _make_grouped_vehicle(plate: str, items: list[tuple[dict, dict | None]]) -> Vehicle:
+def _make_grouped_vehicle(
+    plate: str, items: list[_Sighting], variants: list[tuple[str, float]]
+) -> Vehicle:
     # Sort visits chronologically by track start.
-    items_sorted = sorted(items, key=lambda p: p[0]["time_start_unix"])
-    visits = [_make_visit(rec, best) for rec, best in items_sorted]
-
-    # Plate confidence: max across visits' best reads.
-    plate_conf = max((b.get("ocr_conf") or 0.0) for _r, b in items_sorted if b)
+    visits = [
+        replace(visit, best_image=read.image if read else None)
+        for visit, read in sorted(items, key=lambda item: item[0].time_start_unix)
+    ]
     track_ids = [v.track_id for v in visits]
     first_seen = visits[0].time_start
     last_seen = visits[-1].time_end
@@ -753,7 +872,7 @@ def _make_grouped_vehicle(plate: str, items: list[tuple[dict, dict | None]]) -> 
 
     return Vehicle(
         plate=plate,
-        plate_conf=plate_conf,
+        plate_conf=_best_conf(items),
         n_visits=len(visits),
         track_ids=track_ids,
         first_seen=first_seen,
@@ -763,10 +882,12 @@ def _make_grouped_vehicle(plate: str, items: list[tuple[dict, dict | None]]) -> 
         directions=directions,
         colors=colors,
         visits=visits,
+        # Stable order: highest-conf variant first, alphabetical tie-break.
+        plate_variants=sorted(variants, key=lambda x: (-x[1], x[0])),
     )
 
 
-def _make_visit(rec: dict, best: dict | None) -> VehicleVisit:
+def _make_visit(rec: dict[str, Any]) -> VehicleVisit:
     return VehicleVisit(
         track_id=rec["track_id"],
         time_start=rec["time_start"],
@@ -780,7 +901,7 @@ def _make_visit(rec: dict, best: dict | None) -> VehicleVisit:
         lane=rec["lane"],
         asset_prefix=rec.get("asset_prefix", "vehicle"),
         n_snaps=len(rec.get("main_snaps") or []),
-        best_image=(best.get("image") if best else None),
+        best_image=None,
     )
 
 

@@ -247,8 +247,9 @@ publishes `makemodel-<run>`.
    pictures opened ahead, the classifiers in one pass), the small fixes of the December review
    (same day), a `batch` that processes every frame, with true frame times (2026-12-26), the
    tracker's own settings without camera-motion compensation (same day), one way to read
-   session files, with one copy of each shared helper (same day), and the old tools removed
-   (same day: [what went, and how to get it back](docs/history/project.md#old-tools-retired-2026-12-26)).
+   session files, with one copy of each shared helper (same day), the old tools removed
+   (same day: [what went, and how to get it back](docs/history/project.md#old-tools-retired-2026-12-26)),
+   and a lighter gallery with a refresh that reads only what changed (same day).
    The rest are unapproved proposals; ask before starting one.
 4. **JetPack 7.** Blocked until `scripts/check_jp7_wheel.ps1` exits 0. Stay on JetPack 6; the
    plan is in [`docs/deployment.md`](docs/deployment.md#jetpack-7-upgrade-plan).
@@ -264,7 +265,9 @@ publishes `makemodel-<run>`.
 - **Services.** The showcase (:8090) and the control panel (:8095) run as the scheduled tasks
   `StreetTrackerShowcase` and `StreetTrackerControlPanel`. Check the task before launching a
   second copy. New data needs `POST /api/refresh` on the showcase; a code change needs a task
-  restart, and restarting the panel kills its running jobs.
+  restart, and restarting the panel kills its running jobs. Stop a site before the `git pull`,
+  not after it: a running site uses changed pages at once, and its old code may be unable to
+  fill them.
 - **Windows slows down what a service starts.** Anything begun by Task Scheduler or WMI runs on
   the PC's efficiency cores, at about half speed, whatever its priority. Every `streettracker`
   command asks for the fast cores as it starts (`common/full_speed.py`). Children don't inherit
@@ -548,6 +551,9 @@ The tracked `.claude/*.py` scripts are checked too, without being run: CI runs
 pyflakes over them (`ruff check --select F .claude/`), and
 `tests/test_claude_scripts.py` fails when one uses a package name that no longer
 exists. If a refactor trips it, fix the script in the same change.
+The gallery's script is tested in a real browser (`tests/test_web/test_gallery_page.py`
+starts Chrome or Edge without a window). Those tests are skipped where neither is
+installed; CI has Chrome.
 A `tests/conftest.py` autouse fixture points
 the plate-gate config at a per-test path, so a calibrated `configs/alpr.json` on
 the dev box never changes what the tests see.
@@ -563,8 +569,9 @@ panel before a sync on the dev box: they hold files of its `.venv` open.
 make, model, year and colour, a per-car metadata editor and the `/stats` traffic page, on
 <http://127.0.0.1:8090/>. Full reference: [`docs/sites.md`](docs/sites.md).
 
-- **Identified cars only**, rebuilt live from `analysis.vehicles.build_vehicles` and merged across
-  sessions by canonical plate. "Regulars" are cars seen on at least two calendar dates.
+- **Identified cars only**, rebuilt live with the two halves of `analysis.vehicles.build_vehicles`
+  (`read_cars`, `group_cars`) and merged across sessions by canonical plate. "Regulars" are cars seen
+  on at least two calendar dates.
 - **The only state it writes** is `<output-root>/showcase_metadata.json` (name, owner, notes,
   favourite), keyed by plate so a tag follows a car across sessions.
 - **Local by default.** It binds `127.0.0.1` because the pages show plates and personal tags;
@@ -574,13 +581,20 @@ make, model, year and colour, a per-car metadata editor and the `/stats` traffic
 - **`/stats` counts every car track**, not just plated ones. One track is about one pass, and
   `class_suspect` tracks are excluded. Speed is in px/s unless `configs/showcase.json` sets a
   calibration; mph is approximate (one global factor, no perspective).
-- **`/stats` remembers each session.** `build_stats` computes one tally per session
-  (`web/stats._tally_session`) and keeps it until one of that session's files changes, so a
-  refresh re-reads only the sessions that changed (under 0.5 s against about 10 s for all 59). Two
-  rules follow. A tally may depend only on its own session's files: anything read per session
-  must be listed in `_stats_files`, or a change to it goes unnoticed. And the tallies must add
-  up to exactly one pass over every record, order included (`_Tally.merge`); the test
-  `test_splitting_records_across_sessions_changes_nothing` holds that.
+- **A refresh reads only the sessions that changed** (2 to 3 s; the first build after a start takes
+  about 30). `/stats` keeps one tally per session (`web/stats._tally_session`), and the gallery keeps
+  what it read of each session and that session's cars (`web/aggregate._session_cars`). Three rules
+  follow:
+  - Anything read per session must be listed in `_stats_files` or `_session_files`, or a change to it
+    goes unnoticed. What comes from elsewhere (the plate gate, the plates other sessions support)
+    goes in the memo's `given`.
+  - What is kept is shared with every later refresh: never change it.
+  - A refresh must equal a rebuild from nothing, order included.
+    `tests/test_web/test_showcase_refresh.py` holds that for the gallery, and
+    `test_splitting_records_across_sessions_changes_nothing` for the tallies.
+- **The gallery's script draws the cards**, 100 at a time as the page is scrolled, from a list of
+  every car in the page. Search, filters and favourites work on that list, so they cover the cars
+  that have no card yet. Only the browser's own Find is limited to the cards drawn so far.
 
 ## Operator control panel
 

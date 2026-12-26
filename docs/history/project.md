@@ -386,8 +386,8 @@ adding-up property itself: the same 400 random records give the same page
 whether they sit in one session or are cut across four.
 
 The showcase gallery (`build_showcase`) is not memoised and still rebuilds
-in full on a refresh. The running showcase needs a task restart to pick the
-change up.
+in full on a refresh (until [2026-12-26](#a-lighter-gallery-and-a-faster-refresh-2026-12-26)).
+The running showcase needs a task restart to pick the change up.
 
 ## CI check of the `.claude` scripts (2026-11-13)
 
@@ -1108,3 +1108,65 @@ snaps are taken, and when, is the same as before.
 `session_20261226_194635`. `camera.json` stayed as it was, and nothing on the PC runs this code. The session
 that closed was the last with the fault: 27 pictures taken, 26 on disk. To go back, `git checkout 703a49f` on
 the Orin and restart.
+
+## A lighter gallery and a faster refresh (2026-12-26)
+
+Item 10 of the December review. The gallery shows the same cars in the same order with the same details, and
+every other page answers as before.
+
+| 73 sessions, 4,694 cars, 2,852 of them regulars | Before | After |
+| --- | --- | --- |
+| A refresh with nothing new | 19.4-21.8 s | 1.9-2.2 s |
+| A refresh with a new week-long session | as long | about 3 s |
+| The first build after a start | 29.9 s | 28.4 s |
+| The gallery page, size | 5.96 MB | 0.81 MB |
+| Page elements when it opens | 93,344 | 2,679 |
+| From asking for it to loaded | 1.6-1.9 s | 0.2 s |
+| of which the server's answer | 0.8 s | 0.1 s |
+| One letter typed in the search box | 37-40 ms, on a phone's width 27-29 | 6 ms |
+| The showcase's memory | 1,766 MB | 1,744 MB |
+
+The page was measured in Edge without a window, as the median of five loads, 1440 pixels wide and 390.
+
+**The refresh.** Of those 20 s, 16 went into `build_vehicles`, over sessions that had not changed.
+Keeping its result per session isn't enough, because a session's cars also depend on the others: under the
+combined gate, a plate read on one track counts once a second track anywhere has read it. So
+`build_vehicles` became two functions. `read_cars` does everything that needs the session's files, and
+notes for each read which plates still need support. `group_cars` takes the plates that have it, and is
+quick. The gallery keeps both results per session. A new week-long session is read once, and changes
+the support in six to nine others, which are grouped again without being read.
+
+**The pictures.** A card links only pictures that are on disk, and `pull --crops-only` adds pictures
+without touching a JSON file. Listing every folder at each refresh would find them, and is what the site
+must not do. The folder's own date shows it too, with one catch: of 400 files added in one go,
+about 300 left the date as it was. So the date is trusted only once the folder has been still for a minute.
+
+**The page.** The server used to write out a card for every car, and a second one for every regular. It now sends a
+row of values per car, and the page's script draws the cards as they are needed. Copying the cars for the
+page took the server 0.5 s, because `dataclasses.asdict` copies everything inside as well. A plain dictionary
+of the fields takes a tenth of that. The page also notes how many cards it had: without that, Reload got
+no further down than the second hundred, in Chrome and in Edge.
+
+**How old and new were compared:**
+
+| What ran | On | Result |
+| --- | --- | --- |
+| the old and the new list of cars | all 73 sessions | byte for byte the same (19 million characters) |
+| a refresh against a rebuild from nothing | the real sessions: a long one taken away, and back; every fourth taken away; two other plate gates, and the real one again | the same each time |
+| the two sites side by side | 10,016 addresses: every car's page and answer, `/stats`, `/people`, `/schedule`, 600 pictures | the same, but for the Refresh button's tooltip |
+| the two galleries in a browser | the text, links, badges and pictures of all 7,546 cards; 784 searches under the filters; stars; scrolling to the end; Back and Reload; at both widths | the same |
+| the tests, with the new code broken in 44 ways | | each one caught |
+
+**What changes in use.** The browser's own Find (Ctrl+F) sees only the cards drawn so far. The search box covers
+every car.
+
+**One size for every picture**, added after the comparison above, so the cards no longer look exactly as before.
+The pictures were meant to be 16:10, but the box grew with any taller photo: on 823 of the first 900 cards, each
+by its own amount. One square photo stretched its card and left a gap under the rest of the row. The box is now
+4:3 whatever the photo. Most photos are close to that shape, so it hides 12 % of a photo on average, where 16:10
+would hide 20 %. On a desktop a card is now 278 pixels high, and 22 more for each further line its name needs,
+where it was anything from 265 to 501. The rail of regulars is 292 pixels high where it was 482.
+
+**Left alone.** Folding the spellings of a plate together across all sessions takes 0.8 s of a refresh.
+rapidfuzz can do it on all cores in 0.1 s with the same answers, but that way is slower for the small groups
+inside one session, and two ways of doing it aren't worth 0.7 s.

@@ -12,8 +12,10 @@ from streettracker.analysis.alpr import base
 from streettracker.analysis.alpr.gate import (
     PlateGate,
     load_plate_support,
+    plates_with_support,
     read_passes,
     resolve_plate_gate,
+    support_needed,
 )
 
 
@@ -122,6 +124,36 @@ def test_read_passes_uses_the_reads_own_agreement() -> None:
     assert not read_passes(g, {**read, "n_agree": 0}, {})
     assert read_passes(g, {**read, "n_agree": 0}, {"AB12CDE": 2})
     assert not read_passes(g, read, {}, n_agree=0)  # explicit override wins
+
+
+def test_support_needed_says_what_a_read_waits_for() -> None:
+    g = PlateGate(mode="combined", supported_conf=0.8, min_support=2)
+    read = {"ocr_text": "ab12 cde", "ocr_conf": 0.85}
+    assert support_needed(g, read) == ("AB12CDE",)
+    assert support_needed(g, {**read, "n_agree": 1}) == ()  # another snap agrees
+    assert support_needed(g, {**read, "ocr_conf": 0.75}) is None  # too unsure for any support
+    assert plates_with_support(g, {"AB12CDE": 2, "CD34EFG": 1}) == {"AB12CDE"}
+
+
+@pytest.mark.parametrize(
+    "gate",
+    [
+        PlateGate(),
+        PlateGate(conf_threshold=0.6),
+        PlateGate("combined"),
+        PlateGate("combined", min_support=1),
+        PlateGate("combined", supported_conf=0.6, min_support=3),
+    ],
+)
+def test_asking_in_two_steps_gives_the_answer_of_read_passes(gate: PlateGate) -> None:
+    counts = [None, {}, *({"AB12CDE": n, "CD34EFG": 9} for n in range(5))]
+    for conf in (None, 0.5, 0.7, 0.8, 0.85, 0.9, 1.0):
+        for n_agree in (None, 0, 1, 2):
+            read = {"ocr_text": "AB12 cde", "ocr_conf": conf, "n_agree": n_agree}
+            needs = support_needed(gate, read)
+            for support in counts:
+                passes = needs is not None and plates_with_support(gate, support).issuperset(needs)
+                assert passes == read_passes(gate, read, support), (read, support)
 
 
 def test_load_plate_support_rereads_only_the_rollup_that_changed(

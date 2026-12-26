@@ -1171,6 +1171,21 @@ def test_parked_beacon_suppressed_into_episode(tmp_path: Path, sample_track: Tra
     assert sum(1 for v in vehicles if v.plate is None) == 4
 
 
+def test_leaving_out_the_unread_changes_nothing_else(
+    tmp_path: Path, sample_track: TrackRecord
+) -> None:
+    """The showcase asks for the plated cars only, and the reading drops the
+    other tracks' records and predictions early."""
+    session = _parked_session(tmp_path, sample_track)
+    (session / "session_test_makemodel_by_track.json").write_text(
+        json.dumps({"tracks": [_cnn_row(tid, "KIA", 0.9) for tid in (42, 43, 90)]})
+    )
+    every = build_vehicles(session)
+    plated = build_vehicles(session, include_unread=False)
+    assert plated == [v for v in every if v.plate]
+    assert (len(plated), len(every)) == (2, 6)
+
+
 def test_parked_suppression_disabled_restores_phantom_visits(
     tmp_path: Path, sample_track: TrackRecord
 ) -> None:

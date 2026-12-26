@@ -10,15 +10,15 @@ Runs on the dev box, off-device -- contrast :mod:`streettracker.device.dashboard
 Design:
 
 * **Aggregate once, cache in memory.** :func:`build_showcase` +
-  :func:`build_stats` read every session under the output root; on the current
-  corpus (68 sessions, 4,700 cars) a refresh takes about 20 s and the first
-  build after a start about 30 s (measured 2026-12-25): :func:`build_stats`
-  keeps each session's tally until that session's files change, but the car
-  gallery is rebuilt in full every time. The result is cached in a
-  :class:`_State` holder on the app. ``POST /api/refresh`` re-aggregates
+  :func:`build_stats` read every session under the output root, and keep what
+  they made of each until something it was made from changes. On the current
+  corpus (73 sessions, 4,700 cars) the first build after a start takes about
+  30 s and a refresh 2 to 3 s (measured 2026-12-26), or as long as the first
+  build when every session changed, as after a reinfer. The result is cached
+  in a :class:`_State` holder on the app. ``POST /api/refresh`` re-aggregates
   *in place* (so we never mutate the app mapping after start, which aiohttp
-  deprecates) to pick up newly pulled sessions. Because that rebuild is slow,
-  the refresh handler runs it in a worker thread
+  deprecates) to pick up newly pulled sessions. Because that is slow for a
+  request, the refresh handler runs it in a worker thread
   (:meth:`_State.reaggregate_async`) and publishes the finished view
   atomically, so the site keeps serving cached pages meanwhile; a lock
   serialises concurrent refreshes. Startup still rebuilds synchronously (no
@@ -116,7 +116,7 @@ class _State:
     _last_look: tuple[float, _DiskState] | None = field(default=None, repr=False)
     _look_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     # Serialises refreshes so two overlapping POSTs can't run duplicate
-    # (~20 s) rebuilds or publish over each other.
+    # rebuilds or publish over each other.
     _refresh_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
 
     def _merge_map(self) -> dict[str, str]:
@@ -137,8 +137,8 @@ class _State:
         Touches no shared state, so it's safe to run in a worker thread -- it
         can't publish a half-built view. Caller applies the result via
         :meth:`_publish`. The state of the disk is captured *first* so that any
-        file landing during the (~20 s) aggregation is seen as staleness on
-        the next check rather than being silently folded in as up-to-date."""
+        file landing during the aggregation is seen as staleness on the next
+        check rather than being silently folded in as up-to-date."""
         built_from = _disk_state(self.output_root)
         cars = build_showcase(self.output_root, merge_map=self._merge_map())
         return (
@@ -179,8 +179,8 @@ class _State:
 
     async def reaggregate_async(self) -> None:
         """Rebuild off the event loop so the site stays responsive during the
-        ~20 s aggregation: compute in a worker thread, then publish on the
-        loop. Serialised so overlapping refreshes don't duplicate the work."""
+        aggregation: compute in a worker thread, then publish on the loop.
+        Serialised so overlapping refreshes don't duplicate the work."""
         async with self._refresh_lock:
             self._publish(await asyncio.to_thread(self._compute))
 
@@ -353,11 +353,35 @@ async def _render(request: web.Request, template: str, **ctx: Any) -> web.Respon
     return render(request, template, **ctx)
 
 
+# What the gallery shows of a car, or searches and filters by.
+_CARD_FIELDS = (
+    "plate",
+    "kind",
+    "make",
+    "model",
+    "year",
+    "primary_colour",
+    "n_visits",
+    "classification",
+    "classification_certainty",
+    "thumb",
+    "tagged",
+)
+_CARD_META = ("owner", "name", "favourite")
+
+
 async def _gallery(request: web.Request) -> web.Response:
+    """The page gets every car, as a row of values, and draws the cards itself
+    as it is scrolled. Written out as HTML they were 93,000 elements."""
     store = request.app[META_STORE].load()
     cars = _merge_all(request.app[STATE].cars, store)
-    regulars = [c for c in cars if c["kind"] == "different-day"]
-    return await _render(request, "gallery.html", cars=cars, regulars=regulars, stats=_stats(cars))
+    return await _render(
+        request,
+        "gallery.html",
+        card_fields=[*_CARD_FIELDS, *_CARD_META],
+        cards=[[*(c[f] for f in _CARD_FIELDS), *(c["meta"][f] for f in _CARD_META)] for c in cars],
+        stats=_stats(cars),
+    )
 
 
 async def _car_page(request: web.Request) -> web.Response:

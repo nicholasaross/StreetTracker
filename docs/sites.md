@@ -46,11 +46,12 @@ with the regularly-appearing ones featured, plus a per-car metadata editor
 uv run streettracker showcase --output-root output   # http://127.0.0.1:8090/
 ```
 
-- **Identified cars only.** `web/aggregate.build_showcase` pools the plated
-  subset from `analysis.vehicles.build_vehicles` (rebuilt **live** — the
-  on-disk `*_vehicles.json` can be stale, e.g. written before `dvsa-label`)
-  into one card per physical car, keyed by canonical plate and merged across
-  sessions with the same fuzzy clustering `vehicles` uses within one.
+- **Identified cars only.** `web/aggregate.build_showcase` pools each
+  session's plated cars into one card per physical car, keyed by canonical
+  plate and merged across sessions with the same fuzzy clustering `vehicles`
+  uses within one. It works them out **live**, with the two halves of
+  `analysis.vehicles.build_vehicles`: the on-disk `*_vehicles.json` can be
+  stale, e.g. written before `dvsa-label`.
   It also surfaces the richer DVSA fields (`primary_colour`/`fuel_type`/
   `engine_size_cc`) read straight from `<session>_dvsa_labels.json`.
   "Regulars" = the `different-day` kind (seen on ≥2 calendar dates).
@@ -59,9 +60,32 @@ uv run streettracker showcase --output-root output   # http://127.0.0.1:8090/
   car across every session. This is the _only_ state the site writes;
   everything else is read-only upstream data.
 - **Local-only by default** (binds `127.0.0.1`; the page shows plate data +
-  personal tags). `--host 0.0.0.0` opts into LAN exposure. `POST /api/refresh`
-  re-aggregates in place after new sessions are pulled. Images are served from
-  the output root through a `.jpg`-only, single-segment-validated route.
+  personal tags). `--host 0.0.0.0` opts into LAN exposure. Images are served
+  from the output root through a `.jpg`-only, single-segment-validated route.
+- **The gallery draws its cards as it is scrolled** (2026-12-26). The page
+  carries every car as a row of values, and its script makes 100 cards, then
+  100 more whenever the last one comes within 1,200 pixels of view. The rail of
+  regulars does the same sideways. Search, filters and favourites work
+  on the rows, so they cover every car, drawn or not. The browser's own Find
+  (Ctrl+F) sees only the cards drawn so far. Reload and Back return to the same
+  place, because the page remembers how many cards it had. Every picture has the
+  same 4:3 box, and a photo of another shape is cropped to fill it.
+- **`POST /api/refresh` reads only what changed** (2026-12-26). It takes about
+  2 s with nothing new and 3 s with a new week-long session, against about 20 s
+  before. The first build after a start still reads every session (about 30 s),
+  and so does a refresh after something changed them all, such as a reinfer or
+  a new plate gate. For the gallery, two things are kept per session
+  (`aggregate._session_cars`):
+
+  | What is kept | Until |
+  | --- | --- |
+  | what was read from the session's folder | one of its files (`_session_files`), the list of its pictures or the plate gate changes |
+  | its cars, grouped by plate | the first changes, or another session starts or stops supporting one of its plates |
+
+  The list of pictures is judged by the folder's own date, and only once the
+  folder has been still for a minute: files added at the same moment can leave
+  the same date. A session that changed in the last minute is read again each
+  time. `/stats` has its own memo, described below.
 - **"New on disk" badge.** Every page, and a 45 s poll from each open tab, asks
   whether a session was added or changed since the last refresh
   (`_State.stale_sessions`). The answer comes from the state of the JSON files a

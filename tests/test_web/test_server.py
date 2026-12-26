@@ -289,12 +289,22 @@ async def test_stats_page_carries_every_logo(client: TestClient) -> None:
     assert len(logos) > 30 and list(logos) == sorted(logos)
 
 
-async def test_gallery_renders(client: TestClient) -> None:
-    r = await client.get("/")
-    assert r.status == 200
-    html = await r.text()
-    assert "AB12CDE" in html
-    assert "identified cars" in html
+async def test_gallery_carries_every_car_as_the_api_has_it(client: TestClient) -> None:
+    """The page's script draws the cards from these rows, with the operator's
+    tags and corrections in them (test_gallery_page.py looks at the cards)."""
+    tag = {"owner": "Sam", "favourite": True, "make_override": "SEAT"}
+    assert (await client.put("/api/cars/AB12CDE/metadata", json=tag)).status == 200
+    html = await (await client.get("/")).text()
+    fields = json.loads(html.split("const FIELDS = ", 1)[1].split(";\n", 1)[0])
+    rows = json.loads(html.split("const CARS = ", 1)[1].split(".map(", 1)[0])
+
+    cars = await (await client.get("/api/cars")).json()
+    assert [dict(zip(fields, row, strict=True)) for row in rows] == [
+        {f: car["meta"][f] if f in ("owner", "name", "favourite") else car[f] for f in fields}
+        for car in cars
+    ]
+    assert rows[0][fields.index("make")] == "SEAT"
+    assert "<b>1</b> identified cars" in html and "<b>1</b> tagged by you" in html
 
 
 async def test_car_page_renders_and_404(client: TestClient) -> None:

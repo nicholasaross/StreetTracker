@@ -74,7 +74,9 @@
       transition: transform .08s ease, border-color .08s ease;
     }
     .card:hover { transform: translateY(-2px); border-color: var(--accent); }
-    .card .thumb { aspect-ratio: 16/10; background: #000 center/cover no-repeat; display: block; }
+    /* One size for every picture. Without min-height the box grows to the height of a
+       taller photo, and the whole row with it. Most photos are close to 4:3. */
+    .card .thumb { aspect-ratio: 4/3; min-height: 0; background: #000 center/cover no-repeat; display: block; }
     .card .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
     .card .body { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 4px; }
     .plate {
@@ -171,7 +173,7 @@
         <span class="dot"></span><span id="stale-count">{{ stale_count }}</span>&nbsp;new on disk
       </button>
       <button class="btn-refresh" id="btn-refresh" type="button" onclick="refreshData()"
-              title="Re-aggregate the showcase to pick up newly pulled sessions (about 20 s)">
+              title="Re-aggregate the showcase to pick up newly pulled sessions (a few seconds)">
         <span class="ico">↻</span><span class="lbl">Refresh</span>
       </button>
       <span class="refresh-note" id="refresh-note" role="status" aria-live="polite"></span>
@@ -193,8 +195,9 @@
     }
 
     // Header "Refresh" button: re-aggregate the showcase (picks up newly pulled
-    // sessions), show an elapsed-time note while it runs (~20 s), then reload
-    // so every page reflects the new data + "Data through" date.
+    // sessions), show an elapsed-time note while it runs (half a minute when
+    // every session changed), then reload so every page reflects the new data +
+    // "Data through" date.
     async function refreshData() {
       const btn = document.getElementById("btn-refresh");
       const note = document.getElementById("refresh-note");
