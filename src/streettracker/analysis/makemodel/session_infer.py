@@ -65,6 +65,7 @@ from streettracker.analysis.snap_assets import (
 )
 from streettracker.analysis.vehicle_locator import SnapVehicleLocator, resolve_crop_settings
 from streettracker.common.fileio import atomic_write_text, read_json
+from streettracker.common.session_files import SessionFiles
 
 if TYPE_CHECKING:
     import numpy as np
@@ -358,7 +359,7 @@ class SessionInference(abc.ABC, Generic[C]):
         """The rows to start from, one per snap (``None`` for those with no
         row yet), and the positions of the snaps to classify."""
         if args.only_changed:
-            img_path = self._image_file(args.session_dir)
+            img_path, _ = self._files(args.session_dir)
             saved = _saved_rows(img_path)
             if saved is not None:
                 return self._keep_unchanged(clf, locator, snaps, saved)
@@ -386,8 +387,7 @@ class SessionInference(abc.ABC, Generic[C]):
         n_no_box = sum(1 for row in per_image if not row["has_bbox"])
         by_track = self.aggregate(per_image, args.conf_threshold)
 
-        img_path = self._image_file(args.session_dir)
-        track_path = args.session_dir / f"{args.session_dir.name}_{self.tag}_by_track.json"
+        img_path, track_path = self._files(args.session_dir)
         stamp = {} if locator.rule is None else {"stationary_guard": locator.rule}
         atomic_write_text(img_path, json.dumps(per_image, indent=2))
         atomic_write_text(track_path, json.dumps({**stamp, "tracks": by_track}, indent=2))
@@ -395,8 +395,11 @@ class SessionInference(abc.ABC, Generic[C]):
         print(f"[{self.tag}] wrote {track_path}")
         return f"[{self.tag}] {self.summary(by_track, args.conf_threshold, n_no_box, locator)}"
 
-    def _image_file(self, session_dir: Path) -> Path:
-        return session_dir / f"{session_dir.name}_{self.tag}.json"
+    def _files(self, session_dir: Path) -> tuple[Path, Path]:
+        """The per-image and the per-track file. :class:`SessionFiles` calls
+        them by the command's tag."""
+        files = SessionFiles(session_dir)
+        return getattr(files, self.tag), getattr(files, f"{self.tag}_by_track")
 
     # ---- --only-changed -----------------------------------------------
 

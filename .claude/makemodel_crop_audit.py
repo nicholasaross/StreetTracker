@@ -41,9 +41,9 @@ from rapidfuzz import fuzz
 from streettracker.analysis.alpr.fullframe import (
     DEFAULT_MIN_VEHICLE_H_PX,
     DEFAULT_VEHICLE_IMGSZ,
-    _point_in_polygon,
 )
 from streettracker.analysis.snap_assets import load_bbox_index, resolve_bbox_hint
+from streettracker.common.geometry import point_in_polygon
 
 _NAME_RE = re.compile(
     r"^(?P<car>.+)_(?P<session>session_\d{8}_\d{6})_(?P<tid>\d+)_(?P<n>\d+)\.jpg$"
@@ -203,7 +203,7 @@ def main() -> int:
             if b[3] - b[1] < DEFAULT_MIN_VEHICLE_H_PX:
                 continue
             cx, cy = (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
-            if poly is not None and not _point_in_polygon(cx, cy, poly):
+            if poly is not None and not point_in_polygon(cx, cy, poly):
                 continue
             cands.append((((cx - hx) ** 2 + (cy - hy) ** 2) ** 0.5, b))
         cands.sort(key=lambda c: c[0])

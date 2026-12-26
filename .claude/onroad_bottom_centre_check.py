@@ -69,7 +69,6 @@ from streettracker.analysis.alpr.fullframe import (
     DEFAULT_MAX_CANDIDATES,
     DEFAULT_RETRY_MIN_HINT_IOU,
     TrajectoryCropDetector,
-    _iou,
     load_road_polygon,
     rank_vehicle_candidates,
 )
@@ -79,6 +78,7 @@ from streettracker.analysis.alpr.preferred import FastPlateOcrRecognizer, OpenIm
 from streettracker.analysis.alpr.runner import PipelineRunner
 from streettracker.analysis.alpr.staticfilter import find_static_spots, mark_static_suspects
 from streettracker.analysis.dvsa import is_canonical_uk_plate
+from streettracker.common.geometry import iou
 
 SNAP_W, SNAP_H = 4512, 2512
 DERIVED = ("static_suspect", "colour_suspect", "plate_colour")
@@ -207,7 +207,7 @@ def main() -> None:
         retry = [
             b
             for b in rank_vehicle_candidates(b4, SNAP_W, SNAP_H, on_road_point="bottom", **kw)
-            if b not in tried and _iou(b, hint) >= DEFAULT_RETRY_MIN_HINT_IOU
+            if b not in tried and iou(b, hint) >= DEFAULT_RETRY_MIN_HINT_IOU
         ]
         if retry:
             todo.append((i, hint))

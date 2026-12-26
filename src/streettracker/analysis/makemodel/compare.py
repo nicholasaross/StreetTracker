@@ -56,7 +56,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from streettracker.common.fileio import atomic_write_text
+from streettracker.common.fileio import atomic_write_text, read_json, require_json
+from streettracker.common.session_files import SessionFiles
 
 _SAMPLE_NAME_RE = re.compile(
     r"^(?P<car>.+)_(?P<session>session_\d{8}_\d{6})_(?P<tid>\d+)_(?P<n>\d+)\.jpg$"
@@ -140,7 +141,7 @@ def _colour_group(colour: str) -> str:
 
 
 def _manifest(corpus_dir: Path) -> dict[str, Any]:
-    return json.loads((corpus_dir / "manifest.json").read_text(encoding="utf-8"))
+    return require_json(corpus_dir / "manifest.json")
 
 
 def corpus_cars(corpus_dir: Path) -> set[str]:
@@ -240,9 +241,9 @@ def session_cars(
     label_of: dict[str, str] = {}
     tracks_of: dict[str, set[tuple[str, int]]] = defaultdict(set)
     for sess in sessions:
-        path = output_root / sess / f"{sess}_dvsa_labels.json"
+        path = SessionFiles(output_root / sess).dvsa_labels
         try:
-            labels = json.loads(path.read_text(encoding="utf-8")).get("labels") or {}
+            labels = require_json(path).get("labels") or {}
         except (OSError, json.JSONDecodeError) as exc:
             raise ValueError(f"{path}: no readable DVSA labels ({exc})") from exc
         for plate, row in labels.items():
@@ -366,13 +367,8 @@ def _file_fingerprint(path: Path) -> dict[str, Any]:
 
 def _production_corpus(production: Path, runs_dir: Path) -> Path | None:
     """Production's training corpus dir, from the promotion sidecar."""
-    sidecar = production.with_suffix(".meta.json")
-    try:
-        name = (json.loads(sidecar.read_text(encoding="utf-8")).get("trained_corpus") or {}).get(
-            "name"
-        )
-    except (OSError, json.JSONDecodeError):
-        return None
+    sidecar = read_json(production.with_suffix(".meta.json"), {})
+    name = (sidecar.get("trained_corpus") or {}).get("name")
     if not name:
         return None
     d = runs_dir / name
@@ -711,7 +707,7 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         exclude = [prod_corpus]
     for sess in args.eval_session or []:
-        if not (args.output_root / sess / f"{sess}_dvsa_labels.json").is_file():
+        if not SessionFiles(args.output_root / sess).dvsa_labels.is_file():
             print(f"[makemodel-compare] {sess}: no DVSA labels under {args.output_root}")
             return 1
 

@@ -26,8 +26,9 @@ from pathlib import Path
 from typing import Any
 
 from streettracker.common.color import vote_color
-from streettracker.common.fileio import atomic_write_text
+from streettracker.common.fileio import atomic_write_text, require_json, require_jsonl
 from streettracker.common.hourly import build_hourly_rollup
+from streettracker.common.session_files import SessionFiles, existing_file
 
 # Suffixes searched for the color-reference crop, in priority order.
 # Older sessions had a dedicated `_color.jpg`; newer ones consolidated
@@ -99,20 +100,15 @@ def recolor_session(session_dir: Path) -> RecolorStats:
     # deferred — analysis hosts without cv2 can still import this module
     from streettracker.analysis.snap_assets import read_image
 
-    jsonl_paths = sorted(session_dir.glob("*_events.jsonl"))
-    if not jsonl_paths:
+    files = SessionFiles(session_dir)
+    jsonl_path = existing_file(files.events)
+    if jsonl_path is None:
         raise FileNotFoundError(f"No *_events.jsonl in {session_dir}")
-    jsonl_path = jsonl_paths[0]
-    data_paths = sorted(session_dir.glob("*_data.json"))
-    hourly_paths = sorted(session_dir.glob("*_hourly.json"))
-    html_paths = sorted(session_dir.glob("*_summary.html"))
+    data_path = existing_file(files.data)
+    hourly_path = existing_file(files.hourly)
+    html_path = existing_file(files.summary_html)
 
-    records: list[dict[str, Any]] = []
-    for line in jsonl_path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if line:
-            records.append(json.loads(line))
-
+    records: list[dict[str, Any]] = require_jsonl(jsonl_path)
     stats = RecolorStats(records_total=len(records))
 
     for r in records:
@@ -135,19 +131,17 @@ def recolor_session(session_dir: Path) -> RecolorStats:
     atomic_write_text(jsonl_path, "\n".join(lines) + ("\n" if lines else ""))
 
     # Rewrite data.json
-    if data_paths:
-        atomic_write_text(data_paths[0], json.dumps(records, indent=2))
+    if data_path is not None:
+        atomic_write_text(data_path, json.dumps(records, indent=2))
 
     # Rewrite hourly.json — preserve existing ir_periods, recompute breakdowns.
-    if hourly_paths:
-        existing = json.loads(hourly_paths[0].read_text(encoding="utf-8"))
-        ir_periods = existing.get("ir_periods", [])
+    if hourly_path is not None:
+        ir_periods = require_json(hourly_path).get("ir_periods", [])
         rollup = build_hourly_rollup(records, ir_periods)
-        atomic_write_text(hourly_paths[0], json.dumps(rollup, indent=2))
+        atomic_write_text(hourly_path, json.dumps(rollup, indent=2))
 
     # Patch embedded JSON inside summary.html.
-    if html_paths:
-        html_path = html_paths[0]
+    if html_path is not None:
         html = html_path.read_text(encoding="utf-8")
         new_blob = json.dumps([_embedded_row(r) for r in records], separators=(",", ":"))
         new_html, n = _EMBEDDED_JSON_RE.subn(lambda m: m.group(1) + new_blob + m.group(3), html)

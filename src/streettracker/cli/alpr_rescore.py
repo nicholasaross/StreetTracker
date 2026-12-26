@@ -41,6 +41,7 @@ from streettracker.analysis.alpr.base import (
     PlateRead,
     plate_conf_threshold,
     resolve_plate_conf_threshold,
+    saved_plate_crop,
 )
 from streettracker.cli.alpr_run import _rollup_by_track
 from streettracker.common.fileio import atomic_write_text
@@ -72,20 +73,6 @@ def is_rescorable(record: dict[str, Any]) -> bool:
     return record.get("pipeline") in FAST_PLATE_OCR_PIPELINES and bool(record.get("crop_path"))
 
 
-def crop_path_for(record: dict[str, Any], session_dir: Path) -> Path | None:
-    """The saved plate crop: ``alpr_crops/<pipeline>/<image>`` in the session
-    (portable if the session moved), else the recorded absolute path."""
-    name, pipeline = record.get("image"), record.get("pipeline")
-    if name and pipeline:
-        p = session_dir / "alpr_crops" / str(pipeline) / str(name)
-        if p.is_file():
-            return p
-    stored = record.get("crop_path")
-    if stored and Path(stored).is_file():
-        return Path(stored)
-    return None
-
-
 def rescore_records(
     records: list[dict[str, Any]],
     session_dir: Path,
@@ -109,7 +96,7 @@ def rescore_records(
         old_text = r.get("ocr_text") or None
         if r.get("ocr_conf") is not None:
             stats.old_conf.append(float(r["ocr_conf"]))
-        path = crop_path_for(r, session_dir)
+        path = saved_plate_crop(r, session_dir)
         image = read_image(path) if path is not None else None
         if image is None:
             stats.n_missing += 1
@@ -230,7 +217,7 @@ def main(argv: list[str] | None = None) -> int:
 
     records: list[dict[str, Any]] = json.loads(alpr_path.read_text(encoding="utf-8"))
     rescorable = [r for r in records if is_rescorable(r)]
-    missing = [r for r in rescorable if crop_path_for(r, session_dir) is None]
+    missing = [r for r in rescorable if saved_plate_crop(r, session_dir) is None]
     print(f"[alpr-rescore] {label}: {len(rescorable)} fast-plate-ocr reads with saved plate crops")
     if missing and not args.allow_missing:
         print(

@@ -14,7 +14,6 @@ duplicating the scaling logic. ``cli/alpr_run.py`` re-imports them.
 
 from __future__ import annotations
 
-import json
 from collections import deque
 from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -22,6 +21,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from streettracker.analysis.alpr.base import parse_snap_filename
+from streettracker.common.fileio import read_json
+from streettracker.common.session_files import SessionFiles
 
 if TYPE_CHECKING:
     from concurrent.futures import Future
@@ -120,46 +121,34 @@ def load_bbox_index(
     and pick the sub-stream frame size out of _meta.json. Returns empty
     dict + ``None`` size for sessions that pre-date the bbox-capture
     change (no error, callers fall back to no-hint)."""
-    session_label = session_dir.name
-    data_path = session_dir / f"{session_label}_data.json"
-    meta_path = session_dir / f"{session_label}_meta.json"
+    files = SessionFiles(session_dir)
 
     bbox_index: dict[tuple[int, int], tuple[int, int, int, int]] = {}
-    if data_path.exists():
-        try:
-            records = json.loads(data_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            records = []
-        for r in records:
-            tid = r.get("track_id")
-            snaps = r.get("main_snaps") or []
-            bboxes = r.get("main_snap_bboxes")
-            if tid is None or not snaps or not bboxes:
+    for r in read_json(files.data, []):
+        tid = r.get("track_id")
+        snaps = r.get("main_snaps") or []
+        bboxes = r.get("main_snap_bboxes")
+        if tid is None or not snaps or not bboxes:
+            continue
+        if len(bboxes) != len(snaps):
+            # Schema violation: skip rather than misalign.
+            continue
+        for n, bb in zip(snaps, bboxes, strict=False):
+            if bb is None:
                 continue
-            if len(bboxes) != len(snaps):
-                # Schema violation: skip rather than misalign.
+            try:
+                x1, y1, x2, y2 = (int(v) for v in bb)
+            except (TypeError, ValueError):
                 continue
-            for n, bb in zip(snaps, bboxes, strict=False):
-                if bb is None:
-                    continue
-                try:
-                    x1, y1, x2, y2 = (int(v) for v in bb)
-                except (TypeError, ValueError):
-                    continue
-                bbox_index[(int(tid), int(n))] = (x1, y1, x2, y2)
+            bbox_index[(int(tid), int(n))] = (x1, y1, x2, y2)
 
     sub_size: tuple[int, int] | None = None
-    if meta_path.exists():
+    fs = read_json(files.meta, {}).get("frame_size")
+    if isinstance(fs, list) and len(fs) == 2:
         try:
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            meta = {}
-        fs = meta.get("frame_size")
-        if isinstance(fs, list) and len(fs) == 2:
-            try:
-                sub_size = (int(fs[0]), int(fs[1]))
-            except (TypeError, ValueError):
-                sub_size = None
+            sub_size = (int(fs[0]), int(fs[1]))
+        except (TypeError, ValueError):
+            sub_size = None
 
     return bbox_index, sub_size
 
@@ -171,16 +160,8 @@ def load_done_bbox_index(
     ``main_snap_bboxes_done`` (where the car was when the 4K snap
     actually landed). Empty for sessions recorded before the field
     existed -- callers fall back to fire-time windows."""
-    session_label = session_dir.name
-    data_path = session_dir / f"{session_label}_data.json"
     out: dict[tuple[int, int], tuple[int, int, int, int]] = {}
-    if not data_path.exists():
-        return out
-    try:
-        records = json.loads(data_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return out
-    for r in records:
+    for r in read_json(SessionFiles(session_dir).data, []):
         tid = r.get("track_id")
         snaps = r.get("main_snaps") or []
         bboxes = r.get("main_snap_bboxes_done")
@@ -203,16 +184,8 @@ def load_snap_times(session_dir: Path) -> dict[tuple[int, int], float]:
     (2026-10-04) gives each snap its track's start time instead, which is
     within the few seconds a track lasts. Snaps of tracks with no record
     are left out."""
-    session_label = session_dir.name
-    data_path = session_dir / f"{session_label}_data.json"
     out: dict[tuple[int, int], float] = {}
-    if not data_path.exists():
-        return out
-    try:
-        records = json.loads(data_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return out
-    for r in records:
+    for r in read_json(SessionFiles(session_dir).data, []):
         tid = r.get("track_id")
         snaps = r.get("main_snaps") or []
         if tid is None or not snaps:

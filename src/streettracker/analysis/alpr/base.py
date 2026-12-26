@@ -14,7 +14,9 @@ import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+
+from streettracker.common.fileio import require_json
 
 if TYPE_CHECKING:
     import numpy as np
@@ -68,7 +70,7 @@ def resolve_plate_conf_threshold(override: float | None = None) -> tuple[float, 
     if not path.is_file():
         return DEFAULT_PLATE_CONF_THRESHOLD, "default"
     try:
-        cfg = json.loads(path.read_text(encoding="utf-8"))
+        cfg = require_json(path)
     except (OSError, json.JSONDecodeError) as exc:
         raise ValueError(f"{path}: unreadable ({exc})") from exc
     if not isinstance(cfg, dict):
@@ -188,6 +190,23 @@ def parse_snap_filename(name: str) -> tuple[str, int, int] | None:
     if not m:
         return None
     return m.group("cls"), int(m.group("tid")), int(m.group("n"))
+
+
+def saved_plate_crop(record: dict[str, Any], session_dir: Path) -> Path | None:
+    """The plate crop ``alpr-run`` saved for a read, or ``None`` if it's gone.
+
+    ``alpr_crops/<pipeline>/<image>`` in the session's folder, which holds
+    after the session has moved, else the path recorded with the read."""
+    name, pipeline = record.get("image"), record.get("pipeline")
+    if name and pipeline:
+        own = session_dir / "alpr_crops" / str(pipeline) / str(name)
+        if own.is_file():
+            return own
+    if record.get("crop_path"):
+        recorded = Path(str(record["crop_path"]).replace("\\", "/"))
+        if recorded.is_file():
+            return recorded
+    return None
 
 
 _ALNUM_RE = re.compile(r"[^A-Z0-9]")

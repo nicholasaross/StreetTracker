@@ -39,13 +39,14 @@ FD61PVX (a resident's car that genuinely drives through daily) scatters
 
 from __future__ import annotations
 
-import json
 import statistics
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 from streettracker.analysis.dvsa import is_canonical_uk_plate
+from streettracker.common.fileio import read_json
+from streettracker.common.session_files import SessionFiles
 
 # A position cluster needs at least this many distinct MOVING host tracks
 # to count as a beacon. BotSORT occasionally splits one stationary car
@@ -108,13 +109,7 @@ class ParkedDetection:
 def load_alpr_entries(session_dir: Path) -> list[dict[str, Any]]:
     """Per-image ALPR entries (``<session>_alpr.json``), or ``[]`` when the
     file is absent/unreadable (sessions where ``alpr-run`` never ran)."""
-    path = session_dir / f"{session_dir.name}_alpr.json"
-    if not path.exists():
-        return []
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return []
+    payload = read_json(SessionFiles(session_dir).alpr)
     return payload if isinstance(payload, list) else []
 
 

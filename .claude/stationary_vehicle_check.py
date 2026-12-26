@@ -43,7 +43,6 @@ import numpy as np
 
 from streettracker.analysis.alpr.fullframe import load_road_polygon
 from streettracker.analysis.snap_assets import discover_vehicle_snaps, image_size
-from streettracker.analysis.stationary import iou
 from streettracker.analysis.vehicle_locator import (
     SnapVehicleLocator,
     VehicleBoxCache,
@@ -51,6 +50,7 @@ from streettracker.analysis.vehicle_locator import (
     load_alpr_reads,
     plate_anchored_box,
 )
+from streettracker.common.geometry import iou
 
 ROAD_POLYGON = Path(".claude/triggers_proposal.json")
 

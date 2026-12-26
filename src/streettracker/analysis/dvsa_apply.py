@@ -30,7 +30,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from streettracker.common.fileio import atomic_write_text
+from streettracker.common.fileio import atomic_write_text, require_json, require_jsonl
+from streettracker.common.session_files import SessionFiles, existing_file
 
 
 @dataclass(slots=True)
@@ -71,31 +72,26 @@ def apply_dvsa_labels(session_dir: Path) -> ApplyStats:
     ``FileNotFoundError`` only when the harvest labels tracks but the
     session has no ``*_events.jsonl`` to rewrite.
     """
-    labels_paths = sorted(session_dir.glob("*_dvsa_labels.json"))
+    files = SessionFiles(session_dir)
+    labels_path = existing_file(files.dvsa_labels)
     payload: Any = None
-    if labels_paths:
+    if labels_path is not None:
         try:
-            payload = json.loads(labels_paths[0].read_text(encoding="utf-8"))
+            payload = require_json(labels_path)
         except json.JSONDecodeError:
             payload = None
     if not isinstance(payload, dict):
         return ApplyStats()
     tmap = _track_label_map(payload)
 
-    jsonl_paths = sorted(session_dir.glob("*_events.jsonl"))
-    if not jsonl_paths:
+    jsonl_path = existing_file(files.events)
+    if jsonl_path is None:
         if not tmap:
             return ApplyStats()
         raise FileNotFoundError(f"No *_events.jsonl in {session_dir}")
-    jsonl_path = jsonl_paths[0]
-    data_paths = sorted(session_dir.glob("*_data.json"))
+    data_path = existing_file(files.data)
 
-    records: list[dict[str, Any]] = []
-    for line in jsonl_path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if line:
-            records.append(json.loads(line))
-
+    records: list[dict[str, Any]] = require_jsonl(jsonl_path)
     stats = ApplyStats(records_total=len(records), track_ids_available=len(tmap))
     for r in records:
         if r.get("class_name") != "car":
@@ -116,8 +112,8 @@ def apply_dvsa_labels(session_dir: Path) -> ApplyStats:
 
     lines = [json.dumps(r, separators=(",", ":")) for r in records]
     atomic_write_text(jsonl_path, "\n".join(lines) + ("\n" if lines else ""))
-    if data_paths:
-        atomic_write_text(data_paths[0], json.dumps(records, indent=2))
+    if data_path is not None:
+        atomic_write_text(data_path, json.dumps(records, indent=2))
     return stats
 
 
@@ -134,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
     if not session_dir.is_dir():
         print(f"[dvsa-apply] not a directory: {session_dir}")
         return 1
-    if not sorted(session_dir.glob("*_dvsa_labels.json")):
+    if existing_file(SessionFiles(session_dir).dvsa_labels) is None:
         print(
             f"[dvsa-apply] no *_dvsa_labels.json in {session_dir} -- run "
             f"`streettracker dvsa-label {session_dir}` first."

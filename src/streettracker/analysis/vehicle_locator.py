@@ -66,7 +66,7 @@ from streettracker.analysis.stationary import (
     sits_on,
     taken_by,
 )
-from streettracker.common.fileio import atomic_write_json, atomic_write_text
+from streettracker.common.fileio import atomic_write_json, atomic_write_text, read_json
 from streettracker.common.session_files import SessionFiles
 
 if TYPE_CHECKING:
@@ -83,7 +83,6 @@ CROP_MODES = ("hint", "plate", "fullframe")
 VEHICLE_BOX_CLASSES = (2, 3, 5, 7)
 VEHICLE_BOX_CONF = 0.2
 DEFAULT_VEHICLE_MODEL = "yolov8m.pt"
-CACHE_SUFFIX = "_vehicle_boxes.json"
 _CACHE_FLUSH_EVERY = 500
 
 # Same-length OCR variants of one plate score >= 85 (one char off on 7).
@@ -112,15 +111,8 @@ def plate_matches(read: str | None, plate: str) -> bool:
 def load_alpr_reads(session_dir: Path) -> dict[tuple[int, int], list[dict[str, Any]]]:
     """``(track_id, snap_index) -> [alpr record, ...]`` from ``_alpr.json``
     (empty when the session hasn't been through ``alpr-run``)."""
-    path = session_dir / f"{session_dir.name}_alpr.json"
     out: dict[tuple[int, int], list[dict[str, Any]]] = defaultdict(list)
-    if not path.exists():
-        return out
-    try:
-        records = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return out
-    for r in records:
+    for r in read_json(SessionFiles(session_dir).alpr, []):
         tid, n = r.get("track_id"), r.get("snap_index")
         if tid is None or n is None:
             continue
@@ -210,7 +202,7 @@ class VehicleBoxCache:
         imgsz: int = DEFAULT_VEHICLE_IMGSZ,
         conf: float = VEHICLE_BOX_CONF,
     ) -> None:
-        self.path = session_dir / f"{session_dir.name}{CACHE_SUFFIX}"
+        self.path = SessionFiles(session_dir).vehicle_boxes
         self._params = {
             "model": Path(model).name,
             "imgsz": imgsz,
@@ -222,13 +214,9 @@ class VehicleBoxCache:
         self._dirty = 0
         self.n_hits = 0
         self.n_detected = 0
-        if self.path.exists():
-            try:
-                data = json.loads(self.path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                data = {}
-            if data.get("params") == self._params:
-                self._boxes = data.get("boxes", {})
+        saved = read_json(self.path, {})
+        if saved.get("params") == self._params:
+            self._boxes = saved.get("boxes", {})
 
     def boxes(self, image_name: str, image: np.ndarray) -> list[Box]:
         cached = self._boxes.get(image_name)

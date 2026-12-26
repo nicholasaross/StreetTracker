@@ -26,6 +26,9 @@ from typing import Any
 
 import numpy as np
 
+from streettracker.analysis.alpr.base import saved_plate_crop
+from streettracker.common.schema import LEFT_TO_RIGHT, RIGHT_TO_LEFT
+
 # Provenance stamp written into ``<session>_static_plates.json`` once a
 # session's reads carry ``plate_colour`` / ``colour_suspect`` (alpr-run since
 # 2026-10-04, or ``alpr-colour`` for older sessions).
@@ -33,7 +36,7 @@ PLATE_COLOUR_METHOD = "hsv_v1"
 
 # The direction whose cars show the camera their FRONT (white) plate. Scene
 # geometry, not a property of UK plates: re-check if the camera moves.
-FRONT_PLATE_DIRECTION = "right to left"
+FRONT_PLATE_DIRECTION = RIGHT_TO_LEFT
 
 _YELLOW_HUE = (8.0, 40.0)
 _YELLOW_MIN_SAT = 35.0
@@ -81,7 +84,7 @@ def expected_plate_colour(direction: str | None) -> str | None:
     """The plate colour a track moving in ``direction`` should show."""
     if direction == FRONT_PLATE_DIRECTION:
         return "white"
-    if direction in ("left to right", "right to left"):
+    if direction in (LEFT_TO_RIGHT, RIGHT_TO_LEFT):
         return "yellow"
     return None
 
@@ -93,20 +96,6 @@ def colour_consistent(label: str, direction: str | None) -> bool | None:
     if expected is None or label not in ("yellow", "white"):
         return None
     return label == expected
-
-
-def _crop_path(record: dict[str, Any], session_dir: Path) -> Path | None:
-    """``alpr_crops/<pipeline>/<image>`` in the session (portable if the
-    session moved), else the recorded path."""
-    name, pipeline = record.get("image"), record.get("pipeline")
-    if name and pipeline:
-        p = session_dir / "alpr_crops" / str(pipeline) / str(name)
-        if p.is_file():
-            return p
-    stored = record.get("crop_path")
-    if stored and Path(str(stored).replace("\\", "/")).is_file():
-        return Path(str(stored).replace("\\", "/"))
-    return None
 
 
 def mark_colour_suspects(
@@ -132,7 +121,7 @@ def mark_colour_suspects(
         r.pop("colour_suspect", None)
         if r.get("pipeline") != "preferred" or not r.get("ocr_text"):
             continue
-        path = _crop_path(r, session_dir)
+        path = saved_plate_crop(r, session_dir)
         img = read_image(path) if path is not None else None
         if img is None:
             stats["no_crop"] += 1
