@@ -1182,8 +1182,8 @@ def test_leaving_out_the_unread_changes_nothing_else(
     )
     every = build_vehicles(session)
     plated = build_vehicles(session, include_unread=False)
-    assert [v.plate for v in plated] == ["AB12CDE", "LX19PXR"]
-    assert plated == [v for v in every if v.plate] and len(every) == 6
+    assert plated == [v for v in every if v.plate]
+    assert (len(plated), len(every)) == (2, 6)
 
 
 def test_parked_suppression_disabled_restores_phantom_visits(

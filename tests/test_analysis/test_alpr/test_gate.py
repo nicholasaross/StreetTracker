@@ -132,7 +132,7 @@ def test_support_needed_says_what_a_read_waits_for() -> None:
     assert support_needed(g, read) == ("AB12CDE",)
     assert support_needed(g, {**read, "n_agree": 1}) == ()  # another snap agrees
     assert support_needed(g, {**read, "ocr_conf": 0.75}) is None  # too unsure for any support
-    assert plates_with_support(g, {"AB12CDE": 2, "LA68EWY": 1}) == {"AB12CDE"}
+    assert plates_with_support(g, {"AB12CDE": 2, "CD34EFG": 1}) == {"AB12CDE"}
 
 
 @pytest.mark.parametrize(
@@ -146,7 +146,7 @@ def test_support_needed_says_what_a_read_waits_for() -> None:
     ],
 )
 def test_asking_in_two_steps_gives_the_answer_of_read_passes(gate: PlateGate) -> None:
-    counts = [None, {}, *({"AB12CDE": n, "LA68EWY": 9} for n in range(5))]
+    counts = [None, {}, *({"AB12CDE": n, "CD34EFG": 9} for n in range(5))]
     for conf in (None, 0.5, 0.7, 0.8, 0.85, 0.9, 1.0):
         for n_agree in (None, 0, 1, 2):
             read = {"ocr_text": "AB12 cde", "ocr_conf": conf, "n_agree": n_agree}
