@@ -5,7 +5,7 @@ decode + numpy NMS) and bespoke ``IoUTracker`` with a single Ultralytics
 call::
 
     model = YOLO("best.engine")
-    results = model.track(frame, persist=True, tracker="botsort.yaml", verbose=False)
+    results = model.track(frame, persist=True, tracker=TRACKER_CONFIG, verbose=False)
 
 Ultralytics handles the engine deserialization, letterbox preprocess,
 output decode, NMS, AND tracker association in one library call.
@@ -27,6 +27,10 @@ from streettracker.common.types import Detection
 if TYPE_CHECKING:
     import numpy as np
 
+# The tracker's settings, by full path. The bare name "botsort.yaml" would mean the file
+# inside the Ultralytics package, which an upgrade can change without a word.
+TRACKER_CONFIG = Path(__file__).resolve().with_name("botsort.yaml")
+
 
 class UltralyticsTracker:
     """YOLO + BotSORT (or ByteTrack) inference wrapper.
@@ -40,7 +44,7 @@ class UltralyticsTracker:
         self,
         weights_path: str | Path,
         *,
-        tracker_config: str | Path = "botsort.yaml",
+        tracker_config: str | Path = TRACKER_CONFIG,
         conf: float = 0.30,
         iou: float = 0.45,
         class_filter: Iterable[int] | None = VEHICLE_CLASSES,

@@ -845,3 +845,79 @@ millions of frames, so the times are counted in steps of 0.1 ms instead of being
 about as many as arrive while the model loads. A clearly higher share in the first session with this
 code would mean that one waiting place is too few for this camera. `process` in `frame_times` should be
 under 100 ms for at least 90 % of the frames.
+
+## The tracker's own settings, without motion compensation (2026-12-26)
+
+**The tracker read its settings from inside the Ultralytics package.** It was given the bare name
+`botsort.yaml`, which means the package's own file, so an upgrade could have changed the tracks
+without a word. The repo's `configs/botsort.yaml`, which the architecture page named as the tracker's
+settings, was read by nothing, and three of its values were different (`track_high_thresh` 0.5,
+`new_track_thresh` 0.6, `appearance_thresh` 0.25). That file has moved to
+`src/streettracker/inference/botsort.yaml`, beside the code that now reads it by full path, and holds
+the values the tracker has really been using: those of Ultralytics 8.4.51, which the Orin and the PC
+both have. A test on the dev box compares it with the package's file, so an upgrade that changes,
+adds or drops a setting fails there.
+
+**Camera-motion compensation is off**, the one value that differs. For every frame it estimated how
+the camera had moved since the last one, from up to 1,000 points in the picture, and moved every
+track to match. On the Orin that takes 10.0 ms a frame (the median of 150 recorded frames, timed at
+low priority beside the live tracker; 90 % took under 11.0), a sixth of the 60 ms a frame takes there.
+
+**This camera doesn't move, even in wind.** There is no recording of a windy day, so the movement was
+measured on the 4K snaps: pairs from one track, about 0.4 s apart, compared by where fixed things
+across the road are. In pixels of the 896-pixel picture the tracker sees:
+
+| Snap pairs | Pairs | Median shift | 99 % under |
+| --- | --- | --- | --- |
+| one from each hour that has a pair, 24 May to 26 December | 3,995 | 0.03 px | 0.27 px |
+| the 60 windiest hours, by how far the leaves of the bushes moved | 2,220 | 0.04 px | 0.36 px |
+
+In the 8,271 pairs measured in all, the largest shift that the fixed things agree on is 0.45 px.
+
+**The tracks are the same.** Each frame was detected once and given to two trackers, one with the
+compensation and one without, each running the live code with the live snap gate:
+
+| Recording | Frames | Kept, on both sides | Snaps fired on the same frame |
+| --- | --- | --- | --- |
+| dawn, 5 October | 11,890 | the same 10 | 20 of 22 |
+| evening, 4 October | 11,889 | the same 8 | 33 of 34 |
+| daytime, 6 March, cut from several busy stretches | 4,256 | the same 53 | 246 of 260 |
+| today, 10:17 to 10:47 GMT | 17,801 | the same 5, as the live tracker had | 22 of 22 |
+
+"The same" means one to one, with the same class and direction. Their boxes are at most 0.6 px apart,
+and at dawn and in the evening the other snaps moved by one frame. The March clip is an older recording of
+this street, reduced to the tracker's picture size and rate. What differs there comes from three doubtful
+detections: a parked car, a person at the far end of the street, and a bus reported as a bus and a truck
+at once. Each time it was the tracker with the compensation that lost the object.
+
+Those recordings hold few cars at a time, so three busy hours were replayed as well. The recorded path
+of every track, with its own picture and a detector's small errors, was drawn into a quiet recording, so
+who is who is known:
+
+| Picture | Tracks | One identity throughout, with / without | Identity changes, with / without |
+| --- | --- | --- | --- |
+| still | 565 | 556 / 556 | 19 / 19 |
+| shaken, 0.6 px a frame | 565 | 556 / 556 | 19 / 19 |
+| shaken, 1.5 px a frame | 412 | 405 / 404 | 17 / 16 |
+| shaken, 4.5 px a frame | 208 | 203 / 203 | 7 / 10 |
+
+Even with the picture still, the compensation saw the camera move by more than 1 px on 50 of the 108,000
+frames, once by 13.6 px, each time with a vehicle in view.
+
+**A camera that really shook would need it.** The dawn clip was shaken too. At 0.6 px a frame, more than
+the largest shift ever measured, nothing changed, down to the frame each snap fired on. At 1.5 px the
+same 10 tracks were kept, but with 22 snaps instead of 24, and a person 12 px wide at the far end of the
+street was picked up 4.6 s later. At 4.5 px it was still the same 10, with 28 snaps instead of 33. So turn
+it back on if the camera ever moves to a mount that sways.
+
+**The real command agrees.** `batch` was run over the March clip with the code before this change and
+after it: the same 53 tracks, their lengths within 0.7 px, and 62 ms a frame instead of 75 with ten
+copies running at once on the PC.
+
+**The frame queue from this morning, seen on the Orin.** Its first session,
+`session_20261226_101309`, had lost 33 of 16,563 frames after 28 minutes, all in the first two minutes,
+while the model loads. A frame takes 60 ms (median; 90 % take under 63) and waits 0.3 ms, so one waiting
+place is enough.
+
+**Not seen yet:** the Orin running without the compensation. `infer` in `frame_times` should fall from
+59 ms (the median now) to about 49.
