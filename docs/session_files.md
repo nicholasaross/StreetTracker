@@ -2,8 +2,10 @@
 
 What the tracker and each enrichment command write for a session, and what the fields mean.
 [`CLAUDE.md`](../CLAUDE.md#session-files) keeps a one-line summary per file; this is the full
-reference. Paths come from `SessionFiles` (`src/streettracker/common/session_files.py`) and
-record fields from `src/streettracker/common/schema.py`.
+reference. Paths come from `SessionFiles` (`src/streettracker/common/session_files.py`),
+record fields from `src/streettracker/common/schema.py`, and the files are read with the four
+readers in `src/streettracker/common/fileio.py`
+([which one to use](../CLAUDE.md#architecture)).
 
 Moved from `CLAUDE.md` on 2026-11-11 with the text unchanged, so it still carries dated notes
 on when each field arrived.
@@ -36,7 +38,7 @@ Session files:
   was too slow for the camera. With
   `TrackRecord.main_snap_fire_unix` / `main_snap_done_unix` it lets analysis
   fit when each 4K snap was exposed (review E1.5(c); sessions recorded from
-  the 2026-10 deploy on; `common.output.read_trajectories_jsonl`)
+  the 2026-10 deploy on; read it with `iter_jsonl(SessionFiles(d).trajectories)`)
 - `{session}_data.json` — array of records, written at session end
 - `{session}_meta.json` — session-level metadata + IR periods + snap_stats.
   From the 2026-12 code on it also says how the tracker kept up:
@@ -179,7 +181,8 @@ Session files:
   gap 3 min–2 h; both rows share `round_trip_id`; summary
   `round_trips` + `round_trips_chance` + `away_minutes_median`).
   **~75-80 % of raw pairs are coincidence on this pavement** — the
-  time-shift control (`chance_round_trips`) measures the floor and the
+  time-shift control (`chance_round_trips` in `analysis/round_trips.py`, which
+  the showcase's car types use too) measures the floor and the
   stats page reports only the excess as "likely" trips. The `/stats`
   People section also mines **recurring walk patterns** (dog walks /
   joggers / cyclists recurring in a 40-min time-of-day window on ≥3

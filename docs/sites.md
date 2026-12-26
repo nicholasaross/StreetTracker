@@ -36,7 +36,7 @@ minutes ([measurements](history/project.md#a-faster-enrich-2026-12-25)).
 ## Showcase website
 
 `streettracker showcase` serves a local website (`src/streettracker/web/`:
-`aggregate.py` + `metadata.py` + `stats.py` + `server.py` + jinja2
+`aggregate.py` + `metadata.py` + `stats.py` + `server.py` + `pages.py` + jinja2
 `templates/`) that browses the _enriched_ cars across every session in an
 output root — plate-read (ANPR) cars joined to DVSA make/model/year/colour —
 with the regularly-appearing ones featured, plus a per-car metadata editor
@@ -90,6 +90,7 @@ uv run streettracker showcase --output-root output   # http://127.0.0.1:8090/
   `configs/showcase.json` (`{"m_per_px": X}` or `{"road_length_m": D}` →
   `m_per_px = D/801`, the traced road's travel-axis pixel length) or the
   `--m-per-px` / `--road-length-m` flags; see `configs/showcase.example.json`.
+  `people` reads the same setting (`analysis/calibration.py`).
   mph is approximate (single global factor, ignores perspective).
 
 ## Operator control panel
@@ -99,7 +100,9 @@ uv run streettracker showcase --output-root output   # http://127.0.0.1:8090/
 that lets the **operator drive the day-to-day procedures without Claude attached
 — zero tokens once running**. It is a sibling to the showcase site (separate
 port, separate concern), built on the same aiohttp + jinja2 + dependency-free
-SVG stack.
+SVG stack. Both sites render pages, load the makers' logos and send pictures
+through `web/pages.py` (since 2026-12-26). Each keeps its own rule for which
+session folders may be asked for.
 
 ```bash
 uv run streettracker control --output-root output   # http://localhost:8095/

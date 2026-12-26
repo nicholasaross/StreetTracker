@@ -76,6 +76,8 @@ and append the dated account (numbers, method, what it replaced) to the matching
 
 - **Command.** The panel's enrich playbook runs `alpr-run <session> --pipeline preferred
   --pre-crop --ghost-mask .claude/ghost_mask.json`. The bespoke pipeline adds no useful signal.
+  Two runs over the same snaps differ in the last digits of the confidences, and now and then in
+  a best read ([why](docs/history/project.md#one-way-to-read-session-files-one-copy-of-each-helper-2026-12-26)).
 - **Crops.** `alpr-run` defaults to `--crop-mode fullframe`: it detects vehicles in the whole 4K
   frame and picks the one that matches the track's trajectory. `--crop-mode hint` is the legacy
   path, which cropped around a box the car had already left.
@@ -234,8 +236,9 @@ publishes `makemodel-<run>`.
    (2026-11-13: one sharpness measurement per track, the shutdown drain on the event loop, atomic
    end-of-session JSON; deployed the same day), an enrich in half the time (2026-12-25:
    pictures opened ahead, the classifiers in one pass), the small fixes of the December review
-   (same day), a `batch` that processes every frame, with true frame times (2026-12-26), and the
-   tracker's own settings without camera-motion compensation (same day). The rest are unapproved
+   (same day), a `batch` that processes every frame, with true frame times (2026-12-26), the
+   tracker's own settings without camera-motion compensation (same day), and one way to read
+   session files, with one copy of each shared helper (same day). The rest are unapproved
    proposals; ask before starting one.
 4. **JetPack 7.** Blocked until `scripts/check_jp7_wheel.ps1` exits 0. Stay on JetPack 6; the
    plan is in [`docs/deployment.md`](docs/deployment.md#jetpack-7-upgrade-plan).
@@ -317,19 +320,25 @@ pull` _will_ rebuild at the new pin and is fatal if torch won't
 ```
 src/streettracker/
 ├── common/                 # shared across runtime + analysis
-│   ├── schema.py           # TrackRecord, SessionMeta @dataclass
+│   ├── schema.py           # TrackRecord, SessionMeta @dataclass, the direction names
 │   ├── color.py            # COLOR_RANGES + vote_color()
 │   ├── config.py           # frozen-dataclass strict JSON loader
 │   ├── summary.py          # HTML dashboard generation
 │   ├── hourly.py           # build_hourly_rollup()
-│   ├── output.py           # EventLog, save_json, JSONL readers
-│   ├── fileio.py           # atomic_write_json/text/bytes, read_json, iter_jsonl
+│   ├── output.py           # EventLog, save_json
+│   ├── fileio.py           # atomic_write_json/text/bytes, and the four readers
 │   ├── filememo.py         # FileMemo: a value kept until one of its files changes
+│   ├── geometry.py         # point_in_polygon, iou
 │   └── session_files.py    # SessionFiles(session_dir): every per-session file path
 ├── inference/              # YOLO + BotSORT via Ultralytics
 ├── sources/                # RTSP (FFmpeg), file (NVDEC on Orin)
 ├── device/                 # Orin-only: live runtime, snapshotter, dashboard, IR
 ├── analysis/               # off-device: ALPR, recolor, vehicles, makemodel
+│   ├── round_trips.py      # out-and-back pairs and their chance control (people and cars)
+│   ├── calibration.py      # resolve_m_per_px: px/s to m/s (people, showcase)
+│   └── track_results.py    # register rows by plate; reads and predictions by track
+├── web/                    # the showcase; pages.py (pages, logos, pictures) serves both sites
+├── control/                # the operator control panel
 └── cli/                    # `streettracker` entry + subcommands
 ```
 
@@ -341,7 +350,7 @@ help and the dispatch are both built from that table, so add a subcommand
 there and nowhere else. A command's module is imported only when it runs;
 keep `cli/__init__.py` and `cli/commands.py` free of heavy imports.
 
-**Session files (2026-11-10).** Write any file that outlives the command with
+**Writing session files.** Write any file that outlives the command with
 `common.fileio.atomic_write_json` / `atomic_write_text` (temp file, then
 rename; on Windows the rename retries while the showcase or panel has the
 target open), not a plain `write_text`. Build per-session paths with
@@ -350,6 +359,21 @@ target open), not a plain `write_text`. Build per-session paths with
 and a line in `tests/test_common/test_session_files.py`. The device's summary
 page and end-of-session JSON use the same helpers; only its image saves (4K
 snaps, thumbnails) and the append-only logs write in place.
+
+**Reading session files (2026-12-26).** Use one of the four readers in
+`common/fileio.py`, never `json.loads` on a file. They differ in what a missing or
+half-written file does, so choose by that:
+
+| Reader | Missing or damaged | For |
+| --- | --- | --- |
+| `read_json(path, default)` | gives the default | a file a session can lack |
+| `require_json(path)` | raises | a command's own input, and settings |
+| `iter_jsonl(path)` | a missing file raises; a torn line is skipped and logged | reading a log |
+| `require_jsonl(path)` | raises | records that will be written back: a skipped line would be deleted |
+
+`existing_file(SessionFiles(d).<name>)` also finds the file when the folder was renamed.
+What each command makes of a damaged file is pinned in
+`tests/test_damaged_session_files.py`: a new reader gets a test there.
 
 ### Device runtime notes (Orin Nano 8GB Super)
 
@@ -502,10 +526,10 @@ sees them. Either run from PowerShell / cmd, or prefix with
 
 ## Tests and CI
 
-Tests at HEAD (2026-12-26): **about 2,080 passing on the dev box, on Python 3.10.**
+Tests at HEAD (2026-12-26): **about 2,340 passing on the dev box, on Python 3.10.**
 CI runs them in two jobs: `test` (no torch; the 9 torch-gated classifier modules
 skip there) and `test-torch` (the `test_makemodel` directory, which holds those 9
-modules among its 210 tests, on CPU wheels). CI also
+modules among its 224 tests, on CPU wheels). CI also
 enforces `ruff check`, `ruff format --check`, `mypy` (`[tool.mypy]` in
 `pyproject.toml`) and a complexity limit of 15: the functions already over it
 carry `# noqa: C901` on their definition, so drop the marker when you split one.
