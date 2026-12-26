@@ -216,10 +216,10 @@ publishes `makemodel-<run>`.
   ground-plane speed exists (E3.2).
 - A "person" whose median box is at least 1.5× wider than it is tall is flagged `class_suspect`
   and left out of people and car counts.
-- **Known fault (found 2026-12-26, not fixed): some 4K snaps of people are overwritten.** The road
-  and the door number a track's snaps separately, so a road snap that follows door snaps can take
-  the number, and the file, of an earlier one. It happened to at least 19.5 % of the people
-  photographed since 2026-10-04 ([detail](docs/history/project.md#old-tools-retired-2026-12-26)).
+- **About 15 % of the 4K snaps taken of people since 2026-07-20 are lost.** A later snap was given
+  an earlier one's number, and so its file. The code of 2026-12-26 numbers all the snaps of a track
+  ID from one count, but **the Orin doesn't run it yet**: it needs a `git pull` and a roll
+  ([detail](docs/history/project.md#every-4k-snap-keeps-its-file-2026-12-26)).
 - **Privacy line.** Walks are never matched across days, and this repo does no cross-session
   person re-identification. The door zone identifies the household's trips by where they enter
   and leave the frame, not by who takes them.
@@ -471,8 +471,10 @@ defined in `common/schema.py` (`TrackRecord`, `SessionMeta`) and paths in `Sessi
 
 Per finalised track (`{prefix}` is `vehicle` or `person`): `{prefix}_{id}.jpg` (dashboard tile),
 `{prefix}_{id}_hq.jpg` (the sharpest, largest sub-stream view, and the one picture sure to show
-the tracked object) and `{prefix}_{id}_main_{N}.jpg` (4K snaps, `N` from 1; a snap lands about
-0.7 s after it fires, so the car may have moved on).
+the tracked object) and `{prefix}_{id}_main_{N}.jpg` (4K snaps; `N` counts the ID's snaps from 1,
+and a gap is a snap the camera was too busy for; a snap lands about 0.7 s after it fires, so the car
+may have moved on). An ID can have two records in one session
+([why](docs/session_files.md#output-schema)).
 
 | Session file | Written by | Holds |
 | --- | --- | --- |
