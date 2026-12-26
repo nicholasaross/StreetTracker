@@ -18,7 +18,7 @@ match_thresh: 0.8 # the largest distance (1 - overlap x confidence) that still m
 fuse_score: true # weigh the overlap by the detection's confidence
 
 # Camera-motion compensation (the package has sparseOptFlow). This camera is fixed to
-# a wall, and the estimate costs 10 ms of every frame on the Orin. Turn it back on if
+# a wall, and the estimate costs 22 ms of every frame on the Orin. Turn it back on if
 # the camera ever moves to a mount that sways.
 gmc_method: none
 
