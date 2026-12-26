@@ -74,8 +74,7 @@ def test_feature_dim_is_efficientnet_b0_width() -> None:
 
 
 def test_supports_single_head() -> None:
-    """A make-only configuration is valid -- it's the fallback if the
-    model head underperforms the ship bar."""
+    """One head is what every production model has."""
     net = MakeModelNet({"make": 7}, pretrained=False).eval()
     out = net(torch.randn(1, 3, 224, 224))
     assert set(out) == {"make"}

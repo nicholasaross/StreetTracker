@@ -10,7 +10,6 @@ __pycache__/
 htmlcov/
 
 # vehicle ID assets
-CompCars/
 DVSA/
 
 # uv

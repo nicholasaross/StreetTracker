@@ -100,11 +100,6 @@ COMMANDS: tuple[Command, ...] = (
         "streettracker.analysis.dvsa_apply:main",
     ),
     Command(
-        "makemodel-train",
-        "fine-tune the make/model CNN on the CompCars sv_data",
-        "streettracker.analysis.makemodel.training:main",
-    ),
-    Command(
         "classify",
         "make, body type and colour of a session's snaps, in one pass",
         "streettracker.analysis.makemodel.classify:main",

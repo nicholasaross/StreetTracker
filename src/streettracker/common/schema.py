@@ -92,9 +92,10 @@ class TrackRecord:
     main_snap_done_unix: list[float | None] | None = None
     # Make/model/year enrichment, filled OFF-DEVICE by a post-process
     # pass (never the live runtime). ``make_model_source`` is "dvsa"
-    # when set from the DVSA MOT harvest (``streettracker dvsa-apply``)
-    # and "cnn" once the CompCars classifier lands. All None on a
-    # freshly-finalised track and on sessions written before the fields.
+    # when set from the DVSA MOT harvest (``streettracker dvsa-apply``);
+    # "cnn" is reserved for a classifier's prediction, which nothing writes
+    # here yet. All None on a freshly-finalised track and on sessions
+    # written before the fields.
     make: str | None = None
     model: str | None = None
     year: int | None = None

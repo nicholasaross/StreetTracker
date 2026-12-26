@@ -1,20 +1,19 @@
 """StreetTracker-native make dataset, auto-labelled by DVSA plate lookups.
 
-After the CompCars CNN failed UK validation (domain gap, 2026-06-02 --
-~1% make accuracy on real cars), the fix is to train on *this* scene
-instead of a foreign dataset. DVSA make/model from a readable plate
-ground-truths that car's crops, so we can build a right-domain training
-set straight from the sessions we already capture:
+A classifier trained on a foreign dataset (CompCars) scored about 1 % here
+(domain gap, 2026-06-02), so ours train on *this* scene. DVSA make/model
+from a readable plate ground-truths that car's crops, so we can build a
+right-domain training set straight from the sessions we already capture:
 
   DVSA label (plate -> make)  x  the car's 4K snaps + BotSORT bboxes
       -> make-labelled crops at the real camera angle / resolution.
 
 Crops are made with the SAME :class:`VehicleCropper` the inference path
-uses, so there's no train/inference framing skew (the CompCars failure
-mode). WHERE to crop is the ``crop_mode``: ``"plate"`` (the CLI default
-since 2026-09-24) crops the vehicle box holding the car's own plate read
-on that snap -- certain identity; the legacy ``"hint"`` crop used the
-stale fire-time bbox and missed the labelled car on ~2/3 of snaps (see
+uses, so there's no train/inference framing skew. WHERE to crop is the
+``crop_mode``: ``"plate"`` (the CLI default since 2026-09-24) crops the
+vehicle box holding the car's own plate read on that snap -- certain
+identity; the legacy ``"hint"`` crop used the stale fire-time bbox and
+missed the labelled car on ~2/3 of snaps (see
 :mod:`streettracker.analysis.vehicle_locator`).
 
 Splits are **by car** (plate), never by crop -- a car's frames are
@@ -534,12 +533,9 @@ def train_uk_make(
             device,
             scaler,
             amp=amp,
-            limit_batches=config.limit_train_batches,
         )
         scheduler.step()
-        metrics = evaluate(
-            model, val_loader, device, amp=amp, limit_batches=config.limit_val_batches
-        )
+        metrics = evaluate(model, val_loader, device, amp=amp)
         m1, m5 = metrics[target][1], metrics[target][5]
         history.append(
             {
