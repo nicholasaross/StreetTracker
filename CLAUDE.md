@@ -32,8 +32,8 @@ and append the dated account (numbers, method, what it replaced) to the matching
 
 ### Live on the Orin
 
-- **Code `703a49f`**, pulled 2026-12-26 and started by a panel roll at 19:08 GMT. Rollback:
-  `git checkout 996c9b1` + restart. JetPack 6, Python 3.10.
+- **Code `f888e37`**, pulled 2026-12-26 and started by a panel roll at 19:46 GMT. Rollback:
+  `git checkout 703a49f` + restart. JetPack 6, Python 3.10.
 - **`session_20261110_171836`** is the first session recorded with the summary-page stall fix
   (see [Device runtime notes](#device-runtime-notes-orin-nano-8gb-super)). The fix is confirmed
   on it (2026-11-13): tracks ending at a rebuild are at chance level, 29 against 21 expected.
@@ -42,12 +42,14 @@ and append the dated account (numbers, method, what it replaced) to the matching
   end-of-session JSON). Its roll on 2026-11-14 was the first shutdown on that code and went as
   designed: `_hourly.json`, `_meta.json` and `_data.json` landed in that order, with every one of
   its 1,276 finalised tracks in `_data.json`.
-- **The live session is `session_20261226_190809`.** The one before it, `session_20261226_110944`, is
-  the first without camera-motion compensation (see
+- **The live session is `session_20261226_194635`**, the first in which no 4K snap can be written over
+  by a later one (see [People side](#people-side)). `session_20261226_110944` is the first without
+  camera-motion compensation (see
   [Device runtime notes](#device-runtime-notes-orin-nano-8gb-super)): a frame takes 31 ms (`process`
   in `frame_times`, median of the whole session) against 60 before. Every earlier session has been
-  pulled, and all but two enriched: that one (8 hours, 23 vehicles) and `session_20261226_101309`
-  (56 minutes, no vehicles, the first with `frame_times`).
+  pulled, and all but three enriched: that one (8 hours, 23 vehicles), `session_20261226_101309`
+  (56 minutes, no vehicles, the first with `frame_times`) and `session_20261226_190809` (38 minutes,
+  seven people and a bicycle).
   `session_20261225_162805` is the first since June to start with the clocks locked, and the first
   whose `_meta.json` holds `device_clocks` and `frames_dropped`.
 - **Config.** `vehicle_classes = [0,1,2,3,5,7,16]` (person, bicycle, car, motorcycle, bus, truck,
@@ -216,9 +218,9 @@ publishes `makemodel-<run>`.
   ground-plane speed exists (E3.2).
 - A "person" whose median box is at least 1.5× wider than it is tall is flagged `class_suspect`
   and left out of people and car counts.
-- **About 15 % of the 4K snaps taken of people since 2026-07-20 are lost.** A later snap was given
-  an earlier one's number, and so its file. The code of 2026-12-26 numbers all the snaps of a track
-  ID from one count, but **the Orin doesn't run it yet**: it needs a `git pull` and a roll
+- **About 15 % of the 4K snaps taken of people from 2026-07-20 to 2026-12-26 are lost.** A later
+  snap was given an earlier one's number, and so its file. From `session_20261226_194635` on, all the
+  snaps of a track ID are numbered from one count
   ([detail](docs/history/project.md#every-4k-snap-keeps-its-file-2026-12-26)).
 - **Privacy line.** Walks are never matched across days, and this repo does no cross-session
   person re-identification. The door zone identifies the household's trips by where they enter

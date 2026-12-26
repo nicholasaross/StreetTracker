@@ -1104,5 +1104,7 @@ snaps are taken, and when, is the same as before.
 | a live session, with a stand-in camera that puts a serial number in every picture | two stretches of 42 s of recorded traffic, each with people at the door and an ID that came back | the same 18 and 30 pictures taken. The old code lost 4 in each. The new code lost none, and the records list every file once, in the order taken |
 | the tests, with the new count broken in six ways | | each one caught |
 
-**Not on the Orin yet.** It needs a `git pull` there and a roll. `camera.json` stays as it is, and nothing on
-the PC runs this code.
+**Live on the Orin since the same evening**, as `f888e37`, from the panel roll at 19:46 GMT, in
+`session_20261226_194635`. `camera.json` stayed as it was, and nothing on the PC runs this code. The session
+that closed was the last with the fault: 27 pictures taken, 26 on disk. To go back, `git checkout 703a49f` on
+the Orin and restart.

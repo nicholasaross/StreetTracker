@@ -23,8 +23,8 @@ Per finalized track:
 `{prefix}` is `vehicle` or `person`. `N` counts the snaps fired for that ID from
 1, whichever path fired them, and is never used twice in a session. A gap is a
 snap that wasn't taken, nearly always because both of the camera's slots were
-busy (`dropped` in `snap_stats`). Earlier code (before that of 2026-12-26) could
-use a number twice, and the later snap then replaced the earlier one's file:
+busy (`dropped` in `snap_stats`). Before `session_20261226_194635` a number could
+be used twice, and the later snap then replaced the earlier one's file:
 [about 15 % of the snaps of people since 2026-07-20 are missing](history/project.md#every-4k-snap-keeps-its-file-2026-12-26).
 
 **An ID can have two records in one session** (982 of 302,496 IDs up to
