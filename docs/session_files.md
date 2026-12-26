@@ -30,7 +30,10 @@ Session files:
 - `{session}_events.jsonl` — appended line-per-track (crash-safe)
 - `{session}_trajectories.jsonl` — one line per kept track:
   `{"track_id", "t0_unix", "points": [[dt, x1, y1, x2, y2], ...]}`, every
-  3rd sub-stream bbox plus the last (≤ ~200 rows). With
+  3rd sub-stream bbox plus the last (≤ ~200 rows). `t0_unix + dt` is when the
+  box's frame was read. In a session without `frame_times` in its `_meta.json`
+  it is when the tracker got to the frame, up to 0.2 s later while the tracker
+  was too slow for the camera. With
   `TrackRecord.main_snap_fire_unix` / `main_snap_done_unix` it lets analysis
   fit when each 4K snap was exposed (review E1.5(c); sessions recorded from
   the 2026-10 deploy on; `common.output.read_trajectories_jsonl`)
@@ -42,6 +45,15 @@ Session files:
   dropped / (processed + dropped)), and `device_clocks` holds the Jetson's GPU
   clock limits in MHz and its power mode when the session started. Equal
   limits mean the clocks were locked. Older sessions have neither field.
+  The code of 2026-12-26 adds `frame_times`, how long frames took over the
+  whole session, as `{n, p50_ms, p90_ms, max_ms, mean_ms}` for each of `wait`
+  (from being read until the tracker started on it; live only), `infer`
+  (detection and tracking) and `process` (all the work on the frame, `infer`
+  included). The tracker keeps up while `process` is shorter than the time
+  between two frames, 100 ms at this camera's 10 a second. The first frame is
+  left out, because it also loads the model. `avg_infer_ms` is then the mean
+  of `infer`; without `frame_times` it is a moving average of about the
+  session's last second.
   `_data.json` / `_meta.json` / `_hourly.json` are written only at a clean
   shutdown; after a power cut or crash, `pull` rebuilds them from
   `_events.jsonl` + the meta embedded in `_summary.html` (or run

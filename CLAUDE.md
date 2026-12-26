@@ -229,9 +229,10 @@ publishes `makemodel-<run>`.
    of the `.claude` scripts, one shared CNN inference command, a real-output test for every
    panel progress parser (2026-11-15), the rest of the Orin runtime work
    (2026-11-13: one sharpness measurement per track, the shutdown drain on the event loop, atomic
-   end-of-session JSON; deployed the same day), and an enrich in half the time (2026-12-25:
-   pictures opened ahead, the classifiers in one pass), and the small fixes of the December review
-   (same day). The rest are unapproved proposals; ask before starting one.
+   end-of-session JSON; deployed the same day), an enrich in half the time (2026-12-25:
+   pictures opened ahead, the classifiers in one pass), the small fixes of the December review
+   (same day), and a `batch` that processes every frame, with true frame times (2026-12-26). The
+   rest are unapproved proposals; ask before starting one.
 4. **JetPack 7.** Blocked until `scripts/check_jp7_wheel.ps1` exits 0. Stay on JetPack 6; the
    plan is in [`docs/deployment.md`](docs/deployment.md#jetpack-7-upgrade-plan).
 
@@ -371,6 +372,12 @@ snaps, thumbnails) and the append-only logs write in place.
   the Orin's admin account, locks them now and at every boot. The runtime logs a warning when a
   session starts with free clocks and records them in `_meta.json` (`device_clocks`), with the
   frames it had no time for (`frames_dropped`). The panel warns about both.
+- **A file waits for the tracker, a camera doesn't** (2026-12-26, `runtime._frame_sender`). Every
+  frame of a video file is processed. From the live camera only the newest frame is kept while the
+  tracker is busy, and each frame is dated when it is read, not when the tracker gets to it.
+  `_meta.json` holds the frame times of the whole session (`frame_times`): the tracker keeps up
+  while `process` stays under 100 ms. Don't use a `batch` session made before this, because the
+  tracker saw only part of the file.
 - **The summary page is written off the event loop** (since `0b817b7`, 2026-11-10). The runtime
   keeps the page's rows ready (`common.summary.SummaryRows`, one row serialised per kept track at
   finalise) and writes the files from a worker thread (`runtime.start_html_write`). Before the
@@ -485,7 +492,7 @@ sees them. Either run from PowerShell / cmd, or prefix with
 
 ## Tests and CI
 
-Tests at HEAD (2026-12-25): **about 2,060 passing on the dev box, on Python 3.10.**
+Tests at HEAD (2026-12-26): **about 2,080 passing on the dev box, on Python 3.10.**
 CI runs them in two jobs: `test` (no torch; the 9 torch-gated classifier modules
 skip there) and `test-torch` (the `test_makemodel` directory, which holds those 9
 modules among its 210 tests, on CPU wheels). CI also
