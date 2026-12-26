@@ -1,10 +1,8 @@
 """Strict JSON config loader for StreetTracker.
 
 Loads ``configs/camera.json`` (per-install, gitignored) into a tree of
-frozen ``@dataclass`` objects. Schema mirrors NanoTracker's
-``camera_config.json`` because that is what is already deployed on the
-Orin -- a fresh deploy needs no migration step, only an scp of the
-existing file plus this loader's strict validation.
+frozen ``@dataclass`` objects. The schema grew out of NanoTracker's
+``camera_config.json``.
 
 Properties of the loader
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -241,21 +239,14 @@ class SnapGateSpec:
 
 @dataclass(frozen=True, slots=True)
 class SnapshotConfig:
-    """Reolink 4K snapshot tuning. Most knobs feed ``SnapPlannerConfig``;
-    ``max_concurrent``, ``timeout_s``, ``keep_days``,
+    """Reolink 4K snapshot tuning. ``area_threshold_frac``,
+    ``min_sharpness``, ``post_fire_cooldown_frames`` and ``snap_gate`` feed
+    ``SnapPlannerConfig``; ``max_concurrent``, ``timeout_s``, ``keep_days``,
     ``cleanup_interval_s`` feed the snapshotter HTTP client (PR 3b)."""
 
     enabled: bool = True
     area_threshold_frac: float = 0.05
-    max_snaps_per_track: int = 3
     min_sharpness: float = 0.0
-
-    # Legacy peak/decay knobs (still consulted in non-road-gate mode).
-    refire_growth_factor: float = 1.5
-    decay_ratio: float = 0.92
-    plateau_frames: int = 20
-    max_wait_frames: int = 90
-    exit_margin_frac: float = 0.04
     post_fire_cooldown_frames: int = 30
 
     # HTTP client (snapshotter, PR 3b).
@@ -266,8 +257,8 @@ class SnapshotConfig:
     keep_days: int = 7
     cleanup_interval_s: float = 3600.0
 
-    # Road-gate mode (the live deployment uses this; legacy modes only
-    # fire when this is None).
+    # The road, and where along it to snap. Without it no passing vehicle
+    # is snapped, only people at the door.
     snap_gate: SnapGateSpec | None = None
 
 
