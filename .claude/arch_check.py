@@ -1,9 +1,10 @@
 """One preview pass of docs/architecture/index.html before republishing the artifact.
 
-Wraps the artifact source in the document skeleton the Artifact publisher adds, then checks
+Puts the artifact source inside the outer shell that the published page has, then checks
 1400 px and 390 px in dark and light: horizontal overflow, broken images, the display font,
 console errors, three deep-linked pop-ups and a system-map click. Screenshots go to
-.claude/arch_work/check/.
+.claude/arch_work/check/. When there are no errors, the page as checked is written to
+.claude/arch_work/page/index.html: that is the file to publish.
 
     uv run --no-sync python .claude/arch_check.py
 """
@@ -22,13 +23,20 @@ REPO = Path(__file__).resolve().parents[1]
 WORK = REPO / ".claude" / "arch_work"
 WORK.mkdir(parents=True, exist_ok=True)
 PREVIEW = REPO / "docs" / "architecture" / "_preview.html"  # deleted after the run
-PREVIEW.write_text(
-    '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" '
-    'content="width=device-width, initial-scale=1, viewport-fit=cover"></head><body>'
-    + (REPO / "docs" / "architecture" / "index.html").read_text(encoding="utf-8")
-    + "</body></html>",
-    encoding="utf-8",
+PAGE = WORK / "page" / "index.html"
+PAGE.unlink(missing_ok=True)  # so that a failed check leaves nothing to publish
+# The shell of the published page, word for word (the first publisher added it).
+DOCUMENT = (
+    "<!doctype html><html><head><meta charset=utf8><meta name=viewport "
+    'content="width=device-width,initial-scale=1,viewport-fit=cover"><style>'
+    ":root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);"
+    "padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}"
+    "body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}"
+    "img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>\n"
+    + (REPO / "docs" / "architecture" / "index.html").read_text(encoding="utf-8").strip()
+    + "\n\n</body></html>"
 )
+PREVIEW.write_text(DOCUMENT, encoding="utf-8", newline="\n")
 EDGE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
 PORT = 9334
 URL = PREVIEW.as_uri()
@@ -113,6 +121,10 @@ async def main():
                 print("errors:", len(errs))
                 for e in errs[:8]:
                     print(json.dumps(e)[:400])
+                if not errs:
+                    PAGE.parent.mkdir(exist_ok=True)
+                    PAGE.write_text(DOCUMENT, encoding="utf-8", newline="\n")
+                    print("to publish:", PAGE)
     finally:
         proc.terminate()
         PREVIEW.unlink(missing_ok=True)
