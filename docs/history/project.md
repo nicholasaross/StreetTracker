@@ -932,7 +932,9 @@ place is enough.
 | `process`, 90 % under | 63.2 ms | 36.6 ms |
 | Processor use, share of one core | 48 % (the whole session) | 23 % (45 quiet seconds) |
 
-It lost 30 frames, about as many as the session before it lost while the model loaded.
+It lost 30 frames, about as many as the session before it lost while the model loaded. Over the whole
+session (284,791 frames in 8 hours) a frame took 30.8 ms (median; 90 % took under 35.9), and one more
+was lost.
 
 ## One way to read session files, one copy of each helper (2026-12-26)
 
@@ -1017,6 +1019,13 @@ shorter and the tests about 1,460. What the remaining commands print and write i
 | `vehicles --across` | 229 | Last run on 1 June | the showcase, which merges all sessions live |
 | The second plate reader (YOLOv8 + EasyOCR): `alpr-run --pipeline bespoke` and `--ablation` | 218 | It added no useful reads | `alpr-run` |
 
+**Live since the same day**, as `703a49f`: on the PC from 19:05 GMT, and on the Orin from 19:08 GMT, in
+`session_20261226_190809`. All 9,401 showcase pages and panel answers came out byte for byte as before the
+restart, except the training page, which is different at every load. On 60 snaps, enrich's steps gave the
+same plates, confidences and predictions before and after. To go back on the PC, stop the panel and the
+showcase, then `git checkout e96a7b5` and `uv sync --extra alpr --extra dev`. On the Orin,
+`git checkout 996c9b1` and restart.
+
 **To get something back**, take it from the last commit that had it, `e96a7b5`: `git show e96a7b5:<path>`. That
 includes the second reader's weights, `src/streettracker/analysis/alpr/models/license_plate_detector.pt`
 (6 MB).
@@ -1035,8 +1044,7 @@ includes the second reader's weights, `src/streettracker/analysis/alpr/models/li
 - `alpr-run` needs no `--pipeline`. It still accepts `--pipeline preferred`, because a panel started before
   the change passes it.
 - `makemodel` refuses a checkpoint that isn't one of ours (`... is not a UK make model`).
-- EasyOCR and nine packages it needed leave the PC with the next `uv sync --extra alpr --extra dev`. Stop the
-  panel and the showcase first.
+- EasyOCR and the eight packages only it needed are gone from the PC's `.venv`.
 
 **How old and new were compared.** On copies, with both versions side by side:
 
