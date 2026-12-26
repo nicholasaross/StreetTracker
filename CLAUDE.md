@@ -28,12 +28,15 @@ that matches the task before starting.
 and append the dated account (numbers, method, what it replaced) to the matching file in
 `docs/history/`. Don't add a correction under an old claim here: replace the claim.
 
-## Current state (2026-12-25)
+## Current state (2026-12-26)
 
 ### Live on the Orin
 
-- **Code `04ecf47`**, pulled 2026-12-25 and started by a panel roll at 20:43 GMT. Rollback:
-  `git checkout 6d944e9` + restart. JetPack 6, Python 3.10.
+- **Code `34f08d9`**, pulled 2026-12-26 and started by a panel roll at 10:13 GMT. Rollback:
+  `git checkout 04ecf47` + restart. JetPack 6, Python 3.10.
+- **Not on the Orin yet:** the tracker's own settings, without camera-motion compensation (see
+  [Device runtime notes](#device-runtime-notes-orin-nano-8gb-super)). They start with the first roll
+  after a `git pull` there. Then `infer` in `frame_times` should fall from 59 ms (median) to about 49.
 - **`session_20261110_171836`** is the first session recorded with the summary-page stall fix
   (see [Device runtime notes](#device-runtime-notes-orin-nano-8gb-super)). The fix is confirmed
   on it (2026-11-13): tracks ending at a rebuild are at chance level, 29 against 21 expected.
@@ -42,9 +45,10 @@ and append the dated account (numbers, method, what it replaced) to the matching
   end-of-session JSON). Its roll on 2026-11-14 was the first shutdown on that code and went as
   designed: `_hourly.json`, `_meta.json` and `_data.json` landed in that order, with every one of
   its 1,276 finalised tracks in `_data.json`.
-- **The live session is `session_20261225_204312`.** Every session before it has been pulled and
-  enriched. `session_20261225_162805` is the first since June to start with the clocks locked, and
-  the first whose `_meta.json` holds `device_clocks` and `frames_dropped`.
+- **The live session is `session_20261226_101309`**, the first with `frame_times`. Every session
+  before it has been pulled and enriched. `session_20261225_162805` is the first since June to start
+  with the clocks locked, and the first whose `_meta.json` holds `device_clocks` and
+  `frames_dropped`.
 - **Config.** `vehicle_classes = [0,1,2,3,5,7,16]` (person, bicycle, car, motorcycle, bus, truck,
   dog). The snap gate is the road polygon with six triggers, plus pipeline mode (400 ms, 15 per
   track) with per-direction bands. The live block is under
@@ -231,8 +235,9 @@ publishes `makemodel-<run>`.
    (2026-11-13: one sharpness measurement per track, the shutdown drain on the event loop, atomic
    end-of-session JSON; deployed the same day), an enrich in half the time (2026-12-25:
    pictures opened ahead, the classifiers in one pass), the small fixes of the December review
-   (same day), and a `batch` that processes every frame, with true frame times (2026-12-26). The
-   rest are unapproved proposals; ask before starting one.
+   (same day), a `batch` that processes every frame, with true frame times (2026-12-26), and the
+   tracker's own settings without camera-motion compensation (same day). The rest are unapproved
+   proposals; ask before starting one.
 4. **JetPack 7.** Blocked until `scripts/check_jp7_wheel.ps1` exits 0. Stay on JetPack 6; the
    plan is in [`docs/deployment.md`](docs/deployment.md#jetpack-7-upgrade-plan).
 
@@ -352,9 +357,15 @@ snaps, thumbnails) and the append-only logs write in place.
 - JP6 ships Ubuntu 22.04 + Py 3.10; JP7 ships Ubuntu 24.04 + Py 3.12
   natively. uv handles both via `.python-version`.
 - Detection and tracking are one Ultralytics call on the TensorRT engine
-  (`YOLO('<engine>.engine').track(..., tracker="botsort.yaml")`,
+  (`YOLO('<engine>.engine').track(..., tracker=TRACKER_CONFIG)`,
   `inference/ultralytics_runner.py`). Don't add a hand-written decode, NMS
   or tracker beside it.
+- **The tracker's settings are in `inference/botsort.yaml`** (2026-12-26; before that, the tracker
+  used the file inside the Ultralytics package). They are the packaged values with camera-motion
+  compensation off: the camera is fixed to a wall, and the estimate cost 10 ms of every frame. A
+  test on the dev box fails when an upgrade of Ultralytics changes its own file. Try a change to
+  these settings on recorded video before deploying it
+  ([what was measured](docs/history/project.md#the-trackers-own-settings-without-motion-compensation-2026-12-26)).
 - Live RTSP from Reolink: use FFmpeg backend (`cv2.CAP_FFMPEG` +
   `OPENCV_FFMPEG_CAPTURE_OPTIONS=rtsp_transport;tcp`). GStreamer stalls
   on Reolink keyframes.
