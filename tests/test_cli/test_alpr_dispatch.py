@@ -1,27 +1,23 @@
 """Lightweight tests for the ALPR CLI wrappers.
 
-These avoid pulling in torch / EasyOCR by exercising:
+These avoid pulling in torch / the plate models by exercising:
 - the top-level dispatcher's routing into each ALPR subcommand
 - the snap-discovery and per-track rollup helpers in ``cli.alpr_run``
-- the "no records yet" error paths in ``alpr-score`` and ``alpr-report``
 """
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
-from streettracker.cli import alpr_run, alpr_score
+from streettracker.cli import alpr_run
 
 
 def test_top_level_help_lists_alpr_commands() -> None:
     from streettracker.cli import _HELP
 
     assert "alpr-run" in _HELP
-    assert "alpr-score" in _HELP
-    assert "alpr-label" in _HELP
-    assert "alpr-report" in _HELP
     assert "alpr-rescore" in _HELP
+    assert "alpr-colour" in _HELP
 
 
 def test_alpr_run_help_returns_zero(capsys) -> None:  # noqa: ANN001 — pytest fixture
@@ -60,7 +56,7 @@ def test_discover_snaps_filters_to_vehicle(tmp_path: Path) -> None:
 def test_rollup_by_track_picks_highest_confidence_per_pipeline() -> None:
     records = [
         {
-            "pipeline": "bespoke",
+            "pipeline": "other",
             "track_id": 1,
             "snap_index": 1,
             "image": "a.jpg",
@@ -70,7 +66,7 @@ def test_rollup_by_track_picks_highest_confidence_per_pipeline() -> None:
             "canonical_uk_shape": False,
         },
         {
-            "pipeline": "bespoke",
+            "pipeline": "other",
             "track_id": 1,
             "snap_index": 2,
             "image": "b.jpg",
@@ -93,7 +89,7 @@ def test_rollup_by_track_picks_highest_confidence_per_pipeline() -> None:
         },
         # Records with no OCR are skipped entirely
         {
-            "pipeline": "bespoke",
+            "pipeline": "other",
             "track_id": 2,
             "snap_index": 1,
             "image": "c.jpg",
@@ -106,89 +102,19 @@ def test_rollup_by_track_picks_highest_confidence_per_pipeline() -> None:
     rollup = alpr_run._rollup_by_track(records)
     by_tid = {t["track_id"]: t for t in rollup["tracks"]}
     assert 1 in by_tid
-    assert by_tid[1]["best_bespoke"]["ocr_conf"] == 0.7
-    assert by_tid[1]["best_bespoke"]["ocr_text"] == "ABC2"
+    assert by_tid[1]["best_other"]["ocr_conf"] == 0.7
+    assert by_tid[1]["best_other"]["ocr_text"] == "ABC2"
     # The canonical_uk_shape annotation forwards from per-image records
     # into the per-track rollup -- downstream consumers (vehicles.py,
     # dvsa-label) read it without re-running the regex.
-    assert by_tid[1]["best_bespoke"]["canonical_uk_shape"] is False
+    assert by_tid[1]["best_other"]["canonical_uk_shape"] is False
     assert by_tid[1]["best_preferred"]["ocr_text"] == "AB12CDE"
     assert by_tid[1]["best_preferred"]["canonical_uk_shape"] is True
     # Per-character probabilities ride along for auditing the confidence.
     assert by_tid[1]["best_preferred"]["ocr_char_probs"][2] == 0.95
-    assert by_tid[1]["best_bespoke"]["ocr_char_probs"] is None
+    assert by_tid[1]["best_other"]["ocr_char_probs"] is None
     # Track 2 had no OCR at all — should not appear
     assert 2 not in by_tid
-
-
-# -------------------------- alpr_score paths
-
-
-def test_alpr_score_returns_1_when_no_alpr_json(tmp_path: Path) -> None:
-    rc = alpr_score.main([str(tmp_path)])
-    assert rc == 1
-
-
-def test_alpr_score_returns_2_when_session_dir_missing() -> None:
-    rc = alpr_score.main([str(Path("/__does_not_exist__"))])
-    assert rc == 2
-
-
-def test_alpr_score_writes_scores_json_with_no_labels(
-    tmp_path: Path,
-    capsys,  # noqa: ANN001
-) -> None:
-    """End-to-end happy path: ``records`` only, no labels file.
-
-    Confirms ``alpr-score`` reads ``*_alpr.json``, computes the aggregate
-    metrics, writes the sidecar JSON, and prints the human summary
-    without crashing.
-    """
-    session = tmp_path / "session_demo"
-    session.mkdir()
-    records = [
-        {
-            "image": "vehicle_1_main_1.jpg",
-            "image_path": "vehicle_1_main_1.jpg",
-            "track_id": 1,
-            "snap_index": 1,
-            "class_name": "vehicle",
-            "pipeline": "bespoke",
-            "det_bbox": [1, 2, 3, 4],
-            "det_conf": 0.9,
-            "ocr_text": "ABC123",
-            "ocr_raw": "ABC123",
-            "ocr_conf": 0.8,
-            "crop_path": None,
-            "pipeline_ms": 1.0,
-            "error": None,
-        },
-        {
-            "image": "vehicle_1_main_1.jpg",
-            "image_path": "vehicle_1_main_1.jpg",
-            "track_id": 1,
-            "snap_index": 1,
-            "class_name": "vehicle",
-            "pipeline": "preferred",
-            "det_bbox": [1, 2, 3, 4],
-            "det_conf": 0.85,
-            "ocr_text": "ABC123",
-            "ocr_raw": "ABC123",
-            "ocr_conf": 0.9,
-            "crop_path": None,
-            "pipeline_ms": 1.0,
-            "error": None,
-        },
-    ]
-    (session / "session_demo_alpr.json").write_text(json.dumps(records))
-
-    assert alpr_score.main([str(session)]) == 0
-
-    scores = json.loads((session / "session_demo_alpr_scores.json").read_text())
-    assert scores["n_records"] == 2
-    assert scores["n_labels"] == 0
-    assert scores["detection_rate"]["bespoke"] == 1.0
-    assert scores["agreement"]["bespoke_vs_preferred_exact"] == 1.0
 
 
 def test_first_snap_size_skips_an_empty_snap(tmp_path: Path) -> None:

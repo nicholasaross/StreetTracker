@@ -58,6 +58,7 @@ from streettracker.device.runtime import (
     _drain_active,
     _fire_snap,
     _main_snap_path,
+    _maybe_lazy_init_planner,
     _produce_frames,
     _rename_snap_file,
     build_session_meta,
@@ -71,7 +72,12 @@ from streettracker.device.runtime import (
     write_html,
     write_session_outputs,
 )
-from streettracker.device.snap_planner import SnapDecision, SnapPlanner, SnapPlannerConfig
+from streettracker.device.snap_planner import (
+    RoadGateConfig,
+    SnapDecision,
+    SnapPlanner,
+    SnapPlannerConfig,
+)
 from streettracker.device.snapshotter import SnapshotStats
 from streettracker.device.track_buffer import BufferedTrack, MotionPoint, TrackBuffer
 
@@ -1095,6 +1101,39 @@ def _make_stub_snapshotter() -> Any:
     return _StubSnapshotter()
 
 
+# A car before and past the one trigger of ``_blur_gated_ctx``, large enough
+# to clear the 5% area gate (200*150 / (640*360) = 13%).
+_BEFORE_THE_TRIGGER = Detection(20.0, 180.0, 220.0, 330.0, 0.9, 2, track_id=42)
+_PAST_THE_TRIGGER = Detection(420.0, 180.0, 620.0, 330.0, 0.9, 2, track_id=42)
+
+
+def _blur_gated_ctx(tmp_path: Path) -> SessionContext:
+    """A context with one trigger halfway along the road and a blur gate
+    that no test frame passes."""
+    ctx = _build_ctx(tmp_path)
+    # Frozen dataclass -- use replace.
+    ctx.config = dataclasses.replace(
+        ctx.config,
+        snapshot=dataclasses.replace(ctx.config.snapshot, min_sharpness=1000.0),
+    )
+    ctx.snapshotter = _make_stub_snapshotter()
+    ctx.frame_w, ctx.frame_h = _FRAME_W, _FRAME_H
+    # Pre-init the planner so the lazy init in process_frame doesn't fire on
+    # the first frame.
+    ctx.planner = SnapPlanner(
+        frame_width=_FRAME_W,
+        frame_height=_FRAME_H,
+        config=SnapPlannerConfig(
+            min_sharpness=1000.0,
+            road_gate=RoadGateConfig(
+                polygon_frac=[(0.0, 0.5), (1.0, 0.5), (1.0, 1.0), (0.0, 1.0)],
+                trigger_t_prime=[0.5],
+            ),
+        ),
+    )
+    return ctx
+
+
 async def test_process_frame_increments_blur_skip_counter_when_gate_trips(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1103,34 +1142,14 @@ async def test_process_frame_increments_blur_skip_counter_when_gate_trips(
     * NOT call snapshotter.submit (the planner's decision short-circuits
       before the fire path),
     * emit one log line with the track id + sharpness + threshold."""
-    ctx = _build_ctx(tmp_path)
-    # Override config to enable the blur gate. Frozen dataclass -- use replace.
-    ctx.config = dataclasses.replace(
-        ctx.config,
-        snapshot=dataclasses.replace(ctx.config.snapshot, min_sharpness=1000.0),
-    )
-    ctx.snapshotter = _make_stub_snapshotter()
-    ctx.frame_w, ctx.frame_h = _FRAME_W, _FRAME_H
-    # Pre-init the planner (right-half mode -- no road_gate needed) so
-    # the lazy init in process_frame doesn't fire on the first frame.
-    ctx.planner = SnapPlanner(
-        frame_width=_FRAME_W,
-        frame_height=_FRAME_H,
-        config=SnapPlannerConfig(
-            min_sharpness=1000.0,
-            area_threshold_frac=0.05,
-            max_per_track=3,
-        ),
-    )
-    # Detection in the right half (cx > FW/2 = 320), large enough to
-    # clear the 5% area gate (200*150 / (640*360) = 13%).
-    det = Detection(x1=420.0, y1=180.0, x2=620.0, y2=330.0, score=0.9, class_id=2, track_id=42)
-    ctx.yolo = _StubYolo(returns=[det])
+    ctx = _blur_gated_ctx(tmp_path)
     # Uniform grey frame -> sharpness 0 -> blur gate trips.
     frame = _frame(value=128)
 
     with caplog.at_level(logging.INFO, logger="streettracker.device.runtime"):
-        await process_frame(ctx, QueuedFrame(0, 0.0, frame))
+        for i, det in enumerate([_BEFORE_THE_TRIGGER, _PAST_THE_TRIGGER]):
+            ctx.yolo = _StubYolo(returns=[det])
+            await process_frame(ctx, QueuedFrame(i, i * 0.05, frame))
 
     assert ctx.blur_skip_count == 1
     assert any("blur skip" in r.message and "42" in r.message for r in caplog.records), [
@@ -1145,24 +1164,12 @@ async def test_blur_skip_log_throttled_per_track(
     consecutive blurred frames should yield one log line, not ten. The
     counter still bumps every frame so the session total remains
     accurate."""
-    ctx = _build_ctx(tmp_path)
-    ctx.config = dataclasses.replace(
-        ctx.config,
-        snapshot=dataclasses.replace(ctx.config.snapshot, min_sharpness=1000.0),
-    )
-    ctx.snapshotter = _make_stub_snapshotter()
-    ctx.frame_w, ctx.frame_h = _FRAME_W, _FRAME_H
-    ctx.planner = SnapPlanner(
-        frame_width=_FRAME_W,
-        frame_height=_FRAME_H,
-        config=SnapPlannerConfig(min_sharpness=1000.0, area_threshold_frac=0.05),
-    )
-    det = Detection(420.0, 180.0, 620.0, 330.0, 0.9, 2, track_id=42)
-    ctx.yolo = _StubYolo(returns=[det])
+    ctx = _blur_gated_ctx(tmp_path)
     frame = _frame(value=128)
 
     with caplog.at_level(logging.INFO, logger="streettracker.device.runtime"):
-        for i in range(10):
+        for i, det in enumerate([_BEFORE_THE_TRIGGER] + [_PAST_THE_TRIGGER] * 10):
+            ctx.yolo = _StubYolo(returns=[det])
             await process_frame(ctx, QueuedFrame(i, i * 0.05, frame))
 
     blur_logs = [r for r in caplog.records if "blur skip" in r.message]
@@ -1736,6 +1743,72 @@ def test_write_html_covers_records_added_behind_its_back(
 
 
 # ----------------------------------------------------------------------
+# Building the planner from the settings, on the first frame.
+
+
+def _built_planner(tmp_path: Path, **snapshot: Any) -> SnapPlanner:
+    """The planner the runtime builds from the example config, with these
+    ``snapshot`` settings changed."""
+    ctx = _build_ctx(tmp_path)
+    ctx.config = dataclasses.replace(
+        ctx.config, snapshot=dataclasses.replace(ctx.config.snapshot, **snapshot)
+    )
+    ctx.snapshotter = _make_stub_snapshotter()
+    ctx.frame_w, ctx.frame_h = _FRAME_W, _FRAME_H
+    _maybe_lazy_init_planner(ctx)
+    assert ctx.planner is not None
+    return ctx.planner
+
+
+def test_the_planner_gets_the_configs_snap_settings(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    gate = _load_example_config().snapshot.snap_gate
+    assert gate is not None
+    gate = dataclasses.replace(
+        gate,
+        pipeline_interval_ms=400,
+        pipeline_max_per_track=15,
+        pipeline_t_usable_by_direction={"forward": [0.1, 0.2], "reverse": [0.3, 0.6]},
+    )
+    with caplog.at_level(logging.INFO, logger="streettracker.device.runtime"):
+        planner = _built_planner(
+            tmp_path,
+            area_threshold_frac=0.02,
+            min_sharpness=77.0,
+            post_fire_cooldown_frames=7,
+            snap_gate=gate,
+        )
+
+    cfg = planner.config
+    assert (cfg.area_threshold_frac, cfg.min_sharpness, cfg.post_fire_cooldown_frames) == (
+        0.02,
+        77.0,
+        7,
+    )
+    assert cfg.road_gate is not None
+    assert (cfg.road_gate.pipeline_interval_ms, cfg.road_gate.pipeline_max_per_track) == (400, 15)
+    road = planner.road_gate
+    assert road is not None
+    assert road.triggers_t_prime == gate.trigger_t_prime
+    assert road.trigger_directions == gate.trigger_directions
+    assert (road.t_usable_lo, road.t_usable_hi) == gate.t_usable_frac
+    assert (road.pipeline_band_forward, road.pipeline_band_reverse) == ((0.1, 0.2), (0.3, 0.6))
+    assert [r.levelno for r in caplog.records] == [logging.INFO]
+    assert "mode=road_gate" in caplog.text
+
+
+def test_a_config_without_a_snap_gate_is_warned_about(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Such a session banks no 4K snap of any car, so the log has to say so."""
+    with caplog.at_level(logging.WARNING, logger="streettracker.device.runtime"):
+        planner = _built_planner(tmp_path, snap_gate=None)
+    assert planner.road_gate is None
+    assert "no snapshot.snap_gate" in caplog.text
+
+
+# ----------------------------------------------------------------------
 # Snap planning: each track is measured once per frame, and the three
 # decision passes (trigger, pipeline, door) run whole, in that order.
 
@@ -1768,9 +1841,6 @@ class _RecordingPlanner:
 
     def consider_door(self, *, track_id: int, **_: Any) -> SnapDecision:
         return self._decide("door", track_id, None)
-
-    def on_track_finalize(self, track_id: int) -> SnapDecision:
-        return self._decide("finalize", track_id, None)
 
     def forget(self, track_id: int) -> None:
         pass
@@ -1890,10 +1960,10 @@ async def test_a_trigger_fire_is_not_dropped_for_another_tracks_pipeline_fire(
 
 
 # ----------------------------------------------------------------------
-# Shutdown drain. It runs on the event loop: a finalise-time rescue fire
-# creates an asyncio task, which only works on the loop's thread. In a worker
-# thread (where the drain ran until 2026-11) it raised, and the exception left
-# run_session's ``finally`` block before the session's outputs were written.
+# Shutdown drain. It runs on the event loop, where the callbacks of snaps
+# still landing update the same tracks. A worker thread (where the drain ran
+# until 2026-11) could also outlive its time limit and go on adding records
+# while the session's outputs were being written.
 
 
 def _ctx_with_active_tracks(tmp_path: Path, track_ids: list[int]) -> SessionContext:
@@ -1907,37 +1977,23 @@ def _ctx_with_active_tracks(tmp_path: Path, track_ids: list[int]) -> SessionCont
     return ctx
 
 
-class _TaskSnapshotter:
-    """Like the real snapshotter, ``submit`` creates an asyncio task, so it
-    raises RuntimeError when called off the event loop's thread."""
+async def test_drain_finalises_on_the_event_loops_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx = _ctx_with_active_tracks(tmp_path, [7, 8])
+    real = runtime_mod.finalize_track
+    threads: list[int] = []
 
-    def __init__(self) -> None:
-        self.stats = SnapshotStats()
-        self.tasks: list[asyncio.Task[bool]] = []
-        self.paths: list[str] = []
+    def recording(c: SessionContext, tr: BufferedTrack) -> None:
+        threads.append(threading.get_ident())
+        real(c, tr)
 
-    def submit(self, path: Path) -> asyncio.Task[bool]:
-        async def _snap() -> bool:
-            return False
-
-        self.paths.append(path.name)
-        task = asyncio.create_task(_snap())
-        self.tasks.append(task)
-        return task
-
-
-async def test_drain_can_fire_a_finalise_rescue(tmp_path: Path) -> None:
-    ctx = _ctx_with_active_tracks(tmp_path, [7])
-    ctx.planner = cast("Any", _RecordingPlanner(fire={("finalize", 7): 1}))
-    snapshotter = _TaskSnapshotter()
-    ctx.snapshotter = cast("Any", snapshotter)
-
+    monkeypatch.setattr(runtime_mod, "finalize_track", recording)
     await _drain_active(ctx, grace_s=5.0)
 
-    assert snapshotter.paths == ["vehicle_7_main_1.jpg"]
-    assert [r.track_id for r in ctx.records] == [7]
+    assert threads == [threading.get_ident()] * 2
+    assert [r.track_id for r in ctx.records] == [7, 8]
     assert ctx.buffer.active() == []
-    await asyncio.gather(*snapshotter.tasks)
 
 
 async def test_drain_survives_a_track_that_fails_to_finalise(

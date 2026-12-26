@@ -1,8 +1,4 @@
-"""Shared types and helpers for ALPR pipelines.
-
-Pipelines conform to the ``Pipeline`` protocol: ``name`` + ``run(image_path,
-track_id, snap_index, class_name, crop_out_dir)``. The runner treats them
-uniformly so adding a third pipeline is one file.
+"""Shared types and helpers for reading plates.
 
 Ported from NanoTracker's ``alpr/pipelines/base.py``.
 """
@@ -14,7 +10,7 @@ import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any
 
 from streettracker.common.fileio import require_json
 
@@ -169,20 +165,6 @@ class PlateResult:
         return out
 
 
-@runtime_checkable
-class Pipeline(Protocol):
-    name: str
-
-    def run(
-        self,
-        image_path: Path,
-        track_id: int,
-        snap_index: int,
-        class_name: str,
-        crop_out_dir: Path,
-    ) -> PlateResult: ...
-
-
 def parse_snap_filename(name: str) -> tuple[str, int, int] | None:
     """Return ``(class_name, track_id, snap_index)`` for a ``_main_*.jpg``
     filename, or ``None`` if the name doesn't match the schema."""
@@ -212,11 +194,6 @@ def saved_plate_crop(record: dict[str, Any], session_dir: Path) -> Path | None:
 _ALNUM_RE = re.compile(r"[^A-Z0-9]")
 _LABEL_CHARS_RE = re.compile(r"[^A-Z0-9.]")
 
-# A '.' in a label is a single-character wildcard (matches any one OCR
-# char) — useful when the human labeller can read some characters of the
-# plate but not all.
-LABEL_WILDCARD = "."
-
 
 def normalize_plate_text(raw: str) -> str:
     """User-visible canonical form: uppercase, alnum only. Preserves the
@@ -227,45 +204,11 @@ def normalize_plate_text(raw: str) -> str:
 
 
 def normalize_label_text(raw: str) -> str:
-    """Like ``normalize_plate_text`` but keeps ``.`` as a single-char
-    wildcard for label strings."""
+    """Like ``normalize_plate_text`` but keeps ``.``, which stands for a
+    character the person labelling the plate couldn't make out."""
     if not raw:
         return ""
     return _LABEL_CHARS_RE.sub("", raw.upper())
-
-
-# OCR character confusions worth collapsing for *scoring only* (not
-# user-visible text). Both directions get the same canonical form so
-# 'O' and '0' compare equal; we pick the digit / letter that is more
-# common on real plates.
-_SCORING_CANON_MAP = str.maketrans(
-    {
-        "O": "0",
-        "I": "1",
-        "Z": "2",
-        "S": "5",
-        "B": "8",
-    }
-)
-
-
-def canonical_for_scoring(text: str) -> str:
-    """Aggressive normalization used only by the score CLI.
-
-    Collapses common OCR confusions (O↔0, I↔1, Z↔2, S↔5, B↔8) so a real
-    plate 'B8K2' and an OCR output '8BK2' canonicalize close enough that
-    Levenshtein-compares fairly. Never use this for user-facing text.
-    """
-    return normalize_plate_text(text).translate(_SCORING_CANON_MAP)
-
-
-def canonical_translate(text: str) -> str:
-    """Apply the OCR-confusion collapse without stripping non-alnum.
-
-    Use for label strings that may carry ``.`` wildcards — preserves
-    them for downstream wildcard matching.
-    """
-    return text.translate(_SCORING_CANON_MAP)
 
 
 def crop_with_padding(

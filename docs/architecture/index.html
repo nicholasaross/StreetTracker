@@ -888,7 +888,7 @@ const N = {
   specs: sp([['Size', '59 GB'], ['Layout', '<code>output/session_YYYYMMDD_HHMMSS/</code>'], ['Retention', 'stills 7 days; JSON, tiles, HQ crops kept']]), rel: ['hw-nvme', 'en-pull'] },
 'st-output': { pid: 'ST-2', kind: 'Storage · dev box', title: 'Dev box output/',
   lead: 'Every pulled session with all derived sidecars. The analysis source of truth, and full of plate PII.',
-  specs: sp([['Size', '1.01 TB over 49 sessions · median 17.9 GB · max 60.0 GB'], ['Stills', '339,906 vehicle + 310,106 person = 650,012'], ['Recorded', '≈3,165 h, 2026-05-24 → 2026-10-04'], ['Root files', '<code>showcase_metadata.json</code> · <code>cross_session_repeats.json</code> · <code>control_jobs.json</code> · <code>control_playbooks.json</code>']]),
+  specs: sp([['Size', '1.01 TB over 49 sessions · median 17.9 GB · max 60.0 GB'], ['Stills', '339,906 vehicle + 310,106 person = 650,012'], ['Recorded', '≈3,165 h, 2026-05-24 → 2026-10-04'], ['Root files', '<code>showcase_metadata.json</code> · <code>control_jobs.json</code> · <code>control_playbooks.json</code>']]),
   html: `<h4>TrackRecord (per track)</h4><p class="mono" style="font-size:.78rem;line-height:1.6;color:var(--muted)">track_id · class_id · class_name · class_suspect · time_start/end (+ _s, _unix) · duration_visible · direction · speed_px_s · color · lane · avg_confidence · displacement_px · net_displacement_px · num_detections · asset_prefix · main_snaps · main_snap_bboxes · main_snap_bboxes_done · main_snap_fire_unix · main_snap_done_unix · entry_point_frac · exit_point_frac · make · model · year · make_model_source</p>
   <h4 style="margin-top:10px">SessionMeta</h4><p class="mono" style="font-size:.78rem;line-height:1.6;color:var(--muted)">session_label · session_start_unix · frames_processed · pipe_fps · avg_infer_ms · ir_periods · snap_stats {attempts, successes, failures, dropped, blur_skipped_frames, pipeline_fires, pipeline_throttled, pipeline_budget_exhausted, latency{p50,p90,p99,max}, fires_per_track, time_in_band_ms_per_track} · frame_size · frames_dropped · device_clocks {gpu_min_mhz, gpu_max_mhz, power_mode} · frame_times {wait, infer, process} · recovered (only on a session rebuilt after a crash)</p>
   <div class="callout">Not in GitHub and not yet backed up off the box: this folder and the training corpora are the irreplaceable part.</div>`,
@@ -899,8 +899,8 @@ const N = {
   rel: ['ml-build', 'ml-train', 'dec-crops'] },
 'st-models': { pid: 'ST-4', kind: 'Storage · weights', title: 'Model files',
   lead: 'Production checkpoints live inside the package so inference finds them without flags.',
-  specs: sp([['Folder', '<code>src/streettracker/analysis/makemodel/models/</code>'], ['Make', '<code>makemodel_b0.pt</code> (B6, 164.7 MB, untracked)'], ['Small heads', '<code>colour_b0.pt</code>, <code>bodytype_b0.pt</code> + sidecars'], ['ALPR', '<code>license_plate_detector.pt</code> 6 MB (legacy bespoke pipeline)'], ['Release', '<code>models-2026-10-26</code> holds production 0929 B6 (SHA-256 <code>f660a9eb…</code>); <code>models-2026-07-09</code> the 0707 B6; promotions now publish <code>makemodel-&lt;run&gt;</code>']]),
-  html: '<p>The make model is over GitHub\'s 100 MB file limit, so <code>.gitignore</code> keeps it out of the repo and a Release is its backup. The colour and body-type heads (about 16 MB each) and the plate detector are committed.</p>',
+  specs: sp([['Folder', '<code>src/streettracker/analysis/makemodel/models/</code>'], ['Make', '<code>makemodel_b0.pt</code> (B6, 164.7 MB, untracked)'], ['Small heads', '<code>colour_b0.pt</code>, <code>bodytype_b0.pt</code> + sidecars'], ['Release', '<code>models-2026-10-26</code> holds production 0929 B6 (SHA-256 <code>f660a9eb…</code>); <code>models-2026-07-09</code> the 0707 B6; promotions now publish <code>makemodel-&lt;run&gt;</code>']]),
+  html: '<p>The make model is over GitHub\'s 100 MB file limit, so <code>.gitignore</code> keeps it out of the repo and a Release is its backup. The colour and body-type heads (about 16 MB each) are committed.</p>',
   rel: ['ml-promote', 'st-github', 'en-cnn'] },
 'st-configs': { pid: 'ST-5', kind: 'Storage · configuration', title: 'Configs and secrets',
   lead: 'Strict JSON configs: an unknown key is a startup error.',
@@ -1105,7 +1105,6 @@ const TECH = [
   ['Vision & ML', 'ONNX + onnxslim', '1.21.0 / 0.1.93', '.pt → .onnx → .engine pipeline', ['rt-detect']],
   ['Vision & ML', 'OpenCV', '4.13.0.92', 'RTSP capture (FFmpeg), image ops', ['rt-source']],
   ['Vision & ML', 'FFmpeg / GStreamer', '—', 'live RTSP via FFmpeg; MP4 via nvv4l2decoder', ['rt-source']],
-  ['Vision & ML', 'EasyOCR', '1.7.2', 'legacy bespoke ALPR path (alpr extra)', ['en-alpr']],
   ['Vision & ML', 'NumPy · Pillow · SciPy', '2.2.6 · 12.2.0 · 1.15.3', 'arrays, image I/O, stats', ['en-cnn']],
   ['Vision & ML', 'lap', '0.5.13', 'linear assignment for tracking', ['rt-track']],
   ['Vision & ML', 'Qwen3-VL 8B (Ollama)', 'bake-off only', 'tested as a make namer; lost', ['ml-overview']],

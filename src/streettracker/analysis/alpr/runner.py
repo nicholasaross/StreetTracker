@@ -1,9 +1,9 @@
-"""``PipelineRunner`` composes a ``Detector`` + ``Recognizer`` into a uniform
-``Pipeline``.
+"""``PipelineRunner`` reads one snap with a ``Detector`` and a ``Recognizer``.
 
-This is the seam that lets the ablation config (bespoke detector +
-fast-plate-ocr OCR) exist as a one-liner without duplicating the load /
-crop / save / time scaffolding.
+It holds everything around the two models: opening the snap, the ghost mask,
+cropping the plate and saving the crop, the timing, and turning a failure
+into a result. The models plug in behind two small protocols, so the tests
+run it with stubs.
 
 Ported from NanoTracker's ``alpr/pipelines/runner.py``.
 """

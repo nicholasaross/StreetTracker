@@ -112,8 +112,8 @@ def test_build_prompt_no_output() -> None:
 
 
 def test_build_prompt_unknown_kind_has_no_hint_but_still_valid() -> None:
-    text = build_prompt(_report(kind="recolor", command="uv run streettracker recolor x"))
-    assert "uv run streettracker recolor x" in text
+    text = build_prompt(_report(kind="batch", command="uv run streettracker batch x.mp4"))
+    assert "uv run streettracker batch x.mp4" in text
     assert "CLAUDE.md" in text
 
 

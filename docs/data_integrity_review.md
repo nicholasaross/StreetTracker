@@ -413,7 +413,7 @@ Coverage gaps (R8) and misattribution (R2) push the same way.
 - **`dvsa-apply` never clears stale labels.** It writes make/model onto tracks
   (`analysis/dvsa_apply.py:105`) but never clears a track that lost its label.
 - **`recolor` rewrites the raw `color` field in place.** That field then no
-  longer means "the runtime HSV vote".
+  longer means "the runtime HSV vote". *(Fixed 2026-12-26: the command is gone.)*
 
 ### R14 — class hygiene (confirmed, low)
 

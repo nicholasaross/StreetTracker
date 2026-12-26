@@ -20,7 +20,6 @@ import pytest
 
 from streettracker.analysis.vehicles import (
     _cluster_plates_by_similarity,
-    build_cross_session,
     build_vehicles,
 )
 from streettracker.common.schema import TrackRecord
@@ -894,89 +893,6 @@ def test_build_vehicles_dvsa_label_via_fuzzy_variant(
     assert v.make_model_source == "dvsa"
 
 
-def test_cross_session_different_day_repeat(tmp_path: Path, sample_track: TrackRecord) -> None:
-    """Same plate in two sessions on different calendar dates -> one
-    CrossVehicle classified different-day, carrying the DVSA make/model."""
-    sa = _write_named_session(
-        tmp_path,
-        "session_A",
-        [sample_track],
-        _alpr_one(42, "AB12CDE", 0.98),
-        dvsa_labels={
-            "labels": {
-                "AB12CDE": {"make": "FORD", "model": "FOCUS", "year": 2017, "track_ids": [42]}
-            }
-        },
-    )
-    b = replace(
-        sample_track,
-        track_id=43,
-        time_start="2026-05-18T09:00:00+01:00",
-        time_start_unix=sample_track.time_start_unix + 86400,
-        time_end_unix=sample_track.time_end_unix + 86400,
-    )
-    sb = _write_named_session(tmp_path, "session_B", [b], _alpr_one(43, "AB12CDE", 0.95))
-
-    cross = build_cross_session([sa, sb])
-    plated = [c for c in cross if c.plate == "AB12CDE"]
-    assert len(plated) == 1
-    c = plated[0]
-    assert c.kind == "different-day"
-    assert c.n_visits == 2
-    assert c.n_dates == 2
-    assert c.dates == ["2026-05-17", "2026-05-18"]
-    assert c.sessions == ["session_A", "session_B"]
-    assert c.make == "FORD"  # carried from session A's DVSA label
-    assert c.make_model_source == "dvsa"
-
-
-def test_cross_session_same_day_repeat(tmp_path: Path, sample_track: TrackRecord) -> None:
-    """Two visits of one plate on the SAME date (one session) -> same-day."""
-    t2 = replace(
-        sample_track,
-        track_id=43,
-        time_start="2026-05-17T15:00:00+01:00",
-        time_start_unix=sample_track.time_start_unix + 1600,
-        time_end_unix=sample_track.time_end_unix + 1600,
-    )
-    alpr = {
-        "tracks": [
-            _alpr_one(42, "AB12CDE", 0.98)["tracks"][0],
-            _alpr_one(43, "AB12CDE", 0.95)["tracks"][0],
-        ]
-    }
-    s = _write_named_session(tmp_path, "session_A", [sample_track, t2], alpr)
-    cross = build_cross_session([s])
-    c = next(c for c in cross if c.plate == "AB12CDE")
-    assert c.kind == "same-day"
-    assert c.n_visits == 2
-    assert c.n_dates == 1
-    assert c.sessions == ["session_A"]
-
-
-def test_cross_session_fuzzy_merges_variants_across_sessions(
-    tmp_path: Path, sample_track: TrackRecord
-) -> None:
-    """A 1-char OCR diff across sessions collapses to one CrossVehicle."""
-    sa = _write_named_session(tmp_path, "session_A", [sample_track], _alpr_one(42, "AB12CDE", 0.98))
-    b = replace(
-        sample_track,
-        track_id=43,
-        time_start="2026-05-18T09:00:00+01:00",
-        time_start_unix=sample_track.time_start_unix + 86400,
-        time_end_unix=sample_track.time_end_unix + 86400,
-    )
-    sb = _write_named_session(tmp_path, "session_B", [b], _alpr_one(43, "AB12CXE", 0.95))
-    cross = build_cross_session([sa, sb])
-    plated = [c for c in cross if c.plate is not None]
-    assert len(plated) == 1
-    c = plated[0]
-    assert c.plate == "AB12CDE"  # higher-conf canonical
-    assert "AB12CXE" in c.plate_variants  # merged variant
-    assert c.kind == "different-day"
-    assert c.n_visits == 2
-
-
 # ----------------------------------------------------------------------
 # DVSA-distinct veto: 1-char-apart plates that are provably DIFFERENT
 # registered vehicles must not fuzzy-merge.
@@ -1078,56 +994,6 @@ def test_fuzzy_merge_kept_without_colour_corroboration(
     assert len(plated) == 1
     assert plated[0].plate == "GU65UGK"  # higher-conf canonical
     assert [p for p, _c in plated[0].plate_variants] == ["GU65UGM"]
-
-
-def test_fuzzy_veto_applies_cross_session(tmp_path: Path, sample_track: TrackRecord) -> None:
-    """The veto holds when the two real cars appear in different
-    sessions and only meet at the cross-session pooling layer."""
-    dvsa_a = {
-        "labels": {
-            "GU65UGK": {"make": "VOLKSWAGEN", "model": "UP", "year": 2015, "primary_colour": "Red"}
-        }
-    }
-    dvsa_b = {
-        "labels": {
-            "GU65UGM": {
-                "make": "VOLKSWAGEN",
-                "model": "GOLF",
-                "year": 2015,
-                "primary_colour": "White",
-            }
-        }
-    }
-    sa = _write_named_session(
-        tmp_path,
-        "session_A",
-        [replace(sample_track, color="red")],
-        _alpr_one(42, "GU65UGK", 0.99),
-        dvsa_labels=dvsa_a,
-    )
-    b_track = replace(
-        sample_track,
-        track_id=43,
-        color="white",
-        time_start="2026-05-18T09:00:00+01:00",
-        time_start_unix=sample_track.time_start_unix + 86400,
-        time_end_unix=sample_track.time_end_unix + 86400,
-    )
-    sb = _write_named_session(
-        tmp_path,
-        "session_B",
-        [b_track],
-        _alpr_one(43, "GU65UGM", 0.98),
-        dvsa_labels=dvsa_b,
-    )
-
-    cross = build_cross_session([sa, sb])
-
-    plates = {c.plate for c in cross}
-    assert {"GU65UGK", "GU65UGM"} <= plates
-    by_plate = {c.plate: c for c in cross}
-    assert by_plate["GU65UGK"].plate_variants == []
-    assert by_plate["GU65UGM"].plate_variants == []
 
 
 # ----------------------------------------------------------------------

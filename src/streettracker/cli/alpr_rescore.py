@@ -50,10 +50,6 @@ from streettracker.common.session_files import SessionFiles
 if TYPE_CHECKING:
     import numpy as np
 
-# Pipelines whose recognizer is fast-plate-ocr -- the ones whose confidence
-# was wrong. The bespoke pipeline's EasyOCR confidence is its own and is
-# left alone.
-FAST_PLATE_OCR_PIPELINES = frozenset({"preferred", "ablation_bespokedet_fastocr"})
 DEFAULT_OCR_MODEL = "global-plates-mobile-vit-v2-model"
 _PROGRESS_EVERY = 500
 
@@ -70,8 +66,9 @@ class RescoreStats:
 
 
 def is_rescorable(record: dict[str, Any]) -> bool:
-    """A fast-plate-ocr record whose plate crop was saved."""
-    return record.get("pipeline") in FAST_PLATE_OCR_PIPELINES and bool(record.get("crop_path"))
+    """A fast-plate-ocr record whose plate crop was saved. Any other
+    pipeline's reads carry their own OCR's confidence, which was never wrong."""
+    return record.get("pipeline") == "preferred" and bool(record.get("crop_path"))
 
 
 def rescore_records(

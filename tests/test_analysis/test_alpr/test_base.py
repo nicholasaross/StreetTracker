@@ -44,29 +44,13 @@ class TestNormalizeLabelText:
     @pytest.mark.parametrize(
         ("raw", "expected"),
         [
-            ("AB.123", "AB.123"),  # '.' preserved — wildcards survive
+            ("AB.123", "AB.123"),  # '.' preserved: an unreadable character
             ("ab 1.cd", "AB1.CD"),
             ("", ""),
         ],
     )
     def test_normalize(self, raw: str, expected: str) -> None:
         assert base.normalize_label_text(raw) == expected
-
-
-class TestCanonicalForScoring:
-    def test_collapses_common_confusions(self) -> None:
-        # O->0, I->1, S->5, B->8, Z->2
-        assert base.canonical_for_scoring("OISZB") == "01528"
-
-    def test_strips_non_alnum_first(self) -> None:
-        # 'B' is in the confusion map (→ 8), so we expect 'A801' not 'AB01'.
-        assert base.canonical_for_scoring("ab-OI") == "A801"
-
-
-class TestCanonicalTranslate:
-    def test_preserves_wildcard(self) -> None:
-        # Used for label text: '.' survives. 'B' is in the confusion map (→ 8).
-        assert base.canonical_translate("AB.OI") == "A8.01"
 
 
 class TestCropWithPadding:

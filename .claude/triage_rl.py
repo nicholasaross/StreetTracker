@@ -111,7 +111,7 @@ def select(args: argparse.Namespace) -> None:
             if tid is None or int(tid) not in cars_rl:
                 continue
             if e.get("pipeline") not in (None, "preferred"):
-                continue  # ignore bespoke rows if a --both run wrote them
+                continue  # another pipeline's row (one was retired in 2026-12)
             n_images += 1
             conf = e.get("ocr_conf")
             if conf is not None and conf >= args.fail_thresh:

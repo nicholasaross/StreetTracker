@@ -20,7 +20,7 @@ Per finalized track:
 | `{prefix}_{id}_hq.jpg`       | q=95, ~250px    | quick color/silhouette |
 | `{prefix}_{id}_main_{N}.jpg` | 4K Reolink HTTP | ALPR / make-model      |
 
-`{prefix}` is `vehicle` or `person`. `N` is `1..max_snaps_per_track`.
+`{prefix}` is `vehicle` or `person`. `N` counts the track's snaps from 1.
 The Orin prunes only the 4K `_main_` snaps (7 days); tiles and HQ crops stay.
 The vehicle HQ crop (sharpest, largest sub-stream view) is the one picture
 sure to show the tracked car, so `pull --only-main` fetches it since
@@ -92,8 +92,6 @@ Session files:
   `events.jsonl` per-track records. `conf_threshold` records the plate gate
   the track attributions reflect (absent on harvests before 2026-09-28), and
   `plate_gate` the full gate (mode + settings) since 2026-10-04
-- `cross_session_repeats.json` — repeat vehicles pooled across a cohort
-  of sessions (after `vehicles --across`; written to the output root)
 - `{session}_makemodel.json` + `{session}_makemodel_by_track.json` —
   per-image top-k + per-track confidence-weighted CNN make/model
   predictions (after `makemodel`; `make_model_source="cnn"`)

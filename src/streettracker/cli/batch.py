@@ -7,7 +7,7 @@ inference, tracking, IR detection, finalize, and session-output writers
 as ``streettracker run`` -- so a batch session's
 ``data.json`` / ``meta.json`` / ``hourly.json`` / ``summary.html`` are
 schema-identical to a live session's, and downstream analysers
-(``recolor``, ``alpr-*``) treat them interchangeably.
+(``alpr-run``, ``vehicles``) treat them interchangeably.
 
 Use cases:
 

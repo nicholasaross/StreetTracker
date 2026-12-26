@@ -319,10 +319,7 @@ def enrich_steps(session_dir: str) -> list[Step]:
     return [
         Step(
             "ALPR plate OCR",
-            job=JobSpec(
-                "alpr-run",
-                [session_dir, "--pipeline", "preferred", "--pre-crop", "--ghost-mask", GHOST_MASK],
-            ),
+            job=JobSpec("alpr-run", [session_dir, "--pre-crop", "--ghost-mask", GHOST_MASK]),
         ),
         Step("DVSA make/model lookup", job=JobSpec("dvsa-label", [session_dir])),
         Step("Apply DVSA labels", job=JobSpec("dvsa-apply", [session_dir])),

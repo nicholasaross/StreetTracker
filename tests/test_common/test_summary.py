@@ -110,8 +110,8 @@ def _some_records(sample_track: TrackRecord) -> list[TrackRecord | dict]:
 def test_summary_row_reads_a_record_the_same_as_its_dict(sample_track: TrackRecord) -> None:
     row = summary_row(sample_track)
     assert row == summary_row(sample_track.to_json_dict())
-    # The page's JavaScript and analysis/recolor.py rely on these names; the
-    # order is what vehicles.json has always carried.
+    # The page's JavaScript relies on these names; the order is what
+    # vehicles.json has always carried.
     assert list(row) == [
         "track_id",
         "class_name",

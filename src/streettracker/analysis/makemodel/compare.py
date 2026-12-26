@@ -102,8 +102,6 @@ def load_contender(
         from streettracker.analysis.makemodel.infer import MakeModelClassifier
 
         mm = MakeModelClassifier(checkpoint, device=device, crop_mode=crop_mode, pad_frac=pad_frac)
-        if not mm.make_only:
-            raise ValueError(f"{checkpoint} is not a UK make-only model")
 
         def predict_make(image: Any, box: Any) -> tuple[str, float] | None:
             cands = mm.classify(image, box)

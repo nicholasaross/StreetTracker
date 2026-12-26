@@ -227,8 +227,9 @@ def test_regular_across_different_days(tmp_path: Path) -> None:
         "session_20260526_120000",
         [_track(1, date="2026-05-26", hhmmss="09:00:00")],
         _alpr((1, "AB12CDE", 0.97)),
+        _dvsa(AB12CDE={"make": "FORD", "model": "FOCUS", "year": 2017}),
     )
-    _write_session(
+    _write_session(  # no labels of its own: the other session's row serves
         tmp_path,
         "session_20260528_120000",
         [_track(2, date="2026-05-28", hhmmss="17:30:00")],
@@ -239,6 +240,7 @@ def test_regular_across_different_days(tmp_path: Path) -> None:
     c = cars[0]
     assert c.kind == "different-day"
     assert c.n_visits == 2 and c.n_sessions == 2 and c.n_dates == 2
+    assert (c.make, c.model, c.year, c.make_model_source) == ("FORD", "FOCUS", 2017, "dvsa")
     # Images sorted by time: the 26th comes before the 28th.
     assert [im.session for im in c.images] == [
         "session_20260526_120000",
@@ -285,6 +287,33 @@ def test_fuzzy_merge_one_char_diff_across_sessions(tmp_path: Path) -> None:
     assert c.plate == "AB12CDE"  # highest-conf string is canonical
     assert "AB12CDF" in c.plate_variants
     assert c.n_visits == 2
+
+
+def test_two_registered_cars_one_char_apart_stay_apart_across_sessions(tmp_path: Path) -> None:
+    """A red UP and a white GOLF, each seen in the colour it is registered in,
+    are two cars however alike their plates. They meet only here: each session
+    saw one of them."""
+
+    def row(model: str, colour: str) -> dict:
+        return {"make": "VOLKSWAGEN", "model": model, "year": 2015, "primary_colour": colour}
+
+    _write_session(
+        tmp_path,
+        "session_20260526_120000",
+        [_track(1, date="2026-05-26", color="red")],
+        _alpr((1, "GU65UGK", 0.99)),
+        _dvsa(GU65UGK=row("UP", "Red")),
+    )
+    _write_session(
+        tmp_path,
+        "session_20260527_120000",
+        [_track(2, date="2026-05-27", color="white")],
+        _alpr((2, "GU65UGM", 0.98)),
+        _dvsa(GU65UGM=row("GOLF", "White")),
+    )
+    cars = {c.plate: c for c in build_showcase(tmp_path)}
+    assert {plate: c.model for plate, c in cars.items()} == {"GU65UGK": "UP", "GU65UGM": "GOLF"}
+    assert all(c.plate_variants == [] for c in cars.values())
 
 
 def test_fuzzy_disabled_keeps_variants_separate(tmp_path: Path) -> None:

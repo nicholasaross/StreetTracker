@@ -1,5 +1,5 @@
-"""Preferred pipeline: ``open-image-models`` (ONNX plate detection) +
-``fast-plate-ocr`` (ONNX recognition).
+"""The two plate models: ``open-image-models`` (ONNX plate detection) +
+``fast-plate-ocr`` (ONNX recognition), the ``preferred`` pipeline.
 
 Both are by ankandrew (https://github.com/ankandrew) and share a
 lightweight ONNX-only posture. No torch dep — onnxruntime backs both.

@@ -22,9 +22,6 @@ EXPECTED = {
     "alpr": "_alpr.json",
     "alpr_by_track": "_alpr_by_track.json",
     "static_plates": "_static_plates.json",
-    "alpr_labels": "_alpr_labels.json",
-    "alpr_scores": "_alpr_scores.json",
-    "alpr_report_html": "_alpr_report.html",
     "dvsa_labels": "_dvsa_labels.json",
     "vehicles": "_vehicles.json",
     "vehicle_boxes": "_vehicle_boxes.json",
@@ -105,7 +102,7 @@ def test_existing_file_prefers_the_folders_own_name(tmp_path: Path) -> None:
     for path in (old, older):
         path.touch()
     # Another kind of file with a longer suffix is not a stand-in.
-    (files.session_dir / "session_0_alpr_labels.json").touch()
+    (files.session_dir / "session_0_alpr_by_track.json").touch()
     assert existing_file(files.alpr) == older  # the first by name
     files.alpr.touch()
     assert existing_file(files.alpr) == files.alpr
@@ -114,7 +111,7 @@ def test_existing_file_prefers_the_folders_own_name(tmp_path: Path) -> None:
 def test_existing_file_from_inside_the_folder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``streettracker recolor .``: the folder's name isn't known."""
+    """``streettracker dvsa-apply .``: the folder's name isn't known."""
     (tmp_path / "session_a_events.jsonl").touch()
     monkeypatch.chdir(tmp_path)
     assert existing_file(SessionFiles(Path(".")).events) == Path("session_a_events.jsonl")

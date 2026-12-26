@@ -1,9 +1,7 @@
 {
     "_comment": [
         "StreetTracker live RTSP config. Copy to configs/camera.json",
-        "(gitignored) and fill in the password before running the tracker.",
-        "Schema mirrors NanoTracker's camera_config.json so an existing",
-        "Nano deploy can be migrated by scp alone."
+        "(gitignored) and fill in the password before running the tracker."
     ],
 
     "camera": {
@@ -86,7 +84,6 @@
         ],
         "enabled": true,
         "area_threshold_frac": 0.05,
-        "max_snaps_per_track": 3,
         "min_sharpness": 0.0,
         "post_fire_cooldown_frames": 30,
         "max_concurrent": 2,

@@ -1,19 +1,22 @@
 """Per-track Reolink 4K snapshot scheduler.
 
 Decides, on each sub-stream frame, whether to fire a full-resolution
-HTTP snapshot for a tracked vehicle. The caller does the dispatch; this
+HTTP snapshot for a tracked object. The caller does the dispatch; this
 module is pure logic and contains no I/O so the algorithm can be
 exercised against synthetic trajectories in unit tests.
 
 Algorithm
 ---------
 
-Three firing modes are supported, in increasing order of spatial
-precision. A planner uses whichever is configured; the others are
-ignored.
+Three paths, each with its own budget:
 
-**Road polygon + axis triggers (`SnapPlannerConfig.road_gate`).** The
-operator-validated mode. Configuration carries:
+* **Trigger crossings** (``SnapPlanner.consider``), on the road.
+* **Pipeline** (``SnapPlanner.consider_pipeline``), on the road: a snap
+  every so many milliseconds that a track spends in the usable band.
+* **Door zone** (``SnapPlanner.consider_door``), for a person at the
+  door, which lies outside the road polygon.
+
+The road is described by ``SnapPlannerConfig.road_gate``. It carries:
 
 * a polygon traced over the visible road surface (fractional coords);
 * a list of trigger positions along the road's principal axis, each
@@ -36,25 +39,7 @@ crossing later in the track cannot retrigger it). This produces N
 spatially distinct snaps per vehicle independent of speed; with
 asymmetric triggers, snap counts can also differ per direction.
 
-**Right-half spatial gate (`right_half_only=True`).** Legacy gate
-used before the polygon mode landed. Splits the right half of the
-frame into ``max_per_track`` equal-width zones; each zone fires once.
-Kept for backwards compatibility and for installations that don't
-warrant a hand-traced polygon.
-
-**Peak/decay scoring (`right_half_only=False`).** Original area *
-sharpness quality score with peak-decay / plateau / exit-imminent /
-wait-timeout triggers, plus a post-fire cooldown. Retained for
-benchmarking.
-
-The finalize-time fallback (a "last-chance" fire for a track that
-ended without a live snap) is gated to the active mode: it fires only
-if the track visited the active gate (right half, or the road
-polygon's usable t range, respectively) at some point.
-
-This is the canonical Py3.12 implementation. ``NanoTracker/snap_planner.py``
-mirrors the same algorithm in Py3.6-compatible syntax for the on-device
-deployment and must stay behaviour-equivalent.
+Without a road gate only the door path fires.
 """
 
 from __future__ import annotations
@@ -72,14 +57,7 @@ from streettracker.common.geometry import point_in_polygon
 SnapReason = Literal[
     "ineligible",
     "blur_gate",
-    "budget_exhausted",
     "tracking",
-    "peak_decay",
-    "exit_imminent",
-    "plateau",
-    "wait_timeout",
-    "finalize_last_chance",
-    "right_half_entry",
     "out_of_gate",
     "trigger_crossing",
     "outside_road_polygon",
@@ -215,37 +193,22 @@ class RoadGateConfig:
 
 @dataclass(slots=True)
 class SnapPlannerConfig:
-    """Tunable knobs. Defaults match the live Nano deployment."""
+    """Tunable knobs."""
 
-    # Minimum bbox area as a fraction of frame area before a frame
-    # counts as a fire candidate.
+    # Minimum bbox area as a fraction of frame area before a frame can
+    # fire a trigger. Pipeline and door fires ignore it.
     area_threshold_frac: float = 0.05
 
-    # Hard cap on snaps committed per track. Each fire is an HTTP
-    # round-trip that queues on the snapshotter. In road_gate mode the
-    # number of triggers IS the per-track cap; this knob is only used
-    # for the legacy and right_half_only modes.
-    max_per_track: int = 1
-
     # Minimum variance-of-Laplacian on the bbox-centre crop. 0 disables.
-    # Blurred frames are skipped, not counted against budget.
+    # Blurred frames are skipped, not counted against budget. Door fires
+    # ignore it.
     min_sharpness: float = 0.0
 
-    # Legacy-mode triggers (ignored when right_half_only=True).
-    decay_ratio: float = 0.92
-    plateau_frames: int = 20
-    max_wait_frames: int = 90
-    exit_margin_frac: float = 0.04
-
-    # After a fire, suppress new triggers for this many frames so the
-    # decay tail doesn't re-peak.
+    # After a trigger fires, no other trigger fires for this many frames.
     post_fire_cooldown_frames: int = 30
 
-    # Right-half spatial gate (used only when road_gate is None).
-    right_half_only: bool = True
-
-    # Road polygon + axis triggers. When set, supersedes both
-    # right_half_only and the legacy peak/decay path.
+    # Road polygon + axis triggers. Without one, neither the trigger nor
+    # the pipeline path ever fires.
     road_gate: RoadGateConfig | None = None
 
 
@@ -265,25 +228,13 @@ class SnapDecision:
 class _TrackState:
     """Per-track scheduler state. Internal."""
 
-    fires_committed: int = 0
-    peak_score: float = 0.0
-    frame_idx_at_peak: int = -1
-    frames_eligible: int = 0
-    last_bbox: tuple[float, float, float, float] | None = None
-    cooldown_until_frame: int = -1
-    # Sticky once True: needed so finalize-fallback only fires for
-    # tracks that visited the plate-readable zone at some point.
-    ever_in_right_half: bool = False
-    # Zone indices already fired (right_half_only mode only). The
-    # right half is split into ``max_per_track`` equal-width zones;
-    # each fires at most once.
-    zones_fired: set[int] = field(default_factory=set)
-    # Road-gate mode: trigger indices that have already fired for this
-    # track, and the previous frame's t' value (None on first frame
+    # Trigger path: how many triggers have fired for this track, which
+    # ones, and the previous frame's t' value (None on first frame
     # inside the polygon -- crossings need two consecutive samples).
+    fires_committed: int = 0
+    cooldown_until_frame: int = -1
     triggers_fired: set[int] = field(default_factory=set)
     prev_t_prime: float | None = None
-    ever_in_road_gate: bool = False
     # Pipeline-mode (continuous in-band) state. ``pipeline_fires`` is
     # incremented per opportunistic fire; ``last_pipeline_submit_wall_ms``
     # is the wall-clock timestamp of the most recent pipeline fire (0
@@ -316,7 +267,7 @@ class _TrackState:
 
 
 # ----------------------------------------------------------------------
-# Pure scoring helpers (used in legacy mode and by tests).
+# Pure helpers.
 
 
 def compute_quality_score(
@@ -326,10 +277,12 @@ def compute_quality_score(
 ) -> float:
     """Quality score in ``[0, 1]`` for a single bbox observation.
 
-    Combines area fraction (saturating at 25 % frame coverage) with
-    variance-of-Laplacian sharpness (saturating at 100). Position is
-    deliberately not in the score -- an edge-clipped bbox already loses
-    area, so the bias is captured by the area term alone.
+    Reported on every trigger decision and logged with every trigger
+    fire; it decides nothing. Combines area fraction (saturating at 25 %
+    frame coverage) with variance-of-Laplacian sharpness (saturating at
+    100). Position is deliberately not in the score -- an edge-clipped
+    bbox already loses area, so the bias is captured by the area term
+    alone.
     """
     x1, y1, x2, y2 = bbox
     bw = max(0.0, x2 - x1)
@@ -342,41 +295,6 @@ def compute_quality_score(
     area_score = min(1.0, area_frac / 0.25)
     sharp_score = 1.0 if sharpness is None else min(1.0, max(0.0, sharpness) / 100.0)
     return area_score * sharp_score
-
-
-def is_exit_imminent(
-    bbox: tuple[float, float, float, float],
-    prev_bbox: tuple[float, float, float, float] | None,
-    frame_size: tuple[int, int],
-    exit_margin_frac: float,
-) -> bool:
-    """True iff the bbox is hugging the frame edge in its motion direction."""
-    fw, fh = frame_size
-    margin_x = exit_margin_frac * fw
-    margin_y = exit_margin_frac * fh
-    x1, y1, x2, y2 = bbox
-
-    if prev_bbox is None:
-        return (
-            x1 < margin_x * 2
-            or y1 < margin_y * 2
-            or x2 > fw - margin_x * 2
-            or y2 > fh - margin_y * 2
-        )
-
-    px1, py1, px2, py2 = prev_bbox
-    dx = (x1 + x2) * 0.5 - (px1 + px2) * 0.5
-    dy = (y1 + y2) * 0.5 - (py1 + py2) * 0.5
-
-    if dx > 0 and x2 > fw - margin_x:
-        return True
-    if dx < 0 and x1 < margin_x:
-        return True
-    if dy > 0 and y2 > fh - margin_y:
-        return True
-    if dy < 0 and y1 < margin_y:  # noqa: SIM103
-        return True
-    return False
 
 
 def _pick_pipeline_interval(
@@ -421,27 +339,9 @@ def _bbox_area_frac(
     return (bw * bh) / frame_area
 
 
-def right_half_zone_index(bbox_center_x: float, frame_w: int, num_zones: int) -> int:
-    """Zone index in ``[0, num_zones-1]`` for a bbox centre inside the
-    right half. Zone 0 is adjacent to the midline; ``num_zones - 1`` is
-    adjacent to the right edge. Values just inside the midline map to
-    zone 0; values past the right edge clamp to the last zone."""
-    if num_zones <= 1:
-        return 0
-    half_w = frame_w * 0.5
-    if half_w <= 0:
-        return 0
-    rel = (bbox_center_x - half_w) / half_w
-    if rel < 0.0:
-        rel = 0.0
-    if rel > 0.9999999:
-        rel = 0.9999999
-    return int(rel * num_zones)
-
-
 @dataclass(slots=True)
 class RoadGate:
-    """Geometry helper for road-polygon + axis-trigger mode.
+    """Geometry helper for the road polygon and its axis triggers.
 
     Constructed once per session from a ``RoadGateConfig`` plus the
     frame dimensions. Caches the polygon in pixel coords, the polygon
@@ -651,10 +551,6 @@ class RoadGate:
         hits.sort()
         return [idx for _, idx in hits]
 
-    @property
-    def max_per_track(self) -> int:
-        return len(self.triggers_t_prime)
-
 
 # ----------------------------------------------------------------------
 # Planner: per-session decision engine.
@@ -666,16 +562,13 @@ class SnapPlanner:
 
     Usage::
 
-        planner = SnapPlanner(frame_w, frame_h)
+        planner = SnapPlanner(frame_w, frame_h, config)
         for tr in active_tracks:
             decision = planner.consider(tr.id, tr.bbox, frame_idx,
                                         sharpness=measure_sharpness(...))
             if decision.should_fire:
                 fire_snapshot(tr, decision.snap_index)
         for expired in expired_this_frame:
-            decision = planner.on_track_finalize(expired.id)
-            if decision.should_fire:
-                fire_snapshot(expired, decision.snap_index)
             planner.forget(expired.id)
     """
 
@@ -710,148 +603,14 @@ class SnapPlanner:
     def road_gate(self) -> RoadGate | None:
         return self._road_gate
 
-    def consider(  # noqa: C901
+    def consider(
         self,
         track_id: int,
         bbox: tuple[float, float, float, float],
         frame_idx: int,
         sharpness: float | None = None,
     ) -> SnapDecision:
-        """Decide whether to fire a snap for ``track_id`` on this frame."""
-        cfg = self.config
-        st = self._state.get(track_id)
-        if st is None:
-            st = _TrackState()
-            self._state[track_id] = st
-
-        prev_bbox = st.last_bbox
-        st.last_bbox = bbox
-
-        score = compute_quality_score(bbox, self.frame_size, sharpness)
-        area_frac = _bbox_area_frac(bbox, self.frame_size)
-
-        x1, y1, x2, y2 = bbox
-        bbox_center_x = (x1 + x2) * 0.5
-        bbox_center_y = (y1 + y2) * 0.5
-        in_right_half = bbox_center_x >= (self.frame_width * 0.5)
-        if in_right_half:
-            st.ever_in_right_half = True
-
-        # Road-gate mode supersedes the other paths entirely. Area
-        # threshold + cooldown still apply as basic sanity checks.
-        if self._road_gate is not None:
-            return self._consider_road_gate(
-                st,
-                frame_idx,
-                sharpness,
-                score,
-                area_frac,
-                bbox_center_x,
-                bbox_center_y,
-            )
-
-        if area_frac < cfg.area_threshold_frac:
-            # Transition-rescue: a track that was eligible last frame,
-            # never fired live, and is now dropping below threshold
-            # would otherwise wait for finalize -- by which time the
-            # vehicle has left the frame. Fire once on the eligible to
-            # ineligible transition instead. In right_half_only mode
-            # the rescue is itself gated on the track having been
-            # observed in the right half.
-            should_rescue = (
-                st.frames_eligible > 0
-                and st.fires_committed == 0
-                and st.peak_score > 0
-                and frame_idx >= st.cooldown_until_frame
-                and (not cfg.right_half_only or st.ever_in_right_half)
-            )
-            st.frames_eligible = 0
-            if should_rescue:
-                st.fires_committed += 1
-                st.cooldown_until_frame = frame_idx + cfg.post_fire_cooldown_frames
-                return SnapDecision(
-                    True,
-                    "exit_imminent",
-                    score,
-                    st.fires_committed + st.pipeline_fires,
-                )
-            return SnapDecision(False, "ineligible", score)
-
-        st.frames_eligible += 1
-        in_cooldown = frame_idx < st.cooldown_until_frame
-
-        if score > st.peak_score:
-            st.peak_score = score
-            st.frame_idx_at_peak = frame_idx
-
-        frames_since_peak = frame_idx - st.frame_idx_at_peak
-
-        if in_cooldown:
-            return SnapDecision(False, "tracking", score)
-
-        # Spatial-gate fast path: split the right half into
-        # ``max_per_track`` equal-width zones and fire ASAP on the
-        # first eligible frame in each zone the track enters. Each
-        # zone fires at most once, so an oscillating tracker can't
-        # re-fire the same one. The peak/decay wait is skipped --
-        # the spatial gate is the "wait for the right moment" signal.
-        if cfg.right_half_only:
-            if not in_right_half:
-                return SnapDecision(False, "out_of_gate", score)
-            if st.fires_committed >= cfg.max_per_track:
-                return SnapDecision(False, "budget_exhausted", score)
-            zone = right_half_zone_index(bbox_center_x, self.frame_width, cfg.max_per_track)
-            if zone in st.zones_fired:
-                return SnapDecision(False, "tracking", score)
-            if cfg.min_sharpness > 0 and (sharpness is None or sharpness < cfg.min_sharpness):
-                return SnapDecision(False, "blur_gate", score)
-            st.fires_committed += 1
-            st.zones_fired.add(zone)
-            st.cooldown_until_frame = frame_idx + cfg.post_fire_cooldown_frames
-            st.peak_score = 0.0
-            st.frame_idx_at_peak = frame_idx
-            return SnapDecision(
-                True,
-                "right_half_entry",
-                score,
-                st.fires_committed + st.pipeline_fires,
-            )
-
-        # Legacy peak/decay triggers.
-        reason: SnapReason | None = None
-        if is_exit_imminent(bbox, prev_bbox, self.frame_size, cfg.exit_margin_frac):
-            reason = "exit_imminent"
-        elif st.peak_score > 0 and score < st.peak_score * cfg.decay_ratio:
-            reason = "peak_decay"
-        elif frames_since_peak >= cfg.plateau_frames:
-            reason = "plateau"
-        elif st.frames_eligible >= cfg.max_wait_frames:
-            reason = "wait_timeout"
-
-        if reason is None:
-            return SnapDecision(False, "tracking", score)
-        if st.fires_committed >= cfg.max_per_track:
-            return SnapDecision(False, "budget_exhausted", score)
-        if cfg.min_sharpness > 0 and (sharpness is None or sharpness < cfg.min_sharpness):
-            return SnapDecision(False, "blur_gate", score)
-
-        st.fires_committed += 1
-        st.cooldown_until_frame = frame_idx + cfg.post_fire_cooldown_frames
-        st.peak_score = 0.0
-        st.frame_idx_at_peak = frame_idx
-        return SnapDecision(True, reason, score, st.fires_committed + st.pipeline_fires)
-
-    def _consider_road_gate(
-        self,
-        st: _TrackState,
-        frame_idx: int,
-        sharpness: float | None,
-        score: float,
-        area_frac: float,
-        cx: float,
-        cy: float,
-    ) -> SnapDecision:
-        """Road-polygon + axis-crossing trigger evaluation.
+        """Decide whether ``track_id`` crosses a trigger on this frame.
 
         Outside the polygon or outside the usable t-band, reset
         ``prev_t_prime`` so a re-entry starts fresh (we can't claim a
@@ -863,9 +622,19 @@ class SnapPlanner:
         trigger's position so the next frame's crossing test still
         finds the remaining triggers.
         """
-        assert self._road_gate is not None
-        cfg = self.config
         gate = self._road_gate
+        if gate is None:
+            return SnapDecision(False, "out_of_gate", 0.0)
+        cfg = self.config
+        st = self._state.get(track_id)
+        if st is None:
+            st = _TrackState()
+            self._state[track_id] = st
+
+        score = compute_quality_score(bbox, self.frame_size, sharpness)
+        x1, y1, x2, y2 = bbox
+        cx = (x1 + x2) * 0.5
+        cy = (y1 + y2) * 0.5
 
         if not gate.contains(cx, cy):
             st.prev_t_prime = None
@@ -878,9 +647,7 @@ class SnapPlanner:
             st.prev_t_prime = None
             return SnapDecision(False, "out_of_gate", score)
 
-        st.ever_in_road_gate = True
-
-        if area_frac < cfg.area_threshold_frac:
+        if _bbox_area_frac(bbox, self.frame_size) < cfg.area_threshold_frac:
             # Track is in the gate but the bbox is too small to be
             # useful. Hold prev_t_prime so the next sufficiently-large
             # frame still produces a meaningful crossing test.
@@ -899,9 +666,6 @@ class SnapPlanner:
         if frame_idx < st.cooldown_until_frame:
             # Hold prev_t_prime; the trigger stays detectable next frame.
             return SnapDecision(False, "tracking", score)
-        if st.fires_committed >= gate.max_per_track:
-            st.prev_t_prime = cur_tp
-            return SnapDecision(False, "budget_exhausted", score)
         if cfg.min_sharpness > 0 and (sharpness is None or sharpness < cfg.min_sharpness):
             return SnapDecision(False, "blur_gate", score)
 
@@ -1175,53 +939,6 @@ class SnapPlanner:
             "time_in_band_ms": st.time_in_band_ms,
         }
 
-    def on_track_finalize(self, track_id: int) -> SnapDecision:
-        """Last-chance fire for a track that ended without any snap.
-
-        Behaviour depends on the active firing mode:
-        * Road-gate mode has no fallback: a track that never crossed
-          a trigger line doesn't earn a snap (firing at an arbitrary
-          mid-zone t-value would defeat the operator-traced design).
-        * ``right_half_only`` mode requires the track to have visited
-          the right half at some point -- otherwise the fallback would
-          emit exactly the left-half snap the spatial gate exists to
-          prevent.
-        * Legacy mode (no spatial gate) fires the fallback whenever
-          the track was eligible at some point.
-        """
-        st = self._state.get(track_id)
-        if st is None:
-            return SnapDecision(False, "ineligible", 0.0)
-        if st.fires_committed > 0:
-            return SnapDecision(False, "budget_exhausted", st.peak_score)
-        if self._road_gate is not None:
-            return SnapDecision(False, "out_of_gate", st.peak_score)
-        if st.peak_score == 0:
-            return SnapDecision(False, "ineligible", 0.0)
-        if self.config.right_half_only and not st.ever_in_right_half:
-            return SnapDecision(False, "out_of_gate", st.peak_score)
-        st.fires_committed += 1
-        return SnapDecision(
-            True,
-            "finalize_last_chance",
-            st.peak_score,
-            st.fires_committed + st.pipeline_fires,
-        )
-
     def forget(self, track_id: int) -> None:
         """Drop state for ``track_id``. Call after a track is finalized."""
         self._state.pop(track_id, None)
-
-    def state_snapshot(self) -> dict[int, dict[str, float | int | bool]]:
-        """Read-only dict view of per-track state -- for live logging."""
-        return {
-            tid: {
-                "fires": s.fires_committed,
-                "peak": s.peak_score,
-                "frames_eligible": s.frames_eligible,
-                "ever_in_right_half": s.ever_in_right_half,
-                "ever_in_road_gate": s.ever_in_road_gate,
-                "triggers_fired_count": len(s.triggers_fired),
-            }
-            for tid, s in self._state.items()
-        }

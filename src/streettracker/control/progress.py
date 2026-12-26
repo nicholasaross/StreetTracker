@@ -121,8 +121,8 @@ class GenericParser(ProgressParser):
 # Counted batch commands: alpr-run, alpr-rescore, makemodel-compare
 # ----------------------------------------------------------------------
 
-# "  [preferred] 120/1200 done" / "[bespoke] …" / "[batch] 120/1200 done"
-_BATCH_RE = re.compile(r"\[(preferred|bespoke|batch)\]\s+(\d+)\s*/\s*(\d+)\s+done")
+# "  [preferred] 120/1200 done" (alpr-run) / "[batch] 120/1200 done"
+_BATCH_RE = re.compile(r"\[(preferred|batch)\]\s+(\d+)\s*/\s*(\d+)\s+done")
 _PIPELINE_RE = re.compile(r"running pipeline:\s+(\S+)")
 _WROTE_RE = re.compile(r"\bwrote\b\s+(.+)$")
 

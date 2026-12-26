@@ -1,9 +1,9 @@
-"""Off-device post-processing: ALPR, recolor, make/model classification,
-cross-session re-id.
+"""Off-device post-processing of closed sessions: plate reads, DVSA labels,
+the make / colour / body-type classifiers, and the per-vehicle and
+per-person views.
 
-Each module is standalone — it reads a closed session directory, runs a
-per-record computation, and rewrites the JSONL + data.json + summary.html.
-Pattern documented in NanoTracker's `scripts/recolor_session.py`.
+Each command reads a session's folder and writes files of its own beside the
+device's. Only ``dvsa-apply`` writes onto the records themselves.
 """
 
 # Plain `sys`, not an alias: mypy only recognises the platform guard below

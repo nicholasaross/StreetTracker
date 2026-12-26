@@ -424,12 +424,7 @@ def _maybe_lazy_init_planner(ctx: SessionContext) -> None:
         frame_height=ctx.frame_h,
         config=SnapPlannerConfig(
             area_threshold_frac=cfg.area_threshold_frac,
-            max_per_track=cfg.max_snaps_per_track,
             min_sharpness=cfg.min_sharpness,
-            decay_ratio=cfg.decay_ratio,
-            plateau_frames=cfg.plateau_frames,
-            max_wait_frames=cfg.max_wait_frames,
-            exit_margin_frac=cfg.exit_margin_frac,
             post_fire_cooldown_frames=cfg.post_fire_cooldown_frames,
             road_gate=road_gate,
         ),
@@ -439,9 +434,14 @@ def _maybe_lazy_init_planner(ctx: SessionContext) -> None:
         "[runtime] SnapPlanner initialized (%dx%d, mode=%s, door_snaps=%s)",
         ctx.frame_w,
         ctx.frame_h,
-        "road_gate" if road_gate is not None else "right_half",
+        "road_gate" if road_gate is not None else "none",
         "on" if ctx.door_zone is not None else "off",
     )
+    if road_gate is None:
+        logger.warning(
+            "[runtime] the config has no snapshot.snap_gate: no 4K snap of a passing vehicle"
+            " will be taken"
+        )
 
 
 def _bbox_center_sharpness(
@@ -578,7 +578,7 @@ def finalize_track(ctx: SessionContext, track: BufferedTrack) -> None:
     """Convert a buffered track to a :class:`TrackRecord` and persist.
 
     Steps:
-      1. Last-chance snap rescue via the planner.
+      1. Collect the track's snap counts and let the planner forget it.
       2. Color vote over buffered crops (non-edge first).
       3. Save thumbnails (dashboard tile + HQ best).
       4. Build TrackRecord; if filtered (too short / parked), drop.
@@ -586,21 +586,10 @@ def finalize_track(ctx: SessionContext, track: BufferedTrack) -> None:
     """
     ctx.raw_track_count += 1
 
-    # 1. Last-chance snap rescue.
+    # 1. Snap counts for the session distributions, BEFORE forget(). They
+    # mean something only with a road gate: without one there is no band
+    # for a track to spend time in.
     if ctx.planner is not None and ctx.snapshotter is not None:
-        rescue = ctx.planner.on_track_finalize(track.id)
-        if rescue.should_fire and rescue.snap_index is not None:
-            logger.info(
-                "[snap] track %d fire %d reason=%s (finalize rescue)",
-                track.id,
-                rescue.snap_index,
-                rescue.reason,
-            )
-            _fire_snap(ctx, track, rescue.snap_index)
-        # Capture per-track pipeline stats BEFORE forget(). Only emit
-        # into the session distributions when road_gate mode is active
-        # (i.e., the planner actually has road-gate state to report);
-        # in non-road-gate mode time_in_band_ms is meaningless.
         if ctx.planner.road_gate is not None:
             stats = ctx.planner.track_pipeline_stats(track.id, time.monotonic() * 1000.0)
             if stats is not None:
@@ -1408,14 +1397,11 @@ async def _consumer_loop(
 async def _drain_active(ctx: SessionContext, *, grace_s: float) -> None:
     """Finalise the tracks still in flight at shutdown, on the event loop.
 
-    It runs on the loop because finalising can submit a snapshot (the
-    planner's finalise rescue), which creates an asyncio task and so only
-    works on the loop's thread. Until 2026-11 the drain ran in a worker
-    thread: a rescue there would have raised, and the exception left the
-    ``finally`` block before the session's final outputs were written. (The
-    live road gate never rescues, so it never happened.) A thread that
-    outlived its timeout would also have kept appending records while the
-    outputs were being written.
+    It runs on the loop, not in a worker thread (as it did until 2026-11),
+    for two reasons. A snap that is still landing updates its track from a
+    callback on the loop, and finalising reads and renames the same snaps. And
+    a thread that outlived its timeout would keep appending records while the
+    session's outputs were being written.
 
     Yields between tracks so snap callbacks keep running. Bounded by
     ``grace_s`` (checked between tracks) so systemd doesn't SIGKILL the

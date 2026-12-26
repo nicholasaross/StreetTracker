@@ -80,16 +80,16 @@ def _rec(tid: int, pipeline: str, text: str | None, conf: float | None, crop: st
 
 def _session(tmp_path: Path, *, stamp: dict | None = None) -> Path:
     """Two preferred reads at the old ~1.0 confidence (a clean one and a
-    shaky one), a bespoke read, and a snap with no detection."""
+    shaky one), another pipeline's read, and a snap with no detection."""
     d = tmp_path / SESSION
     crops = d / "alpr_crops"
     _write_crop(crops / "preferred" / "vehicle_1_main_1.jpg", 40)
     _write_crop(crops / "preferred" / "vehicle_2_main_1.jpg", 50)
-    _write_crop(crops / "bespoke" / "vehicle_1_main_1.jpg", 40)
+    _write_crop(crops / "other" / "vehicle_1_main_1.jpg", 40)
     records = [
         _rec(1, "preferred", "AB12CDE", 1.0, "C:/devbox/crops/vehicle_1_main_1.jpg"),
         _rec(2, "preferred", "AB12CDF", 0.998, "C:/devbox/crops/vehicle_2_main_1.jpg"),
-        _rec(1, "bespoke", "ABC", 0.4, "C:/devbox/crops/b/vehicle_1_main_1.jpg"),
+        _rec(1, "other", "ABC", 0.4, "C:/devbox/crops/b/vehicle_1_main_1.jpg"),
         _rec(3, "preferred", None, None, None),
     ]
     (d / f"{SESSION}_alpr.json").write_text(json.dumps(records))
@@ -120,9 +120,9 @@ def test_rescores_fast_plate_ocr_reads_and_rewrites_rollup(tmp_path: Path, capsy
     clean, shaky = recs[("preferred", 1)], recs[("preferred", 2)]
     assert clean["ocr_conf"] == 0.94 and clean["ocr_char_probs"][6] == 0.94
     assert shaky["ocr_conf"] == 0.30 and shaky["canonical_uk_shape"] is True
-    # EasyOCR's confidence is its own; a snap with no detection has no crop.
-    assert recs[("bespoke", 1)]["ocr_conf"] == 0.4
-    assert "ocr_char_probs" not in recs[("bespoke", 1)]
+    # Another OCR's confidence is its own; a snap with no detection has no crop.
+    assert recs[("other", 1)]["ocr_conf"] == 0.4
+    assert "ocr_char_probs" not in recs[("other", 1)]
     assert recs[("preferred", 3)]["ocr_conf"] is None
 
     best = _by_tid(d)
@@ -243,7 +243,7 @@ class TestRescoreRecords:
                 {"track_id": 1, "best_preferred": {"ocr_conf": 0.95, "canonical_uk_shape": True}},
                 {"track_id": 2, "best_preferred": {"ocr_conf": 0.95, "canonical_uk_shape": False}},
                 {"track_id": 3, "best_preferred": {"ocr_conf": 0.5, "canonical_uk_shape": True}},
-                {"track_id": 4, "best_bespoke": {"ocr_conf": 0.99, "canonical_uk_shape": True}},
+                {"track_id": 4, "best_other": {"ocr_conf": 0.99, "canonical_uk_shape": True}},
             ]
         }
         assert alpr_rescore.gated_tracks(rollup) == 1

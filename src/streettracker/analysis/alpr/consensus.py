@@ -205,11 +205,9 @@ def consensus_by_track(
     min_input_conf: float = MIN_INPUT_CONF,
 ) -> dict[int, dict[str, Any]]:
     """Run ``consensus_plate`` over every track in an alpr.json record
-    list. Filters to one pipeline (default ``"preferred"`` since
-    Step 6 established the bespoke pipeline contributes no useful
-    signal). Returns ``{track_id: consensus_dict}`` for tracks where
-    consensus succeeds; tracks with no reads above the floor are
-    absent from the result.
+    list, using the reads of one pipeline. Returns
+    ``{track_id: consensus_dict}`` for tracks where consensus succeeds;
+    tracks with no reads above the floor are absent from the result.
     """
     by_track: dict[int, list[dict[str, Any]]] = defaultdict(list)
     for r in records:

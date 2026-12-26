@@ -1,37 +1,13 @@
-"""Multi-head make/model classifier (EfficientNet-B0 backbone).
+"""The classifiers' network: an EfficientNet backbone with linear heads.
 
-Phase 2 of the make/model plan (the CompCars CNN prong). The DVSA-first
-prong (PRs #41/#42/#43) ground-truths make/model/year for the readable
-~25-30 % of cars via the MOT API; this classifier covers the
-*unreadable* majority -- it works from pixels alone, no plate needed.
-Predictions it produces carry ``make_model_source = "cnn"``, distinct
-from the ``"dvsa"`` ground truth.
+The make, body-type and colour models are all this network, each with one
+head, trained by ``makemodel-train-uk --target ...`` on this street's own
+crops. They work from pixels alone, so they cover the cars whose plate can't
+be read. A make they predict is recorded with ``make_model_source = "cnn"``,
+apart from the register's ``"dvsa"``.
 
-Design decisions (``docs/makemodel_design.md`` §4) already locked in:
-
-* **EfficientNet-B0 backbone**, ImageNet-pretrained, fine-tuned on
-  CompCars' surveillance-nature subset. ~5M params -- fits the batch
-  ``alpr-run``-style off-device pass and trains in ~1h/epoch on the
-  local RTX 3080. Bigger backbones (B3, ConvNeXt-Tiny) buy ~3-5 %
-  accuracy for ~3x compute; not worth it while the bottleneck is
-  dataset domain-match, not backbone capacity.
-* **Multi-head.** A coarse ``make`` head and a fine ``model`` head
-  share the backbone's pooled 1280-d feature vector. Make is
-  recoverable from logo / grille shape (high accuracy expected);
-  model is harder and benefits from sharing make's features. A single
-  flat (make x model) head would waste capacity on the impossible
-  combinations.
-
-The head set is **parametrised** (``head_sizes``), not hard-coded:
-
-* The CompCars *surveillance* subset labels make + model only -- it
-  carries **no year**. So this net trains a ``make`` + ``model`` head;
-  there is deliberately no ``year`` head despite §4 listing one as
-  optional. Year for CNN-classified cars stays ``None`` (the DVSA
-  prong supplies exact year for the plate-readable subset). Adding a
-  year head later -- e.g. after a fine-tune on the year-labelled
-  web-nature subset -- is a one-line change to ``head_sizes``, no
-  surgery on this module.
+``head_sizes`` names the heads, so a net can carry several over the
+backbone's one feature vector.
 
 This module is a leaf: it imports torch at module scope and is only
 pulled in by the training / inference entry points, never by the
@@ -89,10 +65,10 @@ assert tuple(_BACKBONES) == SUPPORTED_ARCHS
 
 
 class MakeModelNet(nn.Module):
-    """EfficientNet-B0 with parallel per-attribute classification heads.
+    """EfficientNet with parallel per-attribute classification heads.
 
     ``head_sizes`` maps a head name to its class count, e.g.
-    ``{"make": 75, "model": 281}``. :meth:`forward` returns a dict of
+    ``{"make": 62}``. :meth:`forward` returns a dict of
     raw logits keyed by the same names, so the trainer can apply a
     per-head loss (and weight the heads independently) and the
     inference path can argmax / softmax each head on its own.
@@ -172,9 +148,9 @@ def save_checkpoint(
     """Serialise ``model`` plus the architecture metadata needed to
     reconstruct it.
 
-    ``metadata`` is an opaque dict the trainer fills with the
-    label maps (head name -> {class index -> "Make Model" string}),
-    the training config, val metrics, etc. It is stored verbatim and
+    ``metadata`` is an opaque dict the trainer fills with the class
+    names, the input size, the crop settings, the val score, etc. It is
+    stored verbatim and
     returned by :func:`load_checkpoint`. Keep it to plain
     JSON-compatible primitives so the checkpoint loads under torch's
     ``weights_only`` safe unpickler.

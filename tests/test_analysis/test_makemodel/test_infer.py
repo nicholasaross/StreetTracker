@@ -18,7 +18,6 @@ from PIL import Image
 torch = pytest.importorskip("torch")
 pytest.importorskip("torchvision")
 
-from streettracker.analysis.makemodel.dataset import build_labels  # noqa: E402
 from streettracker.analysis.makemodel.infer import (  # noqa: E402
     Candidate,
     MakeModelClassifier,
@@ -27,15 +26,16 @@ from streettracker.analysis.makemodel.infer import (  # noqa: E402
 )
 from streettracker.analysis.makemodel.model import MakeModelNet, save_checkpoint  # noqa: E402
 
-_ROWS = [("Audi", "Audi Q5", 5), ("BMW", "BMW 3 Series", 10), ("Audi", "Audi A4", 20)]
-_MODEL_TO_MAKE = {"Audi Q5": "Audi", "BMW 3 Series": "BMW", "Audi A4": "Audi"}
+_UK_MAKES = ("AUDI", "BMW", "FORD")
 
 
-def _checkpoint(tmp_path: Path) -> Path:
-    labels = build_labels(_ROWS)
-    net = MakeModelNet(labels.head_sizes, pretrained=False)
-    ckpt = tmp_path / "mm.pt"
-    save_checkpoint(net, ckpt, metadata={"labels": labels.to_metadata()})
+def _checkpoint(tmp_path: Path, *, input_size: int = 512) -> Path:
+    """What ``makemodel-train-uk`` writes: a ``make`` head, with the class
+    names and the input size in the metadata."""
+    net = MakeModelNet({"make": len(_UK_MAKES)}, pretrained=False)
+    ckpt = tmp_path / "uk.pt"
+    meta = {"kind": "uk_make", "input_size": input_size, "make_names": list(_UK_MAKES)}
+    save_checkpoint(net, ckpt, metadata=meta)
     return ckpt
 
 
@@ -43,25 +43,40 @@ def _checkpoint(tmp_path: Path) -> Path:
 # Classifier.
 
 
-def test_classify_returns_consistent_topk(tmp_path: Path) -> None:
+def test_classify_ranks_makes(tmp_path: Path) -> None:
     clf = MakeModelClassifier(_checkpoint(tmp_path), device="cpu", top_k=2)
-    image = np.zeros((300, 400, 3), dtype=np.uint8)
-    cands = clf.classify(image, (50, 40, 200, 180))
+    assert clf.input_size == 512  # picked up from checkpoint metadata
+    cands = clf.classify(np.zeros((300, 400, 3), dtype=np.uint8), (50, 40, 200, 180))
     assert len(cands) == 2
     assert all(isinstance(c, Candidate) for c in cands)
     # Sorted high-to-low confidence.
     assert cands[0].conf >= cands[1].conf
     for c in cands:
         assert 0.0 <= c.conf <= 1.0
-        assert c.year is None
-        # make must be the predicted model's make (derived, not a separate head).
-        assert c.make == _MODEL_TO_MAKE[c.model]
+        assert c.make in _UK_MAKES
+        assert c.model is None and c.year is None  # the network predicts the make alone
 
 
 def test_classify_without_bbox_returns_empty(tmp_path: Path) -> None:
     clf = MakeModelClassifier(_checkpoint(tmp_path), device="cpu")
     image = np.zeros((300, 400, 3), dtype=np.uint8)
     assert clf.classify(image, None) == []
+
+
+def test_another_kind_of_checkpoint_is_refused(tmp_path: Path) -> None:
+    """The colour head's, say, or the CompCars make + model net retired in
+    2026-12, which kept its class names under ``labels``."""
+    ckpt = tmp_path / "compcars.pt"
+    labels = {"make_names": ["Audi", "BMW"], "model_names": ["Q5"], "make_of_model": [0]}
+    net = MakeModelNet({"make": 2, "model": 1}, pretrained=False)
+    save_checkpoint(net, ckpt, metadata={"labels": labels})
+    with pytest.raises(ValueError, match="not a UK make model.*'make_names'"):
+        MakeModelClassifier(ckpt, device="cpu")
+
+
+def test_input_size_arg_overrides_checkpoint_metadata(tmp_path: Path) -> None:
+    clf = MakeModelClassifier(_checkpoint(tmp_path, input_size=512), device="cpu", input_size=384)
+    assert clf.input_size == 384
 
 
 # ----------------------------------------------------------------------
@@ -130,7 +145,9 @@ def test_cli_main_writes_outputs(tmp_path: Path) -> None:
     assert len(per_image[0]["top_k"]) >= 1
 
     by_track = json.loads((sess / "session_x_makemodel_by_track.json").read_text())
-    assert by_track["tracks"][0]["track_id"] == 1
+    t = by_track["tracks"][0]
+    assert t["track_id"] == 1
+    assert t["model"] is None and t["year"] is None  # null whatever the confidence
 
 
 def test_cli_main_missing_checkpoint_returns_1(tmp_path: Path) -> None:
@@ -141,60 +158,6 @@ def test_cli_main_missing_checkpoint_returns_1(tmp_path: Path) -> None:
 
 def test_cli_main_not_a_dir_returns_2(tmp_path: Path) -> None:
     assert main([str(tmp_path / "missing"), "--model", str(_checkpoint(tmp_path))]) == 2
-
-
-# ----------------------------------------------------------------------
-# UK make-only checkpoint (streettracker makemodel-train-uk) -- the
-# production UK model. make head only; metadata carries make_names +
-# input_size; emits make-only candidates (model/year None).
-
-_UK_MAKES = ("AUDI", "BMW", "FORD")
-
-
-def _uk_checkpoint(tmp_path: Path, *, input_size: int = 512, with_make_names: bool = True) -> Path:
-    net = MakeModelNet({"make": len(_UK_MAKES)}, pretrained=False)
-    meta: dict = {"kind": "uk_make", "input_size": input_size}
-    if with_make_names:
-        meta["make_names"] = list(_UK_MAKES)
-    ckpt = tmp_path / "uk.pt"
-    save_checkpoint(net, ckpt, metadata=meta)
-    return ckpt
-
-
-def test_make_only_checkpoint_classifies_makes(tmp_path: Path) -> None:
-    clf = MakeModelClassifier(_uk_checkpoint(tmp_path), device="cpu", top_k=2)
-    assert clf.make_only is True
-    assert clf.input_size == 512  # picked up from checkpoint metadata
-    cands = clf.classify(np.zeros((300, 400, 3), dtype=np.uint8), (50, 40, 200, 180))
-    assert len(cands) == 2
-    assert cands[0].conf >= cands[1].conf
-    for c in cands:
-        assert c.make in _UK_MAKES
-        assert c.model is None and c.year is None  # make-only model has no model/year head
-
-
-def test_make_only_missing_make_names_raises(tmp_path: Path) -> None:
-    ckpt = _uk_checkpoint(tmp_path, with_make_names=False)
-    with pytest.raises(ValueError, match="make_names"):
-        MakeModelClassifier(ckpt, device="cpu")
-
-
-def test_input_size_arg_overrides_checkpoint_metadata(tmp_path: Path) -> None:
-    clf = MakeModelClassifier(
-        _uk_checkpoint(tmp_path, input_size=512), device="cpu", input_size=384
-    )
-    assert clf.input_size == 384
-
-
-def test_cli_main_make_only_writes_null_model(tmp_path: Path) -> None:
-    rc = main([str(_session(tmp_path)), "--model", str(_uk_checkpoint(tmp_path)), "--cpu"])
-    assert rc == 0
-    by_track = json.loads(
-        (tmp_path / "session_x" / "session_x_makemodel_by_track.json").read_text()
-    )
-    t = by_track["tracks"][0]
-    assert t["track_id"] == 1
-    assert t["model"] is None  # make-only: model stays null whatever the confidence
 
 
 # ----------------------------------------------------------------------
@@ -216,9 +179,9 @@ def _plate_trained_checkpoint(tmp_path: Path) -> Path:
 
 
 def test_legacy_checkpoint_keeps_hint_crops(tmp_path: Path) -> None:
-    clf = MakeModelClassifier(_uk_checkpoint(tmp_path), device="cpu")
+    clf = MakeModelClassifier(_checkpoint(tmp_path), device="cpu")
     assert (clf.crop_mode, clf.pad_frac) == ("hint", 0.25)
-    rc = main([str(_session(tmp_path)), "--model", str(_uk_checkpoint(tmp_path)), "--cpu"])
+    rc = main([str(_session(tmp_path)), "--model", str(_checkpoint(tmp_path)), "--cpu"])
     assert rc == 0
     per_image = json.loads((tmp_path / "session_x" / "session_x_makemodel.json").read_text())
     assert per_image[0]["crop_source"] == "hint"

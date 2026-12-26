@@ -37,7 +37,7 @@ imagery are deliberately kept out):
 | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | Operator-traced **scene geometry** (`.claude/{ghost_mask,snap_gate,triggers_proposal,road_polygon_user,road_zones,road_polygon,reolink_isp_current}.json` + `sketch_me_done.png`) | **In repo** (gitignore negations)                                    | Irreplaceable without the physical camera + operator re-sketch + weeks of band re-tuning |
 | **Analysis / measurement scripts** (`.claude/*.py` — verdict/band/eval/bakeoff/coverage)                                                                                          | **In repo**                                                          | Re-derive methodology from scratch                                                       |
-| **Small inference models** (`bodytype_b0.pt` 16 MB, ALPR `license_plate_detector.pt` 6 MB) + all `*.meta.json` sidecars                                                           | **In repo**                                                          | 12 h train / hard to reacquire                                                           |
+| **Small inference models** (`bodytype_b0.pt` and `colour_b0.pt`, 16 MB each) + all `*.meta.json` sidecars                                                                         | **In repo**                                                          | 12 h train / hard to reacquire                                                           |
 | **Production make model** `makemodel_b0.pt` (164 MB, B6)                                                                                                                          | **GitHub Release `models-2026-10-26`** holds production `uk_make_0929_b6` (SHA-256 `f660a9eb…`); `models-2026-07-09` holds the older 0707 B6. Promotions from 2026-10-26 on publish `makemodel-<run>` automatically | ~1.5 days train on a months-built corpus                                                 |
 
 Still **NOT** in GitHub — keep a private/external backup (too big, or
@@ -121,6 +121,13 @@ uv run streettracker export-engine yolov8m.pt
 # `inference.engine_path` in camera.json — the load-time validator
 # catches mismatches with a clear JSON-path error.
 ```
+
+**A `camera.json` saved before 2026-12-26 needs an edit first.** Code from that date on refuses six
+keys under `snapshot` and names them in its error: `max_snaps_per_track`, `refire_growth_factor`,
+`decay_ratio`, `plateau_frames`, `max_wait_frames` and `exit_margin_frac`. Take out the ones the file
+has. The Orin's own file held the first two, at their default values. They were removed on 2026-12-26
+(backup `camera.json.bak.20261226T180607Z`), so its file suits the code from before that date and
+after it.
 
 ### Systemd install + smoke
 

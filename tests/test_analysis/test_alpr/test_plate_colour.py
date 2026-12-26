@@ -89,7 +89,7 @@ def test_mark_colour_suspects(tmp_path) -> None:  # type: ignore[no-untyped-def]
             "ocr_text": text,
         }
 
-    records = [rec(1, "AB12CDE"), rec(2, "CD34EFG"), rec(3, "EF56GHI"), rec(1, "X", "bespoke")]
+    records = [rec(1, "AB12CDE"), rec(2, "CD34EFG"), rec(3, "EF56GHI"), rec(1, "X", "other")]
     stats = mark_colour_suspects(records, tmp_path, {1: "left to right"})
     assert records[0]["plate_colour"] == "yellow" and "colour_suspect" not in records[0]
     assert records[1]["plate_colour"] == "white" and records[1]["colour_suspect"] is True

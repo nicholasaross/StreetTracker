@@ -84,21 +84,6 @@ class SessionFiles:
         """Static-plate spots plus the stamps recording how ALPR was run."""
         return self._file("_static_plates.json")
 
-    @property
-    def alpr_labels(self) -> Path:
-        """Hand-entered plate labels (alpr-label)."""
-        return self._file("_alpr_labels.json")
-
-    @property
-    def alpr_scores(self) -> Path:
-        """Pipeline scores against the labels (alpr-score)."""
-        return self._file("_alpr_scores.json")
-
-    @property
-    def alpr_report_html(self) -> Path:
-        """Pipeline comparison page (alpr-report)."""
-        return self._file("_alpr_report.html")
-
     # --- vehicle enrichment ------------------------------------------------
 
     @property

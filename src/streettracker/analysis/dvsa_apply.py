@@ -12,11 +12,10 @@ The per-vehicle view already joins the harvest at aggregation time
 ``data.json`` (and any per-track consumer / dashboard) carries
 make/model too.
 
-Mirrors ``streettracker recolor``'s rewrite pattern. Local + cheap (no
-API calls) and idempotent -- re-run any time the harvest changes. A track
-the harvest no longer labels (its read fell below the plate gate, or
-became a parked-car beacon) has its ``"dvsa"`` make/model cleared, so a
-stricter gate reaches the per-track records too. Fields from any other
+Local + cheap (no API calls) and idempotent -- re-run any time the harvest
+changes. A track the harvest no longer labels (its read fell below the plate
+gate, or became a parked-car beacon) has its ``"dvsa"`` make/model cleared,
+so a stricter gate reaches the per-track records too. Fields from any other
 source are left alone.
 
     streettracker dvsa-apply <session_dir>
