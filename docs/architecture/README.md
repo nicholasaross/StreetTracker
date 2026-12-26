@@ -17,6 +17,7 @@ are newer. When a component changes, update it and that list.
 | version 6, 2026-12-07 | `EN-6`, `EXT-1`: the MOT history API returns new cars too, and its 404s are mostly misreads (PR #166). The page's `claude:search` meta tag |
 | version 7, 2026-12-26 | `HW-2`, `WEB-3`: the clock lock. `EN`, `EN-8`: the one-pass `classify`. `RT-1`, `ST-2`: the frame queue and the frame times. `RT-3`: the tracker's settings. `RT-5`: the count that numbers the stills. `ST-4` and the software table: the old tools that were removed |
 | version 8, 2026-12-26 | the lines that still spoke of October as now: the top of the page, `HW-3`, `RT-1`, `RT-2`, `WEB-4`, the metrics and the test count in the software table |
+| version 9, 2026-12-26 | `WEB-2`: the gallery draws its cards as it is scrolled, and a refresh reads only the sessions that changed (PR #187). The code version at the top |
 
 ## Files
 
@@ -31,13 +32,16 @@ are newer. When a component changes, update it and that list.
 
 From Claude Code, run `.claude/arch_check.py`, then publish the file it writes,
 `.claude/arch_work/page/index.html`, as the `index.html` of the existing page, with any file of
-`assets/` that changed. Read the published page first if this session hasn't published it, and
-compare it with the source it was made from, so that nobody's edit is lost.
+`assets/` that changed. Before you change the source, make sure that nobody has edited the
+published page: run the check on the source as it is, and compare the `sha256` of the file it
+writes with the one `list_files` gives for the page. If they differ, read the published page and
+keep what was changed there.
 
 - **Nothing goes on the page that couldn't go into this public repo.** Only the operator can change
   who can open it, from the page's share menu. Check it (`read` in `get_artifact`) before publishing.
 - **A text-only change needs only the page.** Files left out of `files` stay as published, so
-  leave the images untouched.
+  leave the images untouched. For a few lines, `edit_version` can change them on the published
+  page itself; the page must then have the `sha256` of the file that the check wrote.
 - **Publish the file the check writes, not the source.** The tool serves a file as it is, and the
   source lacks the outer shell (`<!doctype html>`, `<head>` …) that the published page has.
 - **Run `.claude/arch_check.py` first, every time.** The component texts are single-quoted
