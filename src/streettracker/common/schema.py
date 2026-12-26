@@ -14,6 +14,11 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+#: ``TrackRecord.direction``, as every session file spells it.
+LEFT_TO_RIGHT = "left to right"
+RIGHT_TO_LEFT = "right to left"
+OPPOSITE_DIRECTION = {LEFT_TO_RIGHT: RIGHT_TO_LEFT, RIGHT_TO_LEFT: LEFT_TO_RIGHT}
+
 # ----------------------------------------------------------------------
 # Track record (one per finalized track)
 # ----------------------------------------------------------------------
@@ -45,7 +50,7 @@ class TrackRecord:
     time_start_s: float  # seconds since session start
     time_end_s: float
     duration_visible: float
-    direction: str  # "left to right" | "right to left"
+    direction: str  # LEFT_TO_RIGHT | RIGHT_TO_LEFT
     speed_px_s: float
     color: str  # see common.color.vote_color()
     lane: str  # "top" | "middle" | "bottom"

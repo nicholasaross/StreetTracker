@@ -10,16 +10,12 @@ from __future__ import annotations
 import contextlib
 import datetime
 import json
-import logging
 import os
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from streettracker.common.fileio import atomic_write_json, iter_jsonl
+from streettracker.common.fileio import atomic_write_json
 from streettracker.common.schema import SessionMeta, TrackRecord
-
-logger = logging.getLogger(__name__)
 
 
 def format_wall(unix_ts: float) -> str:
@@ -96,39 +92,6 @@ def save_json(
     save_data_json(records, data_path)
 
 
-def read_data_json(path: Path) -> list[TrackRecord]:
-    """Read a `{session}_data.json` produced by `save_data_json`. Tolerates
-    extra fields (forward-compatible) and missing optional ones."""
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    return [TrackRecord.from_json_dict(r) for r in raw]
-
-
-def read_events_jsonl(path: Path) -> list[TrackRecord]:
-    """Read a `{session}_events.jsonl` produced by `EventLog`.
-
-    Tolerates partial-write tails:
-    - blank lines are skipped silently
-    - a final line that fails JSON parsing is logged and skipped (rather
-      than aborting the read). EventLog's per-record flush+fsync narrows
-      the corruption window to "last record only" -- everything before
-      it is intact and must remain readable so the operator can recover
-      crashed-session data.
-    """
-    return [
-        TrackRecord.from_json_dict(payload)
-        for payload in iter_jsonl(path, on_torn=_warn_torn("line", path))
-    ]
-
-
-def _warn_torn(what: str, path: Path) -> Callable[[int, ValueError], None]:
-    """An ``iter_jsonl`` callback that logs a skipped line from this module."""
-
-    def warn(line_number: int, exc: ValueError) -> None:
-        logger.warning("[output] skipping torn %s %d in %s: %s", what, line_number, path, exc)
-
-    return warn
-
-
 # ----------------------------------------------------------------------
 # IR event log (crash-safe append).
 #
@@ -140,10 +103,9 @@ def _warn_torn(what: str, path: Path) -> Callable[[int, ValueError], None]:
 # the events.jsonl crash-safety guarantee did not extend to IR state.
 #
 # IREventLog mirrors :class:`EventLog`: one fsynced JSON line per IR
-# transition. After a crash the operator can reconstruct the period
-# history by reading the sidecar with :func:`read_ir_events_jsonl`
-# (interleaved start/end pairs, possibly with a trailing unmatched
-# start = the period that was active at crash time).
+# transition. After a crash ``common.recover`` rebuilds the period
+# history from it (interleaved start/end pairs, possibly with a trailing
+# unmatched start = the period that was active at crash time).
 
 
 class IREventLog:
@@ -190,26 +152,3 @@ class IREventLog:
 
     def __exit__(self, *exc: object) -> None:
         self.close()
-
-
-def read_trajectories_jsonl(path: Path) -> list[dict[str, Any]]:
-    """Read a ``{session}_trajectories.jsonl`` written by the runtime.
-
-    One row per kept track, in finalize order:
-    ``{"track_id": int, "t0_unix": float, "points": [[dt, x1, y1, x2, y2], ...]}``
-    where ``t0_unix + dt`` is the wall-clock time of each sub-stream bbox
-    (the same clock as ``TrackRecord.main_snap_fire_unix``). Same torn-tail
-    tolerance as :func:`read_events_jsonl`; sessions recorded before
-    2026-10-04 have no such file.
-    """
-    return list(iter_jsonl(path, on_torn=_warn_torn("trajectory line", path)))
-
-
-def read_ir_events_jsonl(path: Path) -> list[dict[str, Any]]:
-    """Read an ``_ir_events.jsonl`` produced by :class:`IREventLog`.
-
-    Same torn-tail tolerance as :func:`read_events_jsonl`. Returns the
-    events in file order; an odd-length result (trailing unmatched
-    "start") indicates an unfinished IR period at crash time.
-    """
-    return list(iter_jsonl(path, on_torn=_warn_torn("IR-event line", path)))

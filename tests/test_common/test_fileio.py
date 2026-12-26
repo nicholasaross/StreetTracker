@@ -1,4 +1,4 @@
-"""common/fileio.py: atomic writes, the tolerant JSON read, the JSONL reader."""
+"""common/fileio.py: atomic writes, the two JSON reads, the JSONL reader."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from streettracker.common.fileio import (
     atomic_write_text,
     iter_jsonl,
     read_json,
+    require_json,
 )
 
 
@@ -205,3 +206,24 @@ def test_iter_jsonl_survives_a_tail_that_is_not_utf8(tmp_path: Path) -> None:
 def test_iter_jsonl_missing_file_raises(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         list(iter_jsonl(tmp_path / "absent.jsonl"))
+
+
+def test_require_json(tmp_path: Path) -> None:
+    p = tmp_path / "x.json"
+    p.write_text('{"a": [1, 2]}', encoding="utf-8")
+    assert require_json(p) == {"a": [1, 2]}
+
+
+@pytest.mark.parametrize("content", [b"", b'{"a": ', b"\x00" * 64])
+def test_require_json_stops_at_a_damaged_file(tmp_path: Path, content: bytes) -> None:
+    p = tmp_path / "x.json"
+    p.write_bytes(content)
+    with pytest.raises(json.JSONDecodeError):
+        require_json(p)
+
+
+def test_require_json_stops_at_a_missing_file_or_a_directory(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError):
+        require_json(tmp_path / "absent.json")
+    with pytest.raises(OSError):
+        require_json(tmp_path)

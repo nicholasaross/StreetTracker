@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from streettracker.common.session_files import SessionFiles
+from streettracker.common.session_files import SessionFiles, existing_file
 from streettracker.device.runtime import session_paths
 
 # The on-disk names are a contract with every session already recorded and
@@ -94,3 +94,31 @@ def test_runtime_session_paths_are_unchanged(tmp_path: Path) -> None:
         "summary_html": base / f"{label}_summary.html",
         "heartbeat": base / ".heartbeat",
     }
+
+
+def test_existing_file_prefers_the_folders_own_name(tmp_path: Path) -> None:
+    files = SessionFiles(tmp_path / "session_b")
+    files.session_dir.mkdir()
+    assert existing_file(files.alpr) is None
+    old = files.session_dir / "session_a_alpr.json"
+    older = files.session_dir / "session_0_alpr.json"
+    for path in (old, older):
+        path.touch()
+    # Another kind of file with a longer suffix is not a stand-in.
+    (files.session_dir / "session_0_alpr_labels.json").touch()
+    assert existing_file(files.alpr) == older  # the first by name
+    files.alpr.touch()
+    assert existing_file(files.alpr) == files.alpr
+
+
+def test_existing_file_from_inside_the_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``streettracker recolor .``: the folder's name isn't known."""
+    (tmp_path / "session_a_events.jsonl").touch()
+    monkeypatch.chdir(tmp_path)
+    assert existing_file(SessionFiles(Path(".")).events) == Path("session_a_events.jsonl")
+
+
+def test_existing_file_in_a_folder_that_is_not_there(tmp_path: Path) -> None:
+    assert existing_file(SessionFiles(tmp_path / "never_created").data) is None

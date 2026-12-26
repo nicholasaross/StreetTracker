@@ -42,7 +42,12 @@ from typing import TYPE_CHECKING
 from streettracker.common.coco import class_name
 from streettracker.common.door_zone import DoorZone
 from streettracker.common.output import format_wall
-from streettracker.common.schema import TrackRecord, asset_prefix_for_class
+from streettracker.common.schema import (
+    LEFT_TO_RIGHT,
+    RIGHT_TO_LEFT,
+    TrackRecord,
+    asset_prefix_for_class,
+)
 from streettracker.common.types import Detection
 
 if TYPE_CHECKING:
@@ -522,7 +527,7 @@ def compute_attributes(
             return None
 
     speed_px_s = net_disp / duration if duration > 0 else 0.0
-    direction = "left to right" if pN.cx > p0.cx else "right to left"
+    direction = LEFT_TO_RIGHT if pN.cx > p0.cx else RIGHT_TO_LEFT
 
     avg_y = sum(p.cy for p in track.points) / len(track.points)
     third = frame_h / 3.0

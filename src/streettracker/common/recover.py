@@ -34,6 +34,7 @@ from typing import Any
 from streettracker.common.fileio import atomic_write_json, iter_jsonl
 from streettracker.common.hourly import build_hourly_rollup
 from streettracker.common.output import format_wall
+from streettracker.common.session_files import SessionFiles
 
 __all__ = [
     "RecoveryResult",
@@ -76,10 +77,8 @@ class RecoveryResult:
 
 def needs_recovery(session_dir: Path) -> bool:
     """True when the session has finalised tracks but no ``_data.json``."""
-    label = session_dir.name
-    return (session_dir / f"{label}_events.jsonl").is_file() and not (
-        session_dir / f"{label}_data.json"
-    ).exists()
+    files = SessionFiles(session_dir)
+    return files.events.is_file() and not files.data.exists()
 
 
 def not_finalised_reason(session_dir: Path) -> str | None:
@@ -92,11 +91,11 @@ def not_finalised_reason(session_dir: Path) -> str | None:
     parked-plate and plate-colour checks caught almost nothing) before
     ``vehicles`` failed on the missing file.
     """
-    label = session_dir.name
-    if (session_dir / f"{label}_data.json").is_file():
+    files = SessionFiles(session_dir)
+    if files.data.is_file():
         return None
     return (
-        f"{label} is not finalised: it has no _data.json, which the tracker writes when a "
+        f"{files.label} is not finalised: it has no _data.json, which the tracker writes when a "
         "session ends. If the Orin is still recording it, roll the session first (the panel's "
         "roll playbook). If it ended in a power cut or crash, pull it again to rebuild the file."
     )
@@ -195,22 +194,20 @@ def recover_session(session_dir: Path) -> RecoveryResult:
     ``_data.json`` already exists: that is a finalised, possibly enriched
     session.
     """
-    label = session_dir.name
-    data_path = session_dir / f"{label}_data.json"
-    events_path = session_dir / f"{label}_events.jsonl"
-    if data_path.exists():
-        raise FileExistsError(f"{data_path} already exists; the session was finalised")
-    if not events_path.is_file():
-        raise FileNotFoundError(f"no {events_path.name} in {session_dir}")
+    files = SessionFiles(session_dir)
+    label = files.label
+    if files.data.exists():
+        raise FileExistsError(f"{files.data} already exists; the session was finalised")
+    if not files.events.is_file():
+        raise FileNotFoundError(f"no {files.events.name} in {session_dir}")
 
-    records = _read_jsonl(events_path)
+    records = _read_jsonl(files.events)
     ends = [r["time_end_unix"] for r in records if isinstance(r.get("time_end_unix"), (int, float))]
     last_end = max(ends) if ends else None
 
-    summary_path = session_dir / f"{label}_summary.html"
     summary_meta = (
-        meta_from_summary_html(summary_path.read_text(encoding="utf-8"))
-        if summary_path.is_file()
+        meta_from_summary_html(files.summary_html.read_text(encoding="utf-8"))
+        if files.summary_html.is_file()
         else None
     )
     if summary_meta is not None and summary_meta.get("session_label") == label:
@@ -229,7 +226,7 @@ def recover_session(session_dir: Path) -> RecoveryResult:
         }
         meta_source = "label"
 
-    ir_events = _read_jsonl(session_dir / f"{label}_ir_events.jsonl")
+    ir_events = _read_jsonl(files.ir_events)
     if ir_events:
         # The open period (if any) ends at the last sign of life.
         alive = [float(e["unix"]) for e in ir_events if isinstance(e.get("unix"), (int, float))]
@@ -242,25 +239,23 @@ def recover_session(session_dir: Path) -> RecoveryResult:
     meta["recovered"] = {
         "by": "streettracker recover-session",
         "at": format_wall(datetime.datetime.now().timestamp()),
-        "data_from": events_path.name,
-        "meta_from": summary_path.name if meta_source == "summary" else "session label",
+        "data_from": files.events.name,
+        "meta_from": files.summary_html.name if meta_source == "summary" else "session label",
         "meta_as_of": (
-            format_wall(summary_path.stat().st_mtime) if meta_source == "summary" else None
+            format_wall(files.summary_html.stat().st_mtime) if meta_source == "summary" else None
         ),
         "last_track_end": format_wall(last_end) if last_end is not None else None,
     }
 
-    hourly_path = session_dir / f"{label}_hourly.json"
-    meta_path = session_dir / f"{label}_meta.json"
     written: list[Path] = []
-    if not hourly_path.exists():
-        atomic_write_json(hourly_path, build_hourly_rollup(list(records), meta["ir_periods"]))
-        written.append(hourly_path)
-    if not meta_path.exists():
-        atomic_write_json(meta_path, meta)
-        written.append(meta_path)
-    atomic_write_json(data_path, records)
-    written.append(data_path)
+    if not files.hourly.exists():
+        atomic_write_json(files.hourly, build_hourly_rollup(list(records), meta["ir_periods"]))
+        written.append(files.hourly)
+    if not files.meta.exists():
+        atomic_write_json(files.meta, meta)
+        written.append(files.meta)
+    atomic_write_json(files.data, records)
+    written.append(files.data)
 
     frame_size = meta.get("frame_size")
     return RecoveryResult(

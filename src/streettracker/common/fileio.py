@@ -1,4 +1,4 @@
-"""Shared file I/O: atomic writes, a tolerant JSON read, a torn-tail JSONL reader.
+"""Shared file I/O: atomic writes, two JSON reads, a torn-tail JSONL reader.
 
 Session artefacts are rewritten in place by the enrichment commands while the
 showcase and the control panel read them, and jobs do get killed part-way (the
@@ -92,15 +92,23 @@ def atomic_write_json(
     )
 
 
+def require_json(path: Path) -> Any:
+    """Parse the JSON file at ``path``. A missing or damaged file raises.
+
+    For a command's own input and for settings: going on without them would
+    write a wrong result, or quietly undo a choice someone made."""
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def read_json(path: Path, default: Any = None) -> Any:
     """Parse the JSON file at ``path``, or return ``default`` if it is
     missing, unreadable or not valid JSON.
 
     For optional sidecars and caches, where an absent or damaged file means
-    "nothing there". Use ``json.loads(path.read_text(...))`` where a bad file
-    should stop the command."""
+    "nothing there". Use :func:`require_json` where a bad file should stop the
+    command."""
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return require_json(path)
     except (OSError, ValueError):  # ValueError: bad JSON or bad UTF-8
         return default
 

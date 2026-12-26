@@ -24,9 +24,11 @@ pre-crop.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
+
+from streettracker.common.fileio import read_json
+from streettracker.common.geometry import point_in_polygon
 
 DEFAULT_DOOR_ZONE_PATH = Path("configs/door_zone.json")
 
@@ -41,13 +43,7 @@ class DoorZone:
     def load(cls, path: Path = DEFAULT_DOOR_ZONE_PATH) -> DoorZone | None:
         """Load the door zone, or ``None`` if the file is absent/invalid
         (door-origin analysis then simply doesn't run)."""
-        if not path.exists():
-            return None
-        try:
-            doc = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return None
-        poly = doc.get("polygon_frac")
+        poly = read_json(path, {}).get("polygon_frac")
         if not isinstance(poly, list) or len(poly) < 3:
             return None
         try:
@@ -60,23 +56,4 @@ class DoorZone:
         """True if a fractional ``[x, y]`` point is inside the zone."""
         if not point or len(point) < 2:
             return False
-        return _point_in_polygon(float(point[0]), float(point[1]), self.polygon_frac)
-
-
-def _point_in_polygon(x: float, y: float, poly: list[list[float]]) -> bool:
-    """Ray-casting point-in-polygon (even-odd rule). Points exactly on an
-    edge are treated as inside consistently enough for a hand-traced zone
-    -- the door polygon is drawn with margin, so boundary precision is
-    not load-bearing."""
-    inside = False
-    n = len(poly)
-    j = n - 1
-    for i in range(n):
-        xi, yi = poly[i][0], poly[i][1]
-        xj, yj = poly[j][0], poly[j][1]
-        if (yi > y) != (yj > y):
-            x_cross = (xj - xi) * (y - yi) / (yj - yi) + xi
-            if x < x_cross:
-                inside = not inside
-        j = i
-    return inside
+        return point_in_polygon(float(point[0]), float(point[1]), self.polygon_frac)

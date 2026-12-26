@@ -63,6 +63,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from streettracker.common.door_zone import DoorZone
+from streettracker.common.geometry import point_in_polygon
 
 # ----------------------------------------------------------------------
 # Trigger reason strings -- one Literal alias for type narrowing on the
@@ -438,21 +439,6 @@ def right_half_zone_index(bbox_center_x: float, frame_w: int, num_zones: int) ->
     return int(rel * num_zones)
 
 
-def _point_in_polygon(px: float, py: float, poly: list[tuple[float, float]]) -> bool:
-    """Standard ray-casting point-in-polygon test. Polygon vertices
-    are in the same coordinate system as ``(px, py)``."""
-    n = len(poly)
-    inside = False
-    j = n - 1
-    for i in range(n):
-        xi, yi = poly[i]
-        xj, yj = poly[j]
-        if ((yi > py) != (yj > py)) and (px < (xj - xi) * (py - yi) / (yj - yi + 1e-12) + xi):
-            inside = not inside
-        j = i
-    return inside
-
-
 @dataclass(slots=True)
 class RoadGate:
     """Geometry helper for road-polygon + axis-trigger mode.
@@ -592,7 +578,7 @@ class RoadGate:
         )
 
     def contains(self, px: float, py: float) -> bool:
-        return _point_in_polygon(px, py, self.polygon_px)
+        return point_in_polygon(px, py, self.polygon_px)
 
     def t_norm(self, px: float, py: float) -> float | None:
         """Raw normalised position over the FULL polygon t-range
