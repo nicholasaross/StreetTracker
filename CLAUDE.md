@@ -265,7 +265,9 @@ publishes `makemodel-<run>`.
 - **Services.** The showcase (:8090) and the control panel (:8095) run as the scheduled tasks
   `StreetTrackerShowcase` and `StreetTrackerControlPanel`. Check the task before launching a
   second copy. New data needs `POST /api/refresh` on the showcase; a code change needs a task
-  restart, and restarting the panel kills its running jobs.
+  restart, and restarting the panel kills its running jobs. Stop a site before the `git pull`,
+  not after it: a running site uses changed pages at once, and its old code may be unable to
+  fill them.
 - **Windows slows down what a service starts.** Anything begun by Task Scheduler or WMI runs on
   the PC's efficiency cores, at about half speed, whatever its priority. Every `streettracker`
   command asks for the fast cores as it starts (`common/full_speed.py`). Children don't inherit
