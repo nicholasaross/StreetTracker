@@ -21,6 +21,8 @@ pytest.importorskip("cv2")
 from streettracker.analysis.makemodel.dataset import build_eval_transform  # noqa: E402
 from streettracker.analysis.makemodel.uk_dataset import (  # noqa: E402
     UKMakeDataset,
+    _discover_labelled_sessions,
+    _load_session_labels,
     build_main,
     extract_crops,
     normalize_make,
@@ -724,3 +726,38 @@ def test_trainer_legacy_corpus_has_no_crop_metadata(tmp_path: Path) -> None:
     assert train_main([*args, "--num-workers", "0", "--no-pretrained", "--cpu"]) == 0
     _model, meta = load_checkpoint(out / "best.pt")
     assert "crop_mode" not in meta and "crop_pad_frac" not in meta
+
+
+@pytest.mark.parametrize("left", [None, b"", b'{"labels": {"AB1', b"\x00" * 64])
+def test_a_session_with_damaged_labels_adds_no_cars(tmp_path: Path, left: bytes | None) -> None:
+    path = tmp_path / f"{tmp_path.name}_dvsa_labels.json"
+    path.write_text(json.dumps({"labels": {"AB12CDE": {"make": "FORD"}}}))
+    assert _load_session_labels(tmp_path) == {"AB12CDE": {"make": "FORD"}}
+    if left is None:
+        path.unlink()
+    else:
+        path.write_bytes(left)
+    assert _load_session_labels(tmp_path) == {}
+
+
+def test_labels_are_found_in_a_renamed_session_folder(tmp_path: Path) -> None:
+    (tmp_path / "session_old_dvsa_labels.json").write_text(json.dumps({"labels": {"AB12CDE": {}}}))
+    assert _load_session_labels(tmp_path) == {"AB12CDE": {}}
+
+
+def test_labelled_sessions_are_discovered_by_their_labels_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Oldest first, a renamed folder included; a folder that isn't a session's
+    or has no labels is left out."""
+    monkeypatch.chdir(tmp_path)
+    for folder, file in [
+        ("session_b", "session_b_dvsa_labels.json"),
+        ("session_a", "session_old_dvsa_labels.json"),
+        ("session_c", "session_c_data.json"),
+        ("backup", "backup_dvsa_labels.json"),
+    ]:
+        (tmp_path / "output" / folder).mkdir(parents=True)
+        (tmp_path / "output" / folder / file).write_text("{}")
+    (tmp_path / "output" / "session_notes.txt").write_text("not a session")
+    assert _discover_labelled_sessions() == [Path("output/session_a"), Path("output/session_b")]

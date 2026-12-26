@@ -7,7 +7,8 @@ one-way-only, near-zero dwell, owner/parked priors, the chance control).
 
 from __future__ import annotations
 
-from datetime import datetime
+import random
+from datetime import datetime, timedelta, timezone
 
 from streettracker.web import classify
 from streettracker.web.classify import (
@@ -178,3 +179,38 @@ def test_evidence_is_serialisable_and_scored() -> None:
     assert d["bucket"] in classify.BUCKETS
     assert 0.0 <= d["score"] <= 1.0
     assert isinstance(d["evidence"], dict)
+
+
+def test_evidence_over_forty_busy_days() -> None:
+    """160 passes at random: the pairing, its chance control and the dwell on
+    more than a hand-made case. The numbers come from the code before the
+    pairing was shared with the people step (2026-12-26)."""
+    rng = random.Random(11)
+    first = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    trips = []
+    for _ in range(160):
+        start = first + timedelta(seconds=rng.uniform(0.0, 40 * 86400.0))
+        end = start.timestamp() + rng.uniform(4.0, 30.0)
+        direction = rng.choice([_OUT, _IN])
+        trips.append((start.timestamp(), end, direction, start.isoformat(timespec="seconds")))
+    c = classify_vehicle(trips)
+    expected = {
+        "in_passes": 68,
+        "out_passes": 92,
+        "days_out_first": 22,
+        "days_in_first": 18,
+        "round_trips": 50,
+        "round_trips_chance": 54,
+        "round_trips_in_first": 26,
+        "round_trips_out_first": 24,
+        "net_out_round_trips": -30,
+        "median_dwell_min": 216.7,
+    }
+    assert {k: c.evidence[k] for k in expected} == expected
+    assert (c.bucket, c.score) == (VISITOR, 0.7)
+
+
+def test_a_pass_in_no_known_direction_is_ignored() -> None:
+    known = [_trip("2026-06-01", "08:30", _OUT), _trip("2026-06-01", "17:45", _IN)]
+    odd = [_trip("2026-06-01", "12:00", "unknown"), _trip("2026-06-01", "12:05", "")]
+    assert classify_vehicle(known + odd) == classify_vehicle(known)

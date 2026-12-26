@@ -100,3 +100,36 @@ def test_mark_colour_suspects(tmp_path) -> None:  # type: ignore[no-untyped-def]
     # Unknown direction: nothing is flagged, and earlier flags are replaced.
     stats = mark_colour_suspects(records, tmp_path, {})
     assert "colour_suspect" not in records[1] and stats["suspect"] == 0
+
+
+def test_a_moved_session_s_crop_wins_over_the_recorded_path(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    """The crop in the session's own folder, else the path recorded when it was
+    saved, else none. ``alpr-rescore`` finds crops by the same rule."""
+    import cv2
+
+    from streettracker.analysis.alpr.plate_colour import mark_colour_suspects
+
+    recorded = tmp_path / "elsewhere" / "vehicle_1_main_1.jpg"
+    recorded.parent.mkdir()
+    cv2.imwrite(str(recorded), _plate((235, 215, 200)))  # white
+
+    def colour_found() -> str | None:
+        record = {
+            "pipeline": "preferred",
+            "track_id": 1,
+            "snap_index": 1,
+            "image": "vehicle_1_main_1.jpg",
+            "ocr_text": "AB12CDE",
+            "crop_path": str(recorded),
+        }
+        mark_colour_suspects([record], tmp_path / "session", {})
+        return record.get("plate_colour")
+
+    assert colour_found() == "white"
+    own = tmp_path / "session" / "alpr_crops" / "preferred" / "vehicle_1_main_1.jpg"
+    own.parent.mkdir(parents=True)
+    cv2.imwrite(str(own), _plate((40, 200, 235)))  # yellow
+    assert colour_found() == "yellow"
+    own.unlink()
+    recorded.unlink()
+    assert colour_found() is None

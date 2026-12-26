@@ -13,6 +13,7 @@ Covers:
 from __future__ import annotations
 
 import json
+import random
 from pathlib import Path
 
 from streettracker.analysis.people import (
@@ -381,6 +382,38 @@ def test_round_trip_chance_control() -> None:
     _, summary = build_people([out_, back, filler], m_per_px=0.05)
     assert summary["round_trips"] == 1
     assert summary["round_trips_chance"] == 0
+
+
+def test_round_trips_over_three_busy_days() -> None:
+    """400 walks at random, so nearly every pair is coincidence: the pairing and
+    its chance control on more than a hand-made case. The numbers come from the
+    code before the pairing was shared with the showcase (2026-12-26)."""
+    rng = random.Random(7)
+    records = []
+    for tid in range(1, 401):
+        start = rng.uniform(0.0, 3 * 86400.0)
+        records.append(
+            _rec(
+                tid,
+                start=start,
+                end=start + rng.uniform(5.0, 40.0),
+                direction=rng.choice([_L2R, _R2L]),
+                speed_px_s=rng.choice([20.0, 60.0]),  # walkers and joggers
+                color=rng.choice(["unknown", "black", "red"]),
+            )
+        )
+    people, summary = build_people(records, m_per_px=0.05)
+    assert summary["round_trips"] == 155
+    assert summary["round_trips_chance"] == 154
+    assert summary["away_minutes_median"] == 33.5
+    members: dict[int, list[int]] = {}
+    for p in people:
+        if p.round_trip_id is not None:
+            members.setdefault(p.round_trip_id, []).append(p.track_id)
+    # One of the walks was recorded as two tracks, so its pair holds three.
+    assert sorted(len(pair) for pair in members.values()) == [2] * 154 + [3]
+    pairs = sorted(tuple(sorted(pair)) for pair in members.values())
+    assert pairs[:5] == [(1, 300), (2, 137), (3, 143), (4, 236), (6, 184)]
 
 
 def test_round_trip_spans_split_fragments() -> None:

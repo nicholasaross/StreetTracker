@@ -143,6 +143,39 @@ async def test_image_served_and_guarded(client: TestClient) -> None:
     assert (await client.get(f"/images/{SESSION}/{SESSION}_data.json")).status == 404
 
 
+async def test_image_route_serves_files_only(client: TestClient, env: dict[str, Path]) -> None:
+    (env["out"] / SESSION / "vehicle_7.jpg").mkdir()
+    (env["out"] / "secret.jpg").write_bytes(_JPEG)
+    for name in ("vehicle_7.jpg", "..%2Fsecret.jpg", "..%5Csecret.jpg", "vehicle_1_main_1.jpg%20"):
+        assert (await client.get(f"/images/{SESSION}/{name}")).status == 404, name
+
+
+async def test_image_of_a_session_still_arriving(client: TestClient, env: dict[str, Path]) -> None:
+    """The panel shows a session as soon as its folder is there."""
+    folder = env["out"] / "session_20260601_120000"
+    folder.mkdir()
+    (folder / "vehicle_1.jpg").write_bytes(_JPEG)
+    assert (await client.get(f"/images/{folder.name}/vehicle_1.jpg")).status == 200
+
+
+@pytest.mark.parametrize("page", ["/", "/training"])
+async def test_pages_are_html_that_is_never_cached(client: TestClient, page: str) -> None:
+    r = await client.get(page)
+    assert (r.status, r.headers["Content-Type"]) == (200, "text/html; charset=utf-8")
+    assert r.headers["Cache-Control"] == "no-store"
+
+
+@pytest.mark.parametrize("page", ["/", "/training"])
+async def test_pages_carry_every_logo(client: TestClient, page: str) -> None:
+    import streettracker.web
+
+    html = await (await client.get(page)).text()
+    logos = json.loads(html.split("const BRAND_SVG = ", 1)[1].split(";\n", 1)[0])
+    folder = Path(streettracker.web.__file__).parent / "static" / "brands"
+    assert logos == {p.stem: p.read_text(encoding="utf-8") for p in folder.glob("*.svg")}
+    assert len(logos) > 30 and list(logos) == sorted(logos)
+
+
 async def test_pull_preview(client: TestClient) -> None:
     inv = RemoteInventory(bytes=50 * 1024 * 1024, files=20, main_snaps=18)
     with patch("streettracker.control.orin.pull_preview", return_value=inv):

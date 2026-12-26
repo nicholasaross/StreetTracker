@@ -9,7 +9,12 @@ from pathlib import Path
 
 import pytest
 
-from streettracker.analysis.makemodel.compare import excluded_cars, session_cars, target_label
+from streettracker.analysis.makemodel.compare import (
+    _production_corpus,
+    excluded_cars,
+    session_cars,
+    target_label,
+)
 
 
 def _labels(output_root: Path, sess: str, labels: dict) -> None:
@@ -68,10 +73,32 @@ def test_session_cars_label_each_target_like_the_corpus_builder(tmp_path: Path) 
         assert cars[0].label == target_label(row, target) != ""
 
 
-def test_session_cars_unreadable_labels_is_an_error(tmp_path: Path) -> None:
+@pytest.mark.parametrize("left", [None, b"", b'{"labels": {"AB1', b"\x00" * 64])
+def test_session_cars_unreadable_labels_is_an_error(tmp_path: Path, left: bytes | None) -> None:
     (tmp_path / "session_a").mkdir()
-    with pytest.raises(ValueError, match="no readable DVSA labels"):
+    path = tmp_path / "session_a" / "session_a_dvsa_labels.json"
+    if left is not None:
+        path.write_bytes(left)
+    with pytest.raises(ValueError, match="no readable DVSA labels") as exc:
         session_cars(tmp_path, ["session_a"])
+    # It names the file and says what is wrong with it.
+    assert str(exc.value).startswith(f"{path}: no readable DVSA labels (")
+    assert str(exc.value.__cause__) in str(exc.value)
+
+
+@pytest.mark.parametrize("left", [None, b"", b'{"trained_corp', b"\x00" * 64, b"{}"])
+def test_production_corpus_is_unknown_without_a_usable_sidecar(
+    tmp_path: Path, left: bytes | None
+) -> None:
+    corpus = _corpus(tmp_path, "uk_crops_prod", ["PROD1"])
+    sidecar = tmp_path / "makemodel_b0.meta.json"
+    sidecar.write_text(json.dumps({"trained_corpus": {"name": corpus.name}}))
+    assert _production_corpus(tmp_path / "makemodel_b0.pt", tmp_path) == corpus
+    if left is None:
+        sidecar.unlink()
+    else:
+        sidecar.write_bytes(left)
+    assert _production_corpus(tmp_path / "makemodel_b0.pt", tmp_path) is None
 
 
 def test_target_label_rejects_an_unknown_target() -> None:
