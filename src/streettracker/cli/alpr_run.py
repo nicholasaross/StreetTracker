@@ -1,16 +1,14 @@
-"""Run ALPR pipelines over a pulled session's main snaps.
+"""Read the plates in a pulled session's main snaps.
 
-    streettracker alpr-run <session_dir> [--pipeline both|bespoke|preferred]
-                                         [--ablation]
-                                         [--bespoke-model PATH]
+    streettracker alpr-run <session_dir> [--detector-model NAME]
                                          [--ocr-model NAME]
-                                         [--detector-model NAME]
-                                         [--gpu]
+                                         [--crop-mode fullframe|hint]
+                                         [--ghost-mask PATH]
                                          [--limit N]
 
 Writes ``<session>_alpr.json`` and ``<session>_alpr_by_track.json`` into
 ``session_dir``. Plate crops land under
-``session_dir/alpr_crops/<pipeline>/``.
+``session_dir/alpr_crops/preferred/``.
 
 Ported from NanoTracker's ``alpr/cli/run.py``.
 """
@@ -26,7 +24,7 @@ from pathlib import Path
 
 from streettracker.analysis.alpr.base import OCR_CONF_METHOD
 from streettracker.analysis.alpr.plate_colour import PLATE_COLOUR_METHOD, mark_colour_suspects
-from streettracker.analysis.alpr.runner import PipelineRunner
+from streettracker.analysis.alpr.runner import Detector, PipelineRunner
 from streettracker.analysis.snap_assets import (
     discover_vehicle_snaps as _discover_snaps,
 )
@@ -55,17 +53,6 @@ from streettracker.common.fileio import atomic_write_text, read_json, require_js
 from streettracker.common.recover import needs_recovery, not_finalised_reason
 from streettracker.common.session_files import SessionFiles
 
-# Default location for the bespoke detector weights. The repo's
-# top-level ``.gitignore`` carries ``*.pt`` so anything under here stays
-# untracked.
-DEFAULT_BESPOKE_MODEL = (
-    Path(__file__).resolve().parent.parent
-    / "analysis"
-    / "alpr"
-    / "models"
-    / "license_plate_detector.pt"
-)
-
 
 def _build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
@@ -74,22 +61,14 @@ def _build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ap.add_argument("session_dir", type=Path)
-    ap.add_argument(
-        "--pipeline",
-        choices=("both", "bespoke", "preferred"),
-        default="both",
-    )
-    ap.add_argument(
-        "--ablation",
-        action="store_true",
-        help="Also run bespoke detector + fast-plate-ocr OCR.",
-    )
-    ap.add_argument("--bespoke-model", type=Path, default=DEFAULT_BESPOKE_MODEL)
+    # There is only one pipeline now. Older command lines still name it, and so
+    # does a control panel that was started before 2026-12-26's change.
+    ap.add_argument("--pipeline", choices=("preferred",), help=argparse.SUPPRESS)
     ap.add_argument(
         "--detector-model",
         default="yolo-v9-t-640-license-plate-end2end",
         help=(
-            "open-image-models alias for the preferred pipeline detector. "
+            "open-image-models alias for the plate detector. "
             "Default bumped 2026-05-25 from yolo-v9-t-384 (which finds 0%% "
             "of plates on full 4K snaps -- after the detector's internal "
             "10x downscale a 100 px plate becomes ~10 px, sub-detection)."
@@ -98,12 +77,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--ocr-model",
         default="global-plates-mobile-vit-v2-model",
-        help="fast-plate-ocr model alias for the preferred pipeline OCR.",
-    )
-    ap.add_argument(
-        "--gpu",
-        action="store_true",
-        help="Pass gpu=True to EasyOCR.",
+        help="fast-plate-ocr model alias for the plate OCR.",
     )
     ap.add_argument(
         "--limit",
@@ -258,10 +232,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
         snaps = snaps[: args.limit]
     print(f"[alpr] {len(snaps)} vehicle snaps")
 
-    pipelines = _build_pipelines(args)
-    if not pipelines:
-        print("no pipelines selected", file=sys.stderr)
-        return 2
+    runner = _build_pipeline(args)
 
     # Load per-snap BotSORT bboxes if the session was recorded against a
     # runtime that persists them. ``None`` means we don't have a hint
@@ -291,48 +262,46 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
         print(f"[alpr] ghost mask: {len(ghost_rects)} rect(s) loaded (source_size={ghost_src})")
 
     all_records: list[dict] = []
-    crops_root = session_dir / "alpr_crops"
-    for runner in pipelines:
-        print(f"[alpr] running pipeline: {runner.name}")
-        crop_dir = crops_root / runner.name
-        start = time.perf_counter()
-        pictures = read_ahead(path for path, *_ in snaps)
-        for i, ((image_path, tid, snap_index, cls), image) in enumerate(
-            zip(snaps, pictures, strict=True), 1
-        ):
-            if args.hint_lookahead > 0:
-                hint = _resolve_bbox_hint_window(
-                    image_path,
-                    tid,
-                    snap_index,
-                    bbox_index,
-                    sub_size,
-                    lookahead=args.hint_lookahead,
-                    done_index=done_index,
-                )
-            else:
-                hint = _resolve_bbox_hint(image_path, tid, snap_index, bbox_index, sub_size)
-            result = runner.run(
+    print(f"[alpr] running pipeline: {runner.name}")
+    crop_dir = session_dir / "alpr_crops" / runner.name
+    start = time.perf_counter()
+    pictures = read_ahead(path for path, *_ in snaps)
+    for i, ((image_path, tid, snap_index, cls), image) in enumerate(
+        zip(snaps, pictures, strict=True), 1
+    ):
+        if args.hint_lookahead > 0:
+            hint = _resolve_bbox_hint_window(
                 image_path,
                 tid,
                 snap_index,
-                cls,
-                crop_dir,
-                image=image,
-                bbox_hint=hint,
-                ghost_rects=ghost_rects,
-                ghost_source_size=ghost_src,
+                bbox_index,
+                sub_size,
+                lookahead=args.hint_lookahead,
+                done_index=done_index,
             )
-            all_records.append(result.to_json())
-            if i % 10 == 0 or i == len(snaps):
-                print(f"  [{runner.name}] {i}/{len(snaps)} done")
-            if result.error == "imread_failed" and _is_empty(str(image_path)):
-                # Nothing to fix (see the NOTE at the end), so not an ERROR
-                # line for the panel's issue scanner.
-                print(f"  [{runner.name}] {image_path.name}: skipped (empty file)")
-            elif result.error:
-                print(f"  [{runner.name}] {image_path.name}: ERROR {result.error}")
-        print(f"[alpr] {runner.name}: {_snap_rate(len(snaps), time.perf_counter() - start)}")
+        else:
+            hint = _resolve_bbox_hint(image_path, tid, snap_index, bbox_index, sub_size)
+        result = runner.run(
+            image_path,
+            tid,
+            snap_index,
+            cls,
+            crop_dir,
+            image=image,
+            bbox_hint=hint,
+            ghost_rects=ghost_rects,
+            ghost_source_size=ghost_src,
+        )
+        all_records.append(result.to_json())
+        if i % 10 == 0 or i == len(snaps):
+            print(f"  [{runner.name}] {i}/{len(snaps)} done")
+        if result.error == "imread_failed" and _is_empty(str(image_path)):
+            # Nothing to fix (see the NOTE at the end), so not an ERROR
+            # line for the panel's issue scanner.
+            print(f"  [{runner.name}] {image_path.name}: skipped (empty file)")
+        elif result.error:
+            print(f"  [{runner.name}] {image_path.name}: ERROR {result.error}")
+    print(f"[alpr] {runner.name}: {_snap_rate(len(snaps), time.perf_counter() - start)}")
 
     files = SessionFiles(session_dir)
 
@@ -495,90 +464,40 @@ def _load_road_polygon(path: Path | None) -> list[tuple[float, float]] | None:
     return load_road_polygon(path, log_prefix="[alpr]")
 
 
-def _build_pipelines(args: argparse.Namespace) -> list[PipelineRunner]:
-    pipelines: list[PipelineRunner] = []
-    bespoke_model = args.bespoke_model
-    if not bespoke_model.is_absolute():
-        bespoke_model = Path.cwd() / bespoke_model
-
+def _build_pipeline(args: argparse.Namespace) -> PipelineRunner:
+    """The plate detector and the OCR, aimed at each snap the way the flags say."""
     poly_frac = _load_road_polygon(args.road_polygon) if args.crop_mode == "fullframe" else None
 
-    # Crop-targeting wrapper. Shared across pipelines so the ultralytics
-    # YOLO weights load once per wrapper class.
-    def _wrap(detector, suffix: str):
-        if args.crop_mode == "fullframe":
-            from streettracker.analysis.alpr.fullframe import TrajectoryCropDetector
+    from streettracker.analysis.alpr.preferred import (
+        FastPlateOcrRecognizer,
+        OpenImageModelsDetector,
+    )
 
-            ff_wrapped = TrajectoryCropDetector(
-                plate_detector=detector,
-                vehicle_model=args.vehicle_model or "yolov8m.pt",
-                road_polygon_frac=poly_frac,
-            )
-            ff_wrapped.name = f"fullframe-{suffix}"
-            return ff_wrapped
-        if not args.pre_crop:
-            return detector
+    detector: Detector = OpenImageModelsDetector(args.detector_model)
+    if args.crop_mode == "fullframe":
+        from streettracker.analysis.alpr.fullframe import TrajectoryCropDetector
+
+        detector = TrajectoryCropDetector(
+            plate_detector=detector,
+            vehicle_model=args.vehicle_model or "yolov8m.pt",
+            road_polygon_frac=poly_frac,
+        )
+    elif args.pre_crop:
         from streettracker.analysis.alpr.precrop import PreCropDetector
 
-        wrapped = PreCropDetector(
+        detector = PreCropDetector(
             plate_detector=detector,
             vehicle_model=args.vehicle_model or "yolov8n.pt",
             # Motion-window hints are wide; restore tight-crop resolution
             # by vehicle-detecting INSIDE the window before plate-detection.
             vehicle_stage_in_hint=args.hint_lookahead > 0,
         )
-        # Override the wrapper name so pipeline labels stay terse.
-        wrapped.name = f"precrop-{suffix}"
-        return wrapped
-
-    bespoke_det = None
-    if args.pipeline in ("both", "bespoke") or args.ablation:
-        from streettracker.analysis.alpr.bespoke import (
-            BespokeDetector,
-            EasyOcrRecognizer,
-        )
-
-        bespoke_det = BespokeDetector(bespoke_model)
-        if args.pipeline in ("both", "bespoke"):
-            pipelines.append(
-                PipelineRunner(
-                    name="bespoke",
-                    detector=_wrap(bespoke_det, "bespoke"),
-                    recognizer=EasyOcrRecognizer(use_gpu=args.gpu),
-                    plate_pad_frac=args.plate_pad_frac,
-                )
-            )
-
-    if args.pipeline in ("both", "preferred") or args.ablation:
-        from streettracker.analysis.alpr.preferred import (
-            FastPlateOcrRecognizer,
-            OpenImageModelsDetector,
-        )
-
-        oim_det = OpenImageModelsDetector(args.detector_model)
-        if args.pipeline in ("both", "preferred"):
-            pipelines.append(
-                PipelineRunner(
-                    name="preferred",
-                    detector=_wrap(oim_det, "preferred"),
-                    recognizer=FastPlateOcrRecognizer(args.ocr_model),
-                    plate_pad_frac=args.plate_pad_frac,
-                )
-            )
-
-    if args.ablation and bespoke_det is not None:
-        from streettracker.analysis.alpr.preferred import FastPlateOcrRecognizer
-
-        pipelines.append(
-            PipelineRunner(
-                name="ablation_bespokedet_fastocr",
-                detector=_wrap(bespoke_det, "ablation_bespokedet_fastocr"),
-                recognizer=FastPlateOcrRecognizer(args.ocr_model),
-                plate_pad_frac=args.plate_pad_frac,
-            )
-        )
-
-    return pipelines
+    return PipelineRunner(
+        name="preferred",
+        detector=detector,
+        recognizer=FastPlateOcrRecognizer(args.ocr_model),
+        plate_pad_frac=args.plate_pad_frac,
+    )
 
 
 def _direction_by_track(session_dir: Path) -> dict[int, str]:

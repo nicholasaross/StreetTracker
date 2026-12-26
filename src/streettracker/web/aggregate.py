@@ -5,12 +5,9 @@ Pools the *plated* per-session vehicles produced by
 :class:`ShowcaseCar` per physical car, keyed by canonical UK plate. This is
 the read model the website renders.
 
-Why not reuse :func:`streettracker.analysis.vehicles.build_cross_session`
-directly? That function already pools by canonical plate and classifies the
-repeat ``kind`` (different-day / same-day / one-off), but it discards the
-per-visit image detail (it keeps only ``(time, direction)``). The gallery
-needs the snap filenames per sighting, so we re-do the pooling here, reusing
-the same building blocks:
+Each car is classified by how it repeats (``kind``: different-day, same-day
+or one-off) and keeps the pictures of every sighting. The pooling is built
+from two pieces of the per-session aggregator:
 
 * ``build_vehicles`` -- per-session, DVSA-joined, fuzzy-clustered, canonical
   -only plated vehicles (its ``Vehicle.visits`` carry ``track_id`` +
@@ -82,7 +79,7 @@ class ShowcaseImage:
 class ShowcaseCar:
     """One physical car, pooled across every session it appears in.
 
-    ``kind`` mirrors :class:`streettracker.analysis.vehicles.CrossVehicle`:
+    ``kind`` says how it repeats, by local calendar date:
     ``different-day`` (a regular -- seen on >=2 calendar dates),
     ``same-day`` (>=2 sightings on one date), ``one-off`` (single sighting).
     """
@@ -367,7 +364,7 @@ def build_showcase(  # noqa: C901
                 extras_by_plate.setdefault(plate, row)
 
     # Cross-session canonical map: collapse OCR variants of one physical plate
-    # seen in different sessions (same fuzzy logic build_cross_session uses).
+    # seen in different sessions (the fuzzy logic build_vehicles uses in one).
     # The DVSA-distinct veto keeps provably different registered vehicles
     # (e.g. a red UP and a white GOLF one character apart) on separate cards.
     # ``support`` (total sightings) is the primary canonical order so the plate

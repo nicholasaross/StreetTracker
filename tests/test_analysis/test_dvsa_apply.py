@@ -64,8 +64,8 @@ def test_apply_writes_make_model_to_data_and_events(
     assert rec["year"] == 2017
     assert rec["make_model_source"] == "dvsa"
 
-    # events.jsonl carries it too, so a later `recolor` re-derive (which
-    # rebuilds data.json FROM events.jsonl) preserves the enrichment.
+    # events.jsonl carries it too, so a data.json rebuilt from it
+    # (`recover-session`) keeps the enrichment.
     line = (session / "session_test_events.jsonl").read_text().splitlines()[0]
     assert json.loads(line)["make"] == "FORD"
 

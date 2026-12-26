@@ -56,7 +56,6 @@ dependencies = [
 
 [project.optional-dependencies]
 alpr = [
-    "easyocr>=1.7,<2.0",
     "fast-plate-ocr>=0.3",
     "open-image-models>=0.2",
     # Cap onnxruntime-gpu below 1.20 so it resolves on Python 3.10 (the
@@ -135,17 +134,14 @@ max-complexity = 15
 # strings are inherent to the inline-template approach. Migration to
 # Jinja2 is on the roadmap; until then, suppress line-length only here.
 "src/streettracker/common/summary.py" = ["E501"]
-# alpr/report.py embeds a Jinja2 HTML template (CSS + script) as a string
-# literal — same inline-template trade-off as summary.py above.
-"src/streettracker/analysis/alpr/report.py" = ["E501"]
 
 [tool.mypy]
 python_version = "3.10"
 files = ["src"]
 mypy_path = "src"
 # The heavy ML stacks are optional per machine: CI installs neither torch nor
-# the alpr extra, the Orin has no alpr extra, and some packages (easyocr) ship
-# no type information. A module mypy can't see is treated as Any, so the same
+# the alpr extra, the Orin has no alpr extra, and some packages ship no type
+# information. A module mypy can't see is treated as Any, so the same
 # code type-checks wherever it runs. For the same reason warn_unused_ignores
 # stays off: an ignore needed where a library is installed is unused where it
 # isn't.

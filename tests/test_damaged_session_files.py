@@ -18,13 +18,12 @@ from collections import Counter
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import ModuleType
 from typing import Any
 
 import numpy as np
 import pytest
 
-from streettracker.analysis import dvsa_apply, people, recolor
+from streettracker.analysis import dvsa_apply, people
 from streettracker.analysis.alpr.base import resolve_plate_conf_threshold
 from streettracker.analysis.alpr.fullframe import load_road_polygon
 from streettracker.analysis.alpr.gate import load_plate_support, resolve_plate_gate
@@ -37,14 +36,7 @@ from streettracker.analysis.snap_assets import (
 )
 from streettracker.analysis.vehicle_locator import VehicleBoxCache, load_alpr_reads
 from streettracker.analysis.vehicles import build_vehicles
-from streettracker.cli import (
-    alpr_colour,
-    alpr_label,
-    alpr_report,
-    alpr_run,
-    alpr_score,
-    dvsa_label,
-)
+from streettracker.cli import alpr_colour, alpr_run, dvsa_label
 from streettracker.common.door_zone import DoorZone
 from streettracker.common.fileio import atomic_write_json
 from streettracker.common.recover import recover_session
@@ -448,8 +440,8 @@ def test_dvsa_label_does_without_the_parked_car_check(
 
 
 # ----------------------------------------------------------------------
-# dvsa-apply and recolor rewrite the records, so a torn line has to stop them:
-# skipping it would drop that track from both files.
+# dvsa-apply rewrites the records, so a torn line has to stop it: skipping it
+# would drop that track from both files.
 
 
 @damaged
@@ -511,64 +503,8 @@ def test_dvsa_apply_makes_no_data_file_of_its_own(session: Path) -> None:
     assert not files.data.exists()
 
 
-def test_recolor_stops_at_a_torn_event_line(session: Path) -> None:
-    files = SessionFiles(session)
-    _tear_the_last_event(files)
-    before = _contents(files.events, files.data, files.hourly)
-    with pytest.raises(json.JSONDecodeError):
-        recolor.recolor_session(session)
-    assert _contents(files.events, files.data, files.hourly) == before
-
-
-@half_written
-def test_recolor_stops_at_a_half_written_rollup(session: Path, left: bytes) -> None:
-    files = SessionFiles(session)
-    _leave(files.hourly, left)
-    with pytest.raises(json.JSONDecodeError):
-        recolor.recolor_session(session)
-    assert files.hourly.read_bytes() == left
-
-
-def test_recolor_writes_only_the_files_that_exist(session: Path) -> None:
-    files = SessionFiles(session)
-    _leave(files.data, None)
-    _leave(files.hourly, None)
-    assert recolor.recolor_session(session).records_total == 3
-    assert not (files.data.exists() or files.hourly.exists() or files.summary_html.exists())
-
-
 # ----------------------------------------------------------------------
-# alpr-colour, alpr-label, alpr-report, alpr-score: the plate reads are the
-# whole input.
-
-_PLATE_TOOLS = [alpr_label, alpr_report, alpr_score]
-plate_tools = pytest.mark.parametrize(
-    "tool", _PLATE_TOOLS, ids=[m.__name__.rsplit(".", 1)[1] for m in _PLATE_TOOLS]
-)
-
-
-@plate_tools
-def test_plate_tools_say_there_are_no_reads(
-    session: Path, tool: ModuleType, capsys: pytest.CaptureFixture[str]
-) -> None:
-    _leave(SessionFiles(session).alpr, None)
-    assert tool.main([str(session)]) == 1
-    assert capsys.readouterr().err.startswith(f"no *_alpr.json in {session}; run `streettracker")
-
-
-@half_written
-@plate_tools
-@pytest.mark.parametrize("name", ["alpr", "alpr_labels"])
-def test_plate_tools_stop_at_a_half_written_file(
-    session: Path, tool: ModuleType, name: str, left: bytes
-) -> None:
-    path = getattr(SessionFiles(session), name)
-    path.touch()
-    _leave(path, left)
-    names = {p.name for p in session.iterdir()}
-    with pytest.raises(json.JSONDecodeError):
-        tool.main([str(session)])
-    assert {p.name for p in session.iterdir()} == names
+# alpr-colour: the plate reads are its whole input.
 
 
 def test_alpr_colour_says_which_file_it_misses(
@@ -609,27 +545,6 @@ def test_dvsa_apply_in_a_renamed_folder(renamed: Path) -> None:
     first = json.loads((renamed / f"{_LABEL}_data.json").read_text())[0]
     assert (first["make"], first["make_model_source"]) == ("FORD", "dvsa")
     assert {p.name for p in renamed.iterdir()} == names
-
-
-def test_recolor_in_a_renamed_folder(renamed: Path) -> None:
-    names = {p.name for p in renamed.iterdir()}
-    assert recolor.recolor_session(renamed).records_total == 3
-    assert json.loads((renamed / f"{_LABEL}_hourly.json").read_text()) != {
-        "hours": [],
-        "ir_periods": [],
-    }
-    assert {p.name for p in renamed.iterdir()} == names
-
-
-def test_plate_tools_in_a_renamed_folder(renamed: Path) -> None:
-    """All three find the reads. Only the report also finds the old hand
-    labels; label and score look for them under the folder's own name."""
-    old_labels = {"vehicle_1_main_1.jpg": {"plate": "ZZ99ZZZ"}}
-    atomic_write_json(renamed / f"{_LABEL}_alpr_labels.json", old_labels)
-    assert [tool.main([str(renamed)]) for tool in _PLATE_TOOLS] == [0, 0, 0]
-    scores = json.loads((renamed / "copied_alpr_scores.json").read_text())
-    assert (scores["n_records"], scores["n_labels"]) == (1, 0)
-    assert "ZZ99ZZZ" in (renamed / "copied_alpr_report.html").read_text(encoding="utf-8")
 
 
 # ----------------------------------------------------------------------

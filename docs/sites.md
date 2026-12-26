@@ -50,7 +50,7 @@ uv run streettracker showcase --output-root output   # http://127.0.0.1:8090/
   subset from `analysis.vehicles.build_vehicles` (rebuilt **live** — the
   on-disk `*_vehicles.json` can be stale, e.g. written before `dvsa-label`)
   into one card per physical car, keyed by canonical plate and merged across
-  sessions with the same fuzzy clustering the `vehicles --across` cohort uses.
+  sessions with the same fuzzy clustering `vehicles` uses within one.
   It also surfaces the richer DVSA fields (`primary_colour`/`fuel_type`/
   `engine_size_cc`) read straight from `<session>_dvsa_labels.json`.
   "Regulars" = the `different-day` kind (seen on ≥2 calendar dates).

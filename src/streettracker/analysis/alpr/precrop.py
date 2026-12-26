@@ -3,7 +3,7 @@
 Diagnostic study on 2026-05-25 (see docs/history/anpr_tuning.md, "B1
 diagnostic") found that the dominant failure mode for the 137 / 387
 cars in the soak that yielded no OCR read was **plate-detector miss
-on every snap, on both pipelines** -- never an OCR miss. The plates
+on every snap**, with both detectors tried -- never an OCR miss. The plates
 were visible to a human eye in the 4K image, but after the detectors'
 internal downscale (default `yolo-v9-t-384` resamples 4K -> 384 input)
 a 100-px-wide plate becomes ~10 px wide, below the detector's
@@ -22,7 +22,7 @@ Empirical smoke test on a 15-track sample of no-read cars:
   yolo-v9-t-384 (current production default) | 0  / 15    | (untested)
   yolo-v9-t-640                              | 4  / 15    | 15 / 15
   yolo-v9-s-608                              | 2  / 15    | (untested)
-  bespoke YOLOv8m (the trained plate detector) | 0  / 15  | 14 / 15
+  bespoke YOLOv8 (since retired)            | 0  / 15    | 14 / 15
 
 The wrapper is independent of the underlying detector. It implements
 the same ``detect(image) -> PlateDetection | None`` protocol so

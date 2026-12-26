@@ -18,6 +18,10 @@ is **DVSA-only**; CNN verdict pending (park vs a 384 px-crop retry). The
 See CLAUDE.md "Classifiers" for the live status and
 docs/history/makemodel.md for how it got there.
 
+**STATUS 2026-12-26:** the CompCars trainer (`makemodel-train`) and the `recolor` command that §3
+takes as its pattern are gone from the code
+([how to get them back](history/project.md#old-tools-retired-2026-12-26)).
+
 ## 1. Goal
 
 Add a make/model attribute to each finalised vehicle track and to the

@@ -91,7 +91,7 @@ jobs:
         # torch + torchvision come from PyTorch's CPU index: the default
         # PyPI Linux wheels bundle CUDA and are several GB. Everything else
         # comes from PyPI in a second step so one index can't shadow the
-        # other. scipy is for the CompCars-format fixtures (scipy.io.savemat).
+        # other.
         run: |
           uv venv
           uv pip install --index-url https://download.pytorch.org/whl/cpu \
@@ -105,7 +105,6 @@ jobs:
             "aiohttp>=3.9" \
             "rapidfuzz>=3.6" \
             "requests>=2.32" \
-            "scipy>=1.11" \
             "pytest>=8" \
             "pytest-asyncio>=0.24"
 

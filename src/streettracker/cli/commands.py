@@ -50,16 +50,6 @@ COMMANDS: tuple[Command, ...] = (
         "streettracker.cli.recover_session:main",
     ),
     Command(
-        "recolor",
-        "rerun color heuristic on a closed session",
-        "streettracker.analysis.recolor:main",
-    ),
-    Command(
-        "debug-color",
-        "inspect HSV vote on one or more crop JPEGs",
-        "streettracker.analysis.debug_color:main",
-    ),
-    Command(
         "vehicles",
         "plate-anchored per-vehicle aggregation",
         "streettracker.analysis.vehicles:main",
@@ -90,17 +80,6 @@ COMMANDS: tuple[Command, ...] = (
         "streettracker.cli.alpr_colour:main",
     ),
     Command(
-        "alpr-score",
-        "score ALPR pipelines against labels",
-        "streettracker.cli.alpr_score:main",
-    ),
-    Command("alpr-label", "interactive plate labeling", "streettracker.cli.alpr_label:main"),
-    Command(
-        "alpr-report",
-        "render the ALPR comparison HTML",
-        "streettracker.cli.alpr_report:main",
-    ),
-    Command(
         "dvsa-label",
         "look up make/model via DVSA MOT API per plate",
         "streettracker.cli.dvsa_label:main",
@@ -109,11 +88,6 @@ COMMANDS: tuple[Command, ...] = (
         "dvsa-apply",
         "write harvested DVSA make/model onto a session's records",
         "streettracker.analysis.dvsa_apply:main",
-    ),
-    Command(
-        "makemodel-train",
-        "fine-tune the make/model CNN on the CompCars sv_data",
-        "streettracker.analysis.makemodel.training:main",
     ),
     Command(
         "classify",

@@ -94,11 +94,10 @@ gives its options.
 | Stage | Commands |
 |---|---|
 | Capture | `run` (live, Orin) · `batch` (video file) · `export-engine` · `pull` (copy a session off the Orin) · `recover-session` (rebuild a session the device never finalised) |
-| Plates (`--extra alpr`) | `alpr-run` · `alpr-rescore` · `alpr-colour` · `alpr-score` · `alpr-label` · `alpr-report` |
+| Plates (`--extra alpr`) | `alpr-run` · `alpr-rescore` · `alpr-colour` |
 | Labels and records | `dvsa-label` (needs `configs/dvsa.json`) · `dvsa-apply` · `vehicles` · `people` |
 | Classifiers | `classify` (make, body type and colour in one pass) · `makemodel` · `bodytype` · `colour` (one each; all four take `--only-changed`) · `makemodel-build-uk` · `makemodel-train-uk` · `makemodel-compare` · `model-release` |
 | Web | `showcase` (http://127.0.0.1:8090/) · `control` (http://localhost:8095/) |
-| Legacy | `recolor` · `debug-color` (the HSV colour vote) · `makemodel-train` (CompCars) |
 
 ## Web interfaces
 

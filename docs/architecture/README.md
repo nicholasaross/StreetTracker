@@ -14,8 +14,8 @@ new cars too, and its 404s are mostly misreads (2026-12-07, PR #166; published a
 also added the page's `claude:search` meta tag). `HW-2`, `WEB-3` and the `SessionMeta` list in
 `ST-2` were updated on 2026-12-25 for the Orin's clock lock, `EN` and `EN-8` the same day
 for the one-pass `classify`, `RT-1` and the `SessionMeta` list on 2026-12-26 for the frame
-queue and the frame times, and `RT-3` the same day for the tracker's settings. That is **not
-published yet**.
+queue and the frame times, and `RT-3`, `ST-2`, `ST-4` and the software table the same day for the
+tracker's settings and the old tools that were removed. That is **not published yet**.
 
 ## Files
 

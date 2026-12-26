@@ -74,10 +74,10 @@ and append the dated account (numbers, method, what it replaced) to the matching
 
 ### Plate reading
 
-- **Command.** The panel's enrich playbook runs `alpr-run <session> --pipeline preferred
-  --pre-crop --ghost-mask .claude/ghost_mask.json`. The bespoke pipeline adds no useful signal.
-  Two runs over the same snaps differ in the last digits of the confidences, and now and then in
-  a best read ([why](docs/history/project.md#one-way-to-read-session-files-one-copy-of-each-helper-2026-12-26)).
+- **Command.** The panel's enrich playbook runs `alpr-run <session> --pre-crop --ghost-mask
+  .claude/ghost_mask.json`. Two runs over the same snaps differ in the last digits of the
+  confidences, and now and then in a best read
+  ([why](docs/history/project.md#one-way-to-read-session-files-one-copy-of-each-helper-2026-12-26)).
 - **Crops.** `alpr-run` defaults to `--crop-mode fullframe`: it detects vehicles in the whole 4K
   frame and picks the one that matches the track's trajectory. `--crop-mode hint` is the legacy
   path, which cropped around a box the car had already left.
@@ -121,8 +121,9 @@ and append the dated account (numbers, method, what it replaced) to the matching
   `rescore` after any change to the plate pipeline.
 - **Tried and rejected** (don't repeat without new evidence): multi-frame character voting
   (−43 pp against best-of-N; `alpr/consensus.py` is kept as infrastructure), a daytime shutter
-  cap (Anti-Smearing, 2026-05-31), and a fuzzy plate ratio below 85 (it merges different cars
-  across regional prefixes).
+  cap (Anti-Smearing, 2026-05-31), a fuzzy plate ratio below 85 (it merges different cars
+  across regional prefixes), and a second plate reader (YOLOv8 + EasyOCR, removed 2026-12-26:
+  it added no useful reads).
 
 ### Classifiers
 
@@ -213,6 +214,10 @@ publishes `makemodel-<run>`.
   ground-plane speed exists (E3.2).
 - A "person" whose median box is at least 1.5× wider than it is tall is flagged `class_suspect`
   and left out of people and car counts.
+- **Known fault (found 2026-12-26, not fixed): some 4K snaps of people are overwritten.** The road
+  and the door number a track's snaps separately, so a road snap that follows door snaps can take
+  the number, and the file, of an earlier one. It happened to at least 19.5 % of the people
+  photographed since 2026-10-04 ([detail](docs/history/project.md#old-tools-retired-2026-12-26)).
 - **Privacy line.** Walks are never matched across days, and this repo does no cross-session
   person re-identification. The door zone identifies the household's trips by where they enter
   and leave the frame, not by who takes them.
@@ -237,9 +242,10 @@ publishes `makemodel-<run>`.
    end-of-session JSON; deployed the same day), an enrich in half the time (2026-12-25:
    pictures opened ahead, the classifiers in one pass), the small fixes of the December review
    (same day), a `batch` that processes every frame, with true frame times (2026-12-26), the
-   tracker's own settings without camera-motion compensation (same day), and one way to read
-   session files, with one copy of each shared helper (same day). The rest are unapproved
-   proposals; ask before starting one.
+   tracker's own settings without camera-motion compensation (same day), one way to read
+   session files, with one copy of each shared helper (same day), and the old tools removed
+   (same day: [what went, and how to get it back](docs/history/project.md#old-tools-retired-2026-12-26)).
+   The rest are unapproved proposals; ask before starting one.
 4. **JetPack 7.** Blocked until `scripts/check_jp7_wheel.ps1` exits 0. Stay on JetPack 6; the
    plan is in [`docs/deployment.md`](docs/deployment.md#jetpack-7-upgrade-plan).
 
@@ -333,7 +339,7 @@ src/streettracker/
 ├── inference/              # YOLO + BotSORT via Ultralytics
 ├── sources/                # RTSP (FFmpeg), file (NVDEC on Orin)
 ├── device/                 # Orin-only: live runtime, snapshotter, dashboard, IR
-├── analysis/               # off-device: ALPR, recolor, vehicles, makemodel
+├── analysis/               # off-device: ALPR, vehicles, people, makemodel
 │   ├── round_trips.py      # out-and-back pairs and their chance control (people and cars)
 │   ├── calibration.py      # resolve_m_per_px: px/s to m/s (people, showcase)
 │   └── track_results.py    # register rows by plate; reads and predictions by track
@@ -426,9 +432,10 @@ What each command makes of a damaged file is pinned in
   drops a submit once `max_concurrent` snaps are in flight, so going track by track would let one
   car's pipeline fire take the slot another car's trigger needed.
 - **Shutdown.** The drain that finalises the active tracks runs on the event loop
-  (`runtime._drain_active`), because a finalise can submit a snapshot. The three end-of-session
-  JSON files are each replaced in one step, `_data.json` last, so a session with a `_data.json`
-  has all three whole and one without is rebuilt by `pull`.
+  (`runtime._drain_active`), not in a worker thread: snaps still landing update the same tracks
+  from callbacks there, and a thread that outlived its time limit would go on adding records. The
+  three end-of-session JSON files are each replaced in one step, `_data.json` last, so a session
+  with a `_data.json` has all three whole and one without is rebuilt by `pull`.
 - **Track class and file prefix.** A track's class is the `argmax` of confidence-weighted votes
   (`BufferedTrack.class_votes`), not the last detection. Its file prefix is locked at finalise
   and snaps saved under another prefix are renamed, so file names always agree with
@@ -479,9 +486,8 @@ the tracked object) and `{prefix}_{id}_main_{N}.jpg` (4K snaps, `N` from 1; a sn
 | `_stationary_vehicles.json` | the CNN commands | the stopped vehicles whose crops were refused: where, when, how many crops and tracks |
 | `_people.json` | `people` | activity per person track |
 
-The output root also holds `cross_session_repeats.json` (`vehicles --across`),
-`showcase_metadata.json` (the showcase's only writable state) and `control_jobs.json` /
-`control_playbooks.json` (panel history).
+The output root also holds `showcase_metadata.json` (the showcase's only writable state) and
+`control_jobs.json` / `control_playbooks.json` (panel history).
 
 `dvsa-apply` writes make and model onto car records only, so harvest rows for vans, buses or
 tracks with no record never reach `_data.json`. That is expected.
@@ -501,7 +507,6 @@ uv run streettracker alpr-colour output/<session>        # plate-colour check on
 uv run streettracker dvsa-label output/<session>         # DVSA make/model harvest (needs configs/dvsa.json; plate gate from configs/alpr.json: conf >= 0.9 by default, or the combined gate)
 uv run streettracker dvsa-apply output/<session>         # fold DVSA make/model onto per-track records
 uv run streettracker vehicles output/<session>           # per-vehicle aggregation (+ DVSA make/model)
-uv run streettracker vehicles output/<a> --across output/<b> ...  # cross-session repeat vehicles
 uv run streettracker people output/<session>             # person activity enrichment (dog walkers / joggers / cyclists)
 uv run streettracker showcase --output-root output       # local website: enriched + recurring cars (http://127.0.0.1:8090/)
 uv run streettracker classify output/<session>           # make, body type and colour in one pass: the files of the next three commands (what enrich runs)
@@ -526,10 +531,10 @@ sees them. Either run from PowerShell / cmd, or prefix with
 
 ## Tests and CI
 
-Tests at HEAD (2026-12-26): **about 2,340 passing on the dev box, on Python 3.10.**
+Tests at HEAD (2026-12-26): **about 2,200 passing on the dev box, on Python 3.10.**
 CI runs them in two jobs: `test` (no torch; the 9 torch-gated classifier modules
 skip there) and `test-torch` (the `test_makemodel` directory, which holds those 9
-modules among its 224 tests, on CPU wheels). CI also
+modules among its 210 tests, on CPU wheels). CI also
 enforces `ruff check`, `ruff format --check`, `mypy` (`[tool.mypy]` in
 `pyproject.toml`) and a complexity limit of 15: the functions already over it
 carry `# noqa: C901` on their definition, so drop the marker when you split one.
@@ -541,15 +546,10 @@ A `tests/conftest.py` autouse fixture points
 the plate-gate config at a per-test path, so a calibrated `configs/alpr.json` on
 the dev box never changes what the tests see.
 
-All subcommands wired: `run`/`batch` go through the asyncio runtime,
-`pull`/`export-engine` ship sessions and build engines,
-`alpr-run`/`alpr-score`/`alpr-label`/`alpr-report` available under the
-`alpr` extra (**`uv sync --extra alpr --extra dev`** — extras are not
-additive, so syncing with only `alpr` *uninstalls* pytest/ruff/mypy),
-`vehicles` runs the
-plate-anchored aggregator. Place the bespoke detector at
-`src/streettracker/analysis/alpr/models/license_plate_detector.pt`
-(gitignored).
+Reading plates (`alpr-run`, `alpr-rescore`) needs the `alpr` extra:
+**`uv sync --extra alpr --extra dev`**. Extras are not additive, so syncing
+with only `alpr` *uninstalls* pytest/ruff/mypy. Stop the showcase and the
+panel before a sync on the dev box: they hold files of its `.venv` open.
 
 ## Showcase website
 
@@ -641,8 +641,8 @@ REAL cars one character apart (`GU65UGK`, a red VW UP, was absorbed by
 vetoed when both spellings have DVSA rows with different
 `primary_colour` groups AND each spelling's own observed colours have
 differing majorities with at least one side matching its register
-(`make_distinct_vehicle_checker` in `vehicles.py`; applies within-
-session, cross-session, and in the showcase pool). One-car OCR-variant
+(`make_distinct_vehicle_checker` in `vehicles.py`; applies within a
+session and in the showcase's pool of all sessions). One-car OCR-variant
 merges are protected by the observed-colour check — both spellings of
 one car see the same colours, even when the misread string resolves to
 some other real vehicle on the register.
@@ -694,6 +694,12 @@ Right deploy order for schema-additive config changes:
 Value changes to existing keys (e.g. Step 11's `t_usable_frac` trim)
 are safe to deploy directly.
 
+**Retiring a key goes the other way round**: take it out of `camera.json`
+first, then deploy the code that no longer knows it. The code that runs
+until then uses its default, so check that the file held that value.
+Backups made before the key went can't be restored as they are
+([the six keys retired so far](docs/deployment.md#per-deploy-files)).
+
 A fresh install on a wiped Orin, what to back up, dev-box disaster recovery and the JetPack 7
 plan are in [`docs/deployment.md`](docs/deployment.md).
 
@@ -704,9 +710,11 @@ refuses a checkpoint that holds plate-shaped strings or paths.
 ## Snap gate (road polygon + axis triggers)
 
 `device/snap_planner.py` decides when to fire the 4K snapshot for each
-tracked vehicle. Live deployment mode is **`RoadGate`**: an
-operator-traced road polygon plus axis triggers. Each trigger fires at
-most once per track; pipeline mode adds continuous in-band fires on top.
+tracked vehicle. It works from the **road gate**, an operator-traced
+road polygon plus axis triggers. Each trigger fires at most once per
+track; pipeline mode adds continuous in-band fires on top. Without a
+`snap_gate` in `camera.json` no vehicle is photographed, and the runtime
+logs a warning as it starts.
 
 ### Reolink resolution gotcha
 
@@ -780,5 +788,5 @@ the live config, edit only what you need, scp back. See [Adjusting the
 snap_gate](docs/snap_gate.md#adjusting-the-snap_gate).
 
 The live geometry table (polygon, triggers, ghost mask), the scene artefacts in `.claude/`, how
-to move a trigger or re-sketch the road, and the planner's modes are in
+to move a trigger or re-sketch the road, and how the planner decides are in
 [`docs/snap_gate.md`](docs/snap_gate.md).

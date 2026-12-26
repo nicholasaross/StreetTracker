@@ -320,8 +320,8 @@ def test_entire_nano_block_optional_via_default_factory() -> None:
 
 
 def test_snap_gate_optional_in_snapshot() -> None:
-    """A snapshot block with no ``snap_gate`` key falls back to legacy
-    peak/decay mode (``None`` means road-gate is not configured)."""
+    """A snapshot block loads without a ``snap_gate``. ``None`` means no
+    snaps of passing vehicles, which the runtime warns about."""
     data = _full_minimal()
     assert "snap_gate" not in data["snapshot"]  # sanity
     cfg = StreetTrackerConfig.from_dict(data)
@@ -516,7 +516,6 @@ def _full_minimal() -> dict:
         "snapshot": {
             "enabled": True,
             "area_threshold_frac": 0.05,
-            "max_snaps_per_track": 3,
             "min_sharpness": 0.0,
             "post_fire_cooldown_frames": 30,
             "max_concurrent": 2,
