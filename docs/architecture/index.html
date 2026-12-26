@@ -302,9 +302,9 @@ dialog::backdrop { background: rgba(5,7,10,.66); }
     <p class="sub">One camera on a residential street, a Jetson Orin Nano that detects and tracks everything passing, and a Windows dev box that reads plates, looks them up with the DVSA, trains UK make, colour and body-type classifiers, and serves two local websites. Every component below has a plate-style ID you can quote, and each one opens a pop-up with its metrics, files and photos.</p>
     <div class="meta">
       <span><b>As of</b> 2026-10-26</span>
-      <span><b>Updated since</b> HW-2, HW-3, RT-1, RT-2, RT-3, RT-5, EN, EN-6, EN-8, ST-2, ST-4, WEB-3, WEB-4, EXT-1 (last 2026-12-26)</span>
+      <span><b>Updated since</b> HW-2, HW-3, RT-1, RT-2, RT-3, RT-5, EN, EN-6, EN-8, ST-2, ST-4, WEB-2, WEB-3, WEB-4, EXT-1 (last 2026-12-26)</span>
       <span><b>Data</b> 2026-05-24 → 2026-10-04 (figures from 5 Oct)</span>
-      <span><b>Code</b> main @ f888e37 · Orin @ f888e37 (2026-12-26)</span>
+      <span><b>Code</b> main @ 79ad435 · Orin @ f888e37 (2026-12-26)</span>
       <span><b>Repo</b> nicholasaross/StreetTracker</span>
     </div>
   </div>
@@ -930,10 +930,10 @@ const N = {
   html: '<p>Its template is loaded when the service starts, so changes appear only after the next session roll.</p>',
   files: ['src/streettracker/device/dashboard.py', 'src/streettracker/common/summary.py'], rel: ['rt-summary', 'hw-orin'] },
 'web-showcase': { pid: 'WEB-2', kind: 'Web app · dev box', title: 'Showcase (:8090)',
-  imgs: [[A + 'site_gallery.webp', 'Gallery of identified cars with resident / visitor badges. Plates and tags blocked out.'], [A + 'site_car.webp', 'One car\'s page: hero 4K still, all sightings, DVSA details. Thumbnails softened, plates pixelated.'], [A + 'site_stats.webp', '/stats: journeys by day, weekday × hour heatmap, speeds, makes vs UK fleet, colours, body types.'], [A + 'site_people.webp', '/people: walks, kinds, recurring patterns, heatmap.'], [A + 'site_schedule.webp', '/schedule: inferred YMCA arrival waves.']],
+  imgs: [[A + 'site_gallery.webp', 'Gallery of identified cars with resident / visitor badges, as it looked on 5 Oct 2026. Plates and tags blocked out.'], [A + 'site_car.webp', 'One car\'s page: hero 4K still, all sightings, DVSA details. Thumbnails softened, plates pixelated.'], [A + 'site_stats.webp', '/stats: journeys by day, weekday × hour heatmap, speeds, makes vs UK fleet, colours, body types.'], [A + 'site_people.webp', '/people: walks, kinds, recurring patterns, heatmap.'], [A + 'site_schedule.webp', '/schedule: inferred YMCA arrival waves.']],
   lead: 'Browses the enriched, plate-identified cars across every session, plus traffic, people and schedule statistics.',
-  specs: sp([['Routes', '<code>/</code> · <code>/car/{plate}</code> · <code>/stats</code> · <code>/people</code> · <code>/schedule</code> · <code>/api/cars</code> · <code>/api/stats</code> · <code>PUT /api/cars/{plate}/metadata</code> · <code>POST /api/refresh</code>'], ['Data', 'rebuilt live from session sidecars; only writes <code>showcase_metadata.json</code>'], ['Access', 'binds 127.0.0.1 by default; images through a <code>.jpg</code>-only route'], ['Hosting', 'Scheduled Task <code>StreetTrackerShowcase</code>; cold start 65–90 s']]),
-  html: '<p>Code changes need a service restart; <code>/api/refresh</code> only re-aggregates data.</p>',
+  specs: sp([['Routes', '<code>/</code> · <code>/car/{plate}</code> · <code>/stats</code> · <code>/people</code> · <code>/schedule</code> · <code>/api/cars</code> · <code>/api/stats</code> · <code>PUT /api/cars/{plate}/metadata</code> · <code>POST /api/refresh</code>'], ['Data', 'read from the session sidecars and kept per session; only writes <code>showcase_metadata.json</code>'], ['Refresh', '2–3 s: reads only the sessions that changed'], ['Access', 'binds 127.0.0.1 by default; images through a <code>.jpg</code>-only route'], ['Hosting', 'Scheduled Task <code>StreetTrackerShowcase</code>; answers about 30 s after a start']]),
+  html: '<p>The gallery page holds a row of data for every car and draws the cards 100 at a time as it is scrolled. Search, filters and favourites work on the rows, so they also find cars that have no card yet.</p><p>What was read of a session is kept until something it depends on changes: its files, the plate gate, or how often other sessions read the same plates. A start reads every session.</p><p>A code change needs a service restart. Stop the service before the <code>git pull</code>, because a running site uses changed pages at once.</p>',
   files: ['src/streettracker/web/server.py', 'src/streettracker/web/aggregate.py', 'src/streettracker/web/stats.py', 'src/streettracker/web/classify.py'], rel: ['en-vehicles', 'en-classify', 'en-people'] },
 'web-control': { pid: 'WEB-3', kind: 'Web app · dev box', title: 'Operator control panel (:8095)',
   imgs: [[A + 'site_control.webp', 'Dashboard: Orin status and pull estimate, production model and corpus, recommendations, playbooks, jobs.'], [A + 'site_training.webp', '/training during a B6 run (July 2026 capture from docs/assets).']],
