@@ -1,40 +1,45 @@
 # Architecture artifact
 
-`index.html` is the source of the **StreetTracker Architecture** page, published as a private
-claude.ai artifact: <https://claude.ai/artifact/KKtkUTiBnJhmNfNCxi86Ry>. It covers the
-hardware, the live Orin pipeline, offline enrichment, the training loop, storage and the four
-web apps. Every component has a plate-style discussion ID (`HW-1`, `RT-6`, `EN-5` …), and
-`#<id>` links (e.g. `#rt-snap`) open its pop-up.
+`index.html` is the source of the **StreetTracker Architecture** page on claude.ai:
+<https://claude.ai/artifact/KKtkUTiBnJhmNfNCxi86Ry>. **The page is public: anyone with the link can
+open it.** It covers the hardware, the live Orin pipeline, offline enrichment, the training loop,
+storage and the four web apps. Every component has a plate-style discussion ID (`HW-1`, `RT-6`,
+`EN-5` …), and `#<id>` links (e.g. `#rt-snap`) open its pop-up.
 
-The architecture is as of **2026-10-26** (PRs up to #140); the figures are as of **2026-10-05**
-(data 2026-05-24 → 2026-10-04). Update them when a component changes. Since then only `EN-8` has
-been brought up to date (2026-11-14, the stationary-vehicle guard of PR #156; published as
-version 4), and the `EN-6` / `EXT-1` DVSA coverage lines corrected: the MOT history API returns
-new cars too, and its 404s are mostly misreads (2026-12-07, PR #166; published as version 6, which
-also added the page's `claude:search` meta tag). `HW-2`, `WEB-3` and the `SessionMeta` list in
-`ST-2` were updated on 2026-12-25 for the Orin's clock lock, `EN` and `EN-8` the same day
-for the one-pass `classify`, `RT-1` and the `SessionMeta` list on 2026-12-26 for the frame
-queue and the frame times, and `RT-3`, `RT-5`, `ST-2`, `ST-4` and the software table the same day for
-the tracker's settings, the count that numbers the stills and the old tools that were removed. That is
-**not published yet**.
+The page describes the system as of **2026-10-26** (PRs up to #140), and its figures are from
+**2026-10-05** (data 2026-05-24 → 2026-10-04). The components named after "Updated since" at its top
+are newer. When a component changes, update it and that list.
+
+| Published | What changed |
+| --- | --- |
+| version 4, 2026-11-14 | `EN-8`: the stationary-vehicle guard (PR #156) |
+| version 5, 2026-11-15 | `EN-8`, `WEB-3`: the guard playbook (PR #160) |
+| version 6, 2026-12-07 | `EN-6`, `EXT-1`: the MOT history API returns new cars too, and its 404s are mostly misreads (PR #166). The page's `claude:search` meta tag |
+| version 7, 2026-12-26 | `HW-2`, `WEB-3`: the clock lock. `EN`, `EN-8`: the one-pass `classify`. `RT-1`, `ST-2`: the frame queue and the frame times. `RT-3`: the tracker's settings. `RT-5`: the count that numbers the stills. `ST-4` and the software table: the old tools that were removed |
+| version 8, 2026-12-26 | the lines that still spoke of October as now: the top of the page, `HW-3`, `RT-1`, `RT-2`, `WEB-4`, the metrics and the test count in the software table |
 
 ## Files
 
 | Path | What |
 | --- | --- |
-| `index.html` | Artifact source. No `<!doctype>`/`<head>`: the publisher adds the skeleton. |
+| `index.html` | Artifact source. No `<!doctype>`/`<head>`: `.claude/arch_check.py` adds them. |
 | `assets/site_*.webp` | Redacted screenshots of the showcase, control panel and Orin dashboard (`*_th` = card thumbnails). `site_training.webp` is the July capture from `docs/assets/`. |
 | `assets/scene_overlay.jpg`, `track_snaps.jpg`, `sample_hq.jpg`, `plate_masked.png` | Pipeline samples from track 2676 of `session_20261001_190826`. |
 | `assets/hw_*.jpg` | Hardware photos (credits below). |
 
 ## Republish
 
-From Claude Code, publish `docs/architecture/index.html` to the existing URL with every
-`assets/*` file in `files` (root `docs/architecture`). Read the artifact first if this session
-hasn't published it.
+From Claude Code, run `.claude/arch_check.py`, then publish the file it writes,
+`.claude/arch_work/page/index.html`, as the `index.html` of the existing page, with any file of
+`assets/` that changed. Read the published page first if this session hasn't published it, and
+compare it with the source it was made from, so that nobody's edit is lost.
 
+- **Nothing goes on the page that couldn't go into this public repo.** Only the operator can change
+  who can open it, from the page's share menu. Check it (`read` in `get_artifact`) before publishing.
 - **A text-only change needs only the page.** Files left out of `files` stay as published, so
-  publish `index.html` alone and leave the images untouched.
+  leave the images untouched.
+- **Publish the file the check writes, not the source.** The tool serves a file as it is, and the
+  source lacks the outer shell (`<!doctype html>`, `<head>` …) that the published page has.
 - **Run `.claude/arch_check.py` first, every time.** The component texts are single-quoted
   JavaScript strings, so an apostrophe must be written `\'`. One bare apostrophe stops the whole
   script, and the page then shows no cards, map chips or pop-ups. The check must end with

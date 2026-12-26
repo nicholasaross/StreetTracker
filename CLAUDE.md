@@ -2,10 +2,10 @@
 
 Guidance for Claude Code when working in StreetTracker.
 
-**System map (2026-10-26): [`docs/architecture/`](docs/architecture/README.md)**, published
-as a private artifact. It is a one-page architecture of the hardware, the live pipeline,
-enrichment, training, storage and sites, and gives every component a discussion ID (`RT-6`,
-`EN-5` …). Update and republish it when a component changes; the README says how.
+**System map: [`docs/architecture/`](docs/architecture/README.md)**, published on claude.ai as a
+public page (anyone with the link can open it). It is a one-page architecture of the hardware, the
+live pipeline, enrichment, training, storage and sites, and gives every component a discussion ID
+(`RT-6`, `EN-5` …). Update and republish it when a component changes; the README says how.
 
 ## How this file is organised
 

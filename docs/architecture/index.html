@@ -302,8 +302,9 @@ dialog::backdrop { background: rgba(5,7,10,.66); }
     <p class="sub">One camera on a residential street, a Jetson Orin Nano that detects and tracks everything passing, and a Windows dev box that reads plates, looks them up with the DVSA, trains UK make, colour and body-type classifiers, and serves two local websites. Every component below has a plate-style ID you can quote, and each one opens a pop-up with its metrics, files and photos.</p>
     <div class="meta">
       <span><b>As of</b> 2026-10-26</span>
+      <span><b>Updated since</b> HW-2, HW-3, RT-1, RT-2, RT-3, RT-5, EN, EN-6, EN-8, ST-2, ST-4, WEB-3, WEB-4, EXT-1 (last 2026-12-26)</span>
       <span><b>Data</b> 2026-05-24 → 2026-10-04 (figures from 5 Oct)</span>
-      <span><b>Code</b> main @ ae433ed · Orin @ 6707789</span>
+      <span><b>Code</b> main @ f888e37 · Orin @ f888e37 (2026-12-26)</span>
       <span><b>Repo</b> nicholasaross/StreetTracker</span>
     </div>
   </div>
@@ -728,8 +729,8 @@ const N = {
 'hw-nvme': { pid: 'HW-3', kind: 'Hardware · storage', title: '1 TB NVMe on the Orin',
   imgs: [[A + 'hw_nvme.jpg', 'Representative M.2 2280 NVMe drive. User5515, CC0, Wikimedia Commons. The installed drive reports as a Lexar 1 TB.', 'white']],
   lead: 'Holds the OS, the venv, the engine and the live output folder. The runtime prunes 4K stills older than 7 days; everything else stays.',
-  specs: sp([['Drive', 'Lexar 1 TB NVMe (<code>lsblk</code>)'], ['Filesystem', '937 GB · 88 GB used (10 %)'], ['output/', '59 GB'], ['Prune', '<code>keep_days 7</code>, hourly, by file mtime, inside the live runtime'], ['On device now', 'live 4,734 stills (5.9 d left) · 1 Oct 9,049 (3.3 d) · 30 Sep 4,461 (2.4 d) · 24 Sep expired']]),
-  html: `<div class="callout bad">Deadline: <code>session_20261001_190826</code>'s first stills age out around 8 Oct. It is already pulled; the live session is not, and will start losing stills about 11 Oct.</div>`,
+  specs: sp([['Drive', 'Lexar 1 TB NVMe (<code>lsblk</code>)'], ['Filesystem', '937 GB · 88 GB used (10 %)'], ['output/', '59 GB'], ['Prune', '<code>keep_days 7</code>, hourly, by file mtime, inside the live runtime'], ['On the drive, 5 Oct', 'live 4,734 stills (5.9 d left) · 1 Oct 9,049 (3.3 d) · 30 Sep 4,461 (2.4 d) · 24 Sep expired']]),
+  html: `<div class="callout bad">Deadline: each still is deleted 7 days after it was taken, so a session has to be pulled within a week of its start.</div>`,
   io: { in: ['<span class="pid">RT-6</span> stills, <span class="pid">RT-7</span> records'], out: ['<span class="pid">EN-1</span> pull'] },
   files: ['~/streettracker/output/session_*'], rel: ['st-orin', 'rt-prune', 'en-pull'] },
 
@@ -745,12 +746,12 @@ const N = {
 
 /* ---------------- runtime ---------------- */
 'rt-source': { pid: 'RT-1', kind: 'Runtime · input', title: 'Frame source', lead: 'Reads the camera sub-stream and hands frames to the async loop.',
-  specs: sp([['Stream', 'H.264 896 × 512 sub-stream over RTSP/TCP'], ['Library', 'OpenCV <code>cv2.CAP_FFMPEG</code>, <code>rtsp_transport;tcp</code>'], ['Threading', 'reader thread → <code>asyncio.Queue</code>'], ['While the tracker is busy', 'a live camera: only the newest frame is kept · a video file: its reader waits, so no frame is lost'], ['Rate', '2,152,813 frames in 62.7 h → ≈9.5 fps'], ['File input', 'MP4 on Orin uses GStreamer <code>nvv4l2decoder</code> (NVDEC)']]),
+  specs: sp([['Stream', 'H.264 896 × 512 sub-stream over RTSP/TCP'], ['Library', 'OpenCV <code>cv2.CAP_FFMPEG</code>, <code>rtsp_transport;tcp</code>'], ['Threading', 'reader thread → <code>asyncio.Queue</code>'], ['While the tracker is busy', 'a live camera: only the newest frame is kept · a video file: its reader waits, so no frame is lost'], ['Rate', '≈9.9 fps since the clocks were locked on 25 Dec · ≈9.5 fps on 1 Oct (2,152,813 frames in 62.7 h)'], ['File input', 'MP4 on Orin uses GStreamer <code>nvv4l2decoder</code> (NVDEC)']]),
   html: '<p>GStreamer stalls on Reolink keyframes for live RTSP, so live input is FFmpeg-only. The config loader falls back to matching <code>stream.quality</code> when a NanoTracker-era stream name doesn\'t match.</p>',
   files: ['src/streettracker/sources/rtsp.py', 'src/streettracker/sources/file.py', 'src/streettracker/cli/run.py'], rel: ['hw-camera', 'rt-detect'] },
 'rt-detect': { pid: 'RT-2', kind: 'Runtime · detection', title: 'YOLOv8m on TensorRT',
   lead: 'Ultralytics loads the on-device engine and runs detection with integrated tracking each frame.',
-  specs: sp([['Model', 'YOLOv8m (COCO), FP16 TensorRT engine, input 640'], ['Classes live', 'person, bicycle, car, motorcycle, bus, truck, dog <code>[0,1,2,3,5,7,16]</code>'], ['Export', '<code>export-engine</code>: .pt → ONNX (onnxslim) → .engine, validated with onnxruntime'], ['Latency', '97.9 ms avg (1 Oct session) · 106 ms (live, 5 Oct)'], ['Live session so far', '636 cars · 607 persons · 76 bicycles · 34 dogs · 21 motorcycles · 17 trucks · 1 bus']]),
+  specs: sp([['Model', 'YOLOv8m (COCO), FP16 TensorRT engine, input 640'], ['Classes live', 'person, bicycle, car, motorcycle, bus, truck, dog <code>[0,1,2,3,5,7,16]</code>'], ['Export', '<code>export-engine</code>: .pt → ONNX (onnxslim) → .engine, validated with onnxruntime'], ['Latency', 'with tracking, 31 ms a frame since 26 Dec · 59 ms with motion compensation · 97.9 ms with the clocks free (1 Oct session)'], ['Live session on 5 Oct', '636 cars · 607 persons · 76 bicycles · 34 dogs · 21 motorcycles · 17 trucks · 1 bus']]),
   html: '<p>Engines aren\'t portable across GPU architectures; the config validator fails fast with a JSON-path error if <code>engine_path</code> is missing. The same YOLOv8m runs offline at 1920 px as the vehicle locator (<span class="pid">EN-8</span>).</p>',
   files: ['src/streettracker/inference/ultralytics_runner.py', 'src/streettracker/cli/export_engine.py', 'yolov8m.engine'], rel: ['rt-track', 'en-cnn', 'hw-orin'] },
 'rt-track': { pid: 'RT-3', kind: 'Runtime · tracking', title: 'BotSORT + class voting',
@@ -943,7 +944,7 @@ const N = {
 'web-triage': { pid: 'WEB-4', kind: 'Web app · ad hoc', title: 'Failure triage site (:8091)',
   lead: 'A one-file labelling site used to sort 99 failed R→L stills into causes. 96 % turned out to be snap latency.',
   specs: sp([['Script', '<code>.claude/triage_rl.py --select</code>, then serve'], ['Labels', '<code>.claude/triage/labels.json</code>'], ['Status', 'not running; no screenshot (it shows raw plates)']]),
-  html: '<p>Next planned use: the E1.2 audit set, a stratified sample to check whether gated plates belong to the tracked car.</p>', rel: ['dec-rlcap', 'en-gate'] },
+  html: '<p>The E1.2 audit set has a labelling page of its own (<code>.claude/audit_e12.py</code>, :8093): a stratified sample to check whether gated plates belong to the tracked car.</p>', rel: ['dec-rlcap', 'en-gate'] },
 
 /* ---------------- decisions as modals ---------------- */
 'dec-rlcap': { pid: 'DEC', kind: 'Decision record', title: 'The R→L "camera-geometry cap" was a cropping bug',
@@ -971,8 +972,8 @@ const HW = [
   ['hw-devbox', A + 'hw_devbox.jpg', 'contain', 'i7-12700KF · 32 GB · RTX 3080 10 GB'],
 ];
 const RT = [
-  ['rt-source', 'H.264 896×512 over RTSP/TCP', '≈9.5 fps'],
-  ['rt-detect', 'YOLOv8m FP16 engine, 7 classes', '98–106 ms / frame'],
+  ['rt-source', 'H.264 896×512 over RTSP/TCP', '≈9.9 fps'],
+  ['rt-detect', 'YOLOv8m FP16 engine, 7 classes', '≈31 ms / frame'],
   ['rt-track', 'BotSORT, confidence-weighted class votes', 'buffer 30 frames'],
   ['rt-attr', 'direction, speed, lane, entry/exit, guardrail', 'avg 7.7 mph'],
   ['rt-planner', 'road polygon, bands, triggers, 400 ms pipeline', '8,529 fires / 62.7 h'],
@@ -1049,11 +1050,11 @@ const KPI = [
 
 /* metrics panels -------------------------------------------------------- */
 const MX = [
-  { t: 'Capture, last closed session', n: 'session_20261001_190826 · 62.7 h', rows: [['Frames', '2,152,813'], ['Pipeline rate', '9.53 fps'], ['Avg inference', '97.9 ms'], ['4K requests', '9,936 · 0 failed'], ['Dropped (slots busy)', '2,059'], ['Latency p50 / p90 / p99', '640 / 914 / 1,207 ms'], ['Pipeline fires · throttled', '8,529 · 17,108'], ['Hit the 15-snap cap', '591 tracks'], ['Stills per track', 'mean 1.9 · p90 5 · max 18']], link: 'rt-snap' },
-  { t: 'Plate reading', n: 'per car, canonical UK shape', rows: [['Net per car', '68.3 %'], ['R→L / L→R', '69.7 % / 66.8 %'], ['Before fullframe crops', '~45 % net, R→L ~9–17 %'], ['Day vs dusk/dark', '74.7 % vs 45.4 %'], ['Colour contradicts direction', '2.5 % of gated best reads'], ['DVSA-labelled car journeys', '41.8 % (from 35.9 %)']], link: 'en-alpr' },
+  { t: 'Capture, one session in October', n: 'session_20261001_190826 · 62.7 h', rows: [['Frames', '2,152,813'], ['Pipeline rate', '9.53 fps'], ['Avg inference', '97.9 ms'], ['4K requests', '9,936 · 0 failed'], ['Dropped (slots busy)', '2,059'], ['Latency p50 / p90 / p99', '640 / 914 / 1,207 ms'], ['Pipeline fires · throttled', '8,529 · 17,108'], ['Hit the 15-snap cap', '591 tracks'], ['Stills per track', 'mean 1.9 · p90 5 · max 18']], link: 'rt-snap' },
+  { t: 'Plate reading', n: 'per car, canonical UK shape', rows: [['Net per car', '68.3 %'], ['R→L / L→R', '69.7 % / 66.8 %'], ['Before fullframe crops', '~45 % net, R→L ~9–17 %'], ['Sun above 30° · below 3°', '67 % · under 2 %'], ['Colour contradicts direction', '2.5 % of gated best reads'], ['DVSA-labelled car journeys', '41.8 % (from 35.9 %)']], link: 'en-alpr' },
   { t: 'Coverage', n: 'how much of the street gets captured', rows: [['Cars with ≥ 1 still', '98 % (2026-05 soaks)'], ['Coverage soak: cars / persons', '94.4 % / 66.7 %'], ['Person appearances dropped at finalize', '~36–45 % (known gap)'], ['Nights 21–05 h', '0–7 cars/h, quiet not missed']], link: 'rt-finalize' },
   { t: 'Traffic', n: 'showcase /stats, 134 days', rows: [['Journeys', '94,498'], ['Per day', '705.2'], ['Direction split', '51 % L→R · 49 % R→L'], ['Busiest hour', '10:00 (9,865)'], ['Peak quarter', '10:15 (3,500)'], ['Average speed', '7.7 mph (L→R 7.5 · R→L 7.9)']], link: 'web-showcase' },
-  { t: 'Operations', n: 'control panel history', rows: [['platecheck, all sessions', '197 steps · 24 min'], ['enrich, one 62.7 h session', '8 steps · 56 min'], ['rescore, all sessions', '185 steps · 108 min'], ['Make retrain (B6, batch 6)', '≈100 min per epoch'], ['Pull rate', '≈25 MB/s']], link: 'web-control' },
+  { t: 'Operations', n: 'control panel history', rows: [['platecheck, all sessions', '197 steps · 24 min'], ['enrich, 8,083 stills', '60 min → ≈25 min since 25 Dec'], ['rescore, all sessions', '185 steps · 108 min'], ['Make retrain (B6, batch 6)', '≈100 min per epoch'], ['Pull rate', '≈25 MB/s']], link: 'web-control' },
 ];
 
 /* decisions ------------------------------------------------------------ */
@@ -1114,7 +1115,7 @@ const TECH = [
   ['Data & web', 'requests', '2.34.2', 'DVSA API client', ['en-dvsa']],
   ['Data & web', 'JSON / JSON Lines', '—', 'every session artifact; fsync event log', ['st-output', 'rt-finalize']],
   ['Data & web', 'Dependency-free SVG', '—', 'all charts on the sites', ['web-showcase']],
-  ['Tooling', 'pytest + pytest-asyncio', '9.0.3 · 1.3.0', '1,101 tests, asyncio_mode=auto', ['st-github']],
+  ['Tooling', 'pytest + pytest-asyncio', '9.0.3 · 1.3.0', 'the test suite; asyncio_mode=auto', ['st-github']],
   ['Tooling', 'ruff · mypy', '0.15.13 · 2.1.0', 'lint, format, type-check', ['st-github']],
   ['Tooling', 'hatchling', '—', 'wheel build backend', ['st-github']],
   ['Tooling', 'OpenSSH / scp', '—', 'pull, roll, Orin status', ['en-pull', 'web-control']],
