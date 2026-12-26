@@ -59,6 +59,7 @@ import aiohttp
 
 from streettracker.common.fileio import atomic_write_json
 from streettracker.common.recover import not_finalised_reason
+from streettracker.common.session_files import SessionFiles
 from streettracker.control import history, introspect, orin, prompts
 from streettracker.control.jobs import JobRunner, JobSpec
 
@@ -723,7 +724,19 @@ def sessions_with_alpr(output_root: Path) -> list[Path]:
     return [
         d
         for d in introspect.discover_session_dirs(output_root)
-        if (d / f"{d.name}_alpr.json").is_file() and not_finalised_reason(d) is None
+        if SessionFiles(d).alpr.is_file() and not_finalised_reason(d) is None
+    ]
+
+
+def _register_steps(session_dir: Path) -> list[Step]:
+    """Carry a session's plate reads through to its cars: look the plates up in
+    the register, put make and model on the track records, rebuild the list of
+    vehicles."""
+    name, arg = session_dir.name, str(session_dir)
+    return [
+        Step(f"DVSA lookup: {name}", job=JobSpec("dvsa-label", [arg])),
+        Step(f"Apply DVSA labels: {name}", job=JobSpec("dvsa-apply", [arg])),
+        Step(f"Per-vehicle aggregation: {name}", job=JobSpec("vehicles", [arg])),
     ]
 
 
@@ -751,12 +764,9 @@ def rescore_steps(ctx: PlaybookContext) -> list[Step]:
         raise ValueError("nothing to re-score: every session already has the corrected confidence")
     steps: list[Step] = []
     for d in sessions:
-        sd = str(d)
         steps += [
-            Step(f"Re-score plate confidence: {d.name}", job=JobSpec("alpr-rescore", [sd])),
-            Step(f"DVSA lookup: {d.name}", job=JobSpec("dvsa-label", [sd])),
-            Step(f"Apply DVSA labels: {d.name}", job=JobSpec("dvsa-apply", [sd])),
-            Step(f"Per-vehicle aggregation: {d.name}", job=JobSpec("vehicles", [sd])),
+            Step(f"Re-score plate confidence: {d.name}", job=JobSpec("alpr-rescore", [str(d)])),
+            *_register_steps(d),
         ]
 
     async def refresh() -> StepResult:
@@ -791,14 +801,7 @@ def relabel_steps(ctx: PlaybookContext) -> list[Step]:
             "nothing to relabel: no session has the corrected plate confidence yet "
             "(run the rescore playbook first)"
         )
-    steps: list[Step] = []
-    for d in sessions:
-        sd = str(d)
-        steps += [
-            Step(f"DVSA lookup: {d.name}", job=JobSpec("dvsa-label", [sd])),
-            Step(f"Apply DVSA labels: {d.name}", job=JobSpec("dvsa-apply", [sd])),
-            Step(f"Per-vehicle aggregation: {d.name}", job=JobSpec("vehicles", [sd])),
-        ]
+    steps = [step for d in sessions for step in _register_steps(d)]
 
     async def refresh() -> StepResult:
         return await refresh_showcase(ctx.showcase_url)
@@ -823,13 +826,7 @@ def platecheck_steps(ctx: PlaybookContext) -> list[Step]:
         Step(f"Plate-colour check: {d.name}", job=JobSpec("alpr-colour", [str(d)]))
         for d in sessions
     ]
-    for d in sessions:
-        sd = str(d)
-        steps += [
-            Step(f"DVSA lookup: {d.name}", job=JobSpec("dvsa-label", [sd])),
-            Step(f"Apply DVSA labels: {d.name}", job=JobSpec("dvsa-apply", [sd])),
-            Step(f"Per-vehicle aggregation: {d.name}", job=JobSpec("vehicles", [sd])),
-        ]
+    steps += [step for d in sessions for step in _register_steps(d)]
 
     async def refresh() -> StepResult:
         return await refresh_showcase(ctx.showcase_url)
