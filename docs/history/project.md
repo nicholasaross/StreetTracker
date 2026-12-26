@@ -1155,10 +1155,17 @@ no further down than the second hundred, in Chrome and in Edge.
 | a refresh against a rebuild from nothing | the real sessions: a long one taken away, and back; every fourth taken away; two other plate gates, and the real one again | the same each time |
 | the two sites side by side | 10,016 addresses: every car's page and answer, `/stats`, `/people`, `/schedule`, 600 pictures | the same, but for the Refresh button's tooltip |
 | the two galleries in a browser | the text, links, badges and pictures of all 7,546 cards; 784 searches under the filters; stars; scrolling to the end; Back and Reload; at both widths | the same |
-| the tests, with the new code broken in 41 ways | | each one caught |
+| the tests, with the new code broken in 44 ways | | each one caught |
 
 **What changes in use.** The browser's own Find (Ctrl+F) sees only the cards drawn so far. The search box covers
 every car.
+
+**One size for every picture**, added after the comparison above, so the cards no longer look exactly as before.
+The pictures were meant to be 16:10, but the box grew with any taller photo: on 823 of the first 900 cards, each
+by its own amount. One square photo stretched its card and left a gap under the rest of the row. The box is now
+4:3 whatever the photo. Most photos are close to that shape, so it hides 12 % of a photo on average, where 16:10
+would hide 20 %. On a desktop a card is now 278 pixels high, and 22 more for each further line its name needs,
+where it was anything from 265 to 501. The rail of regulars is 292 pixels high where it was 482.
 
 **Left alone.** Folding the spellings of a plate together across all sessions takes 0.8 s of a refresh.
 rapidfuzz can do it on all cores in 0.1 s with the same answers, but that way is slower for the small groups

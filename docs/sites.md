@@ -68,7 +68,8 @@ uv run streettracker showcase --output-root output   # http://127.0.0.1:8090/
   regulars does the same sideways. Search, filters and favourites work
   on the rows, so they cover every car, drawn or not. The browser's own Find
   (Ctrl+F) sees only the cards drawn so far. Reload and Back return to the same
-  place, because the page remembers how many cards it had.
+  place, because the page remembers how many cards it had. Every picture has the
+  same 4:3 box, and a photo of another shape is cropped to fill it.
 - **`POST /api/refresh` reads only what changed** (2026-12-26). It takes about
   2 s with nothing new and 3 s with a new week-long session, against about 20 s
   before. The first build after a start still reads every session (about 30 s),

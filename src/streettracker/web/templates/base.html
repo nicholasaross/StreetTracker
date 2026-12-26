@@ -74,7 +74,9 @@
       transition: transform .08s ease, border-color .08s ease;
     }
     .card:hover { transform: translateY(-2px); border-color: var(--accent); }
-    .card .thumb { aspect-ratio: 16/10; background: #000 center/cover no-repeat; display: block; }
+    /* One size for every picture. Without min-height the box grows to the height of a
+       taller photo, and the whole row with it. Most photos are close to 4:3. */
+    .card .thumb { aspect-ratio: 4/3; min-height: 0; background: #000 center/cover no-repeat; display: block; }
     .card .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
     .card .body { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 4px; }
     .plate {

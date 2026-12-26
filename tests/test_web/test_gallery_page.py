@@ -23,7 +23,9 @@ from typing import Any
 import pytest
 from aiohttp import ClientSession, ClientWebSocketResponse
 from aiohttp.test_utils import TestClient, TestServer
+from PIL import Image
 
+from streettracker.common.session_files import SessionFiles
 from streettracker.web import server
 from streettracker.web.aggregate import ShowcaseCar
 
@@ -89,6 +91,9 @@ class _Page:
         return await self.js(plates)
 
 
+SESSION = "session_20260601_080000"
+
+
 def _car(n: int) -> ShowcaseCar:
     """Car ``n`` of 250, in the gallery's order: 120 regulars, then the rest.
     The residents are the last 50, so none has a card at first."""
@@ -109,7 +114,7 @@ def _car(n: int) -> ShowcaseCar:
         kind="different-day" if regular else "one-off",
         first_seen="",
         last_seen="",
-        thumb=f"/images/session_20260601_080000/vehicle_{n}.jpg" if regular else None,
+        thumb=f"/images/{SESSION}/vehicle_{n}.jpg" if regular else None,
         classification="resident" if n >= 200 else buckets[n % 4],
         classification_certainty="high",
     )
@@ -117,11 +122,17 @@ def _car(n: int) -> ShowcaseCar:
 
 CARS = [_car(n) for n in range(250)]
 PLATES = [car.plate for car in CARS]
+PHOTOS = [(60, 140), (100, 100), (150, 50)]  # of the first cars; the others' are missing
 
 
 @pytest.fixture
 async def site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[TestClient]:
     monkeypatch.setattr(server, "build_showcase", lambda *_args, **_kwargs: CARS)
+    session = SessionFiles(tmp_path / SESSION)
+    session.session_dir.mkdir()
+    session.data.write_text("[]")  # the site serves pictures of sessions only
+    for n, size in enumerate(PHOTOS):
+        Image.new("RGB", size).save(session.session_dir / f"vehicle_{n}.jpg")
     async with TestClient(TestServer(server.build_app(tmp_path))) as client:
         tags = {
             PLATES[0]: {"owner": "</script><b>Sam</b>"},
@@ -251,6 +262,21 @@ async def test_a_card_shows_its_car(page: _Page) -> None:
         "unidentified make",
         "colour ? · 1 sighting",
     ]
+
+
+async def test_every_picture_has_the_same_size(page: _Page) -> None:
+    """A tall photo used to stretch its card, and with it the whole row."""
+    loaded = "[...document.querySelectorAll('#grid img')].filter(img => img.naturalWidth).length"
+    await page.until(f"{loaded} === {len(PHOTOS)}")
+    size = "(({width, height}) => [Math.round(width), Math.round(height)])"
+    sizes = (
+        f"[...document.querySelectorAll('#grid %s')].map(e => {size}(e.getBoundingClientRect()))"
+    )
+    boxes = await page.js(sizes % ".thumb")
+    width, height = boxes[0]
+    assert boxes == [[width, height]] * 100
+    assert height == pytest.approx(width * 3 / 4, abs=1)
+    assert (await page.js(sizes % "img"))[: len(PHOTOS)] == boxes[: len(PHOTOS)]  # and fills it
 
 
 async def test_a_star_is_saved_and_shows_on_both_cards_of_a_car(
