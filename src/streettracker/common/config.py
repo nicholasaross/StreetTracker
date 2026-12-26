@@ -124,11 +124,13 @@ class InferenceConfig:
 
 @dataclass(frozen=True, slots=True)
 class TrackingConfig:
-    """BotSORT-side tuning. ``iou_match_threshold`` and ``max_misses``
-    are kept for parity with NanoTracker's hand-rolled tracker config
-    but BotSORT (via Ultralytics) reads its own parameters from a yaml;
-    these values are exposed so the operator can still hand-tune from
-    one place.
+    """What happens to a track once BotSORT has made it.
+
+    BotSORT's own settings are not here: they are in
+    ``inference/botsort.yaml``, which travels with the code.
+    ``max_misses`` is how many frames a track may go unseen before the
+    runtime finalises it. ``iou_match_threshold`` belonged to NanoTracker's
+    tracker and is read by nothing; it stays so that existing configs load.
 
     ``by_class`` overrides the finalize minima per detection class, keyed
     by COCO class id as a string (``"0"`` = person) or by class name

@@ -1,0 +1,29 @@
+# The tracker's settings (BotSORT), read by UltralyticsTracker.
+#
+# These are the values of the file with this name inside the Ultralytics package
+# (8.4.51), which the tracker used until 2026-12, with one change: gmc_method.
+# They are kept here so that an upgrade of the package can't change the tracks
+# unnoticed. tests/test_inference/test_ultralytics_runner.py compares the two files.
+
+tracker_type: botsort
+
+# The detector reports nothing below inference.conf_threshold in camera.json (0.30),
+# so the first three do nothing until they are set above that.
+track_high_thresh: 0.25 # a detection this sure is matched to the tracks first
+track_low_thresh: 0.1 # one between this and track_high_thresh gets a second chance
+new_track_thresh: 0.25 # an unmatched detection this sure starts a track
+
+track_buffer: 30 # frames a track can go unseen before it is forgotten
+match_thresh: 0.8 # the largest distance (1 - overlap x confidence) that still matches
+fuse_score: true # weigh the overlap by the detection's confidence
+
+# Camera-motion compensation (the package has sparseOptFlow). This camera is fixed to
+# a wall, and the estimate costs 10 ms of every frame on the Orin. Turn it back on if
+# the camera ever moves to a mount that sways.
+gmc_method: none
+
+# Matching by appearance, off.
+with_reid: false
+model: auto
+proximity_thresh: 0.5
+appearance_thresh: 0.8

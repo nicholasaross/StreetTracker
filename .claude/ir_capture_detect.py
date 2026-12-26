@@ -1,7 +1,8 @@
 """Offline detection + motion pass over one ``ir_capture.py`` window's sub.mp4.
 
 Step 1 of the capture analysis (review R16 "Results", 2026-10-05). One decode,
-three detector views per frame, with the live runtime's classes and image size:
+three detector views per frame, with the live runtime's classes, image size and
+tracker settings:
 
   A: YOLOv8m + BotSORT at the live conf (0.30)
   B: YOLOv8m + BotSORT at conf 0.10
@@ -15,8 +16,8 @@ motion count whatever the detector makes of it.
     uv run python .claude/ir_capture_detect.py <capture>/1004_2130 [--max-frames N]
 
 Writes ``<window>/detect.json`` (next to the capture, never into the repo).
-~25 min per 20-min window on the dev-box 3080; the BotSORT motion compensation
-on the CPU is the bottleneck. Then run ``.claude/ir_capture_report.py``.
+~25 min per 20-min window on the dev-box 3080 in October 2026, when the tracker
+still estimated camera motion; less now. Then run ``.claude/ir_capture_report.py``.
 """
 
 from __future__ import annotations
@@ -29,6 +30,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 from ultralytics import YOLO
+
+from streettracker.inference.ultralytics_runner import TRACKER_CONFIG
 
 REPO = Path(__file__).resolve().parents[1]
 CLASSES = [0, 1, 2, 3, 5, 7, 16]  # the live vehicle_classes
@@ -87,8 +90,8 @@ def main() -> int:
         if not ok:
             break
         pts_ms = cap.get(cv2.CAP_PROP_POS_MSEC)
-        rA = mA.track(f, persist=True, tracker="botsort.yaml", conf=0.30, **common)[0]
-        rB = mB.track(f, persist=True, tracker="botsort.yaml", conf=0.10, **common)[0]
+        rA = mA.track(f, persist=True, tracker=TRACKER_CONFIG, conf=0.30, **common)[0]
+        rB = mB.track(f, persist=True, tracker=TRACKER_CONFIG, conf=0.10, **common)[0]
         rC = mC.predict(f, conf=0.05, **common)[0]
         g = cv2.cvtColor(cv2.resize(f, (sw, sh)), cv2.COLOR_BGR2GRAY)
         fg = cv2.morphologyEx(mog.apply(g), cv2.MORPH_OPEN, k)

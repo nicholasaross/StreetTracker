@@ -55,7 +55,7 @@
     },
 
     "tracking": {
-        "_comment": "iou_match_threshold + max_misses kept for parity; BotSORT reads its own yaml.",
+        "_comment": "BotSORT's own settings are in src/streettracker/inference/botsort.yaml. iou_match_threshold is read by nothing; max_misses = frames a track may go unseen before it is finalised.",
         "iou_match_threshold": 0.30,
         "max_misses": 15,
         "min_track_duration_s": 1.0,
