@@ -38,7 +38,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import contextlib
 import json
 import re
 import sys
@@ -48,7 +47,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-import jinja2
 from aiohttp import web
 
 from streettracker.analysis.alpr.gate import resolve_plate_gate
@@ -58,21 +56,14 @@ from streettracker.common.session_files import SessionFiles
 from streettracker.web.aggregate import ShowcaseCar, build_showcase, discover_sessions
 from streettracker.web.classify import BUCKETS
 from streettracker.web.metadata import DEFAULT_FILENAME, MetadataStore, is_tagged
+from streettracker.web.pages import BRAND_SVGS, BRANDS_DIR, picture, render, set_up_pages
 from streettracker.web.stats import Stats, build_stats
-
-# A snap filename is ``<prefix>_<id>[_main_<n>|_hq].jpg`` -- word chars + a
-# single ``.jpg``. No path separators, no ``..``, nothing but a leaf JPEG.
-_SAFE_IMAGE = re.compile(r"^[A-Za-z0-9_]+\.jpg$")
 
 # A brand slug. Lowercase alphanumeric, optional single hyphens. Used by
 # /brand/{slug}.svg; the regex stops a slug carrying anything resembling a
 # path traversal or scheme component before it ever hits the filesystem.
 _BRAND_SLUG = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _BRAND_MAX_SLUG = 32
-# Directory of bundled SVG brand marks. Ships with the package; slugs are
-# typically the Simple Icons name (CC0) or a custom hand-drawn match for
-# brands SI doesn't cover (e.g. Mercedes-Benz, Land Rover).
-_BRANDS_DIR = Path(__file__).resolve().parent / "static" / "brands"
 
 
 # Each session's JSON files as they stood on disk at one moment.
@@ -201,24 +192,6 @@ class _State:
 # Typed app keys (aiohttp's recommended alternative to bare-string keys).
 STATE: web.AppKey[_State] = web.AppKey("state", _State)
 META_STORE: web.AppKey[MetadataStore] = web.AppKey("meta_store", MetadataStore)
-JINJA: web.AppKey[jinja2.Environment] = web.AppKey("jinja", jinja2.Environment)
-BRAND_SVGS: web.AppKey[dict[str, str]] = web.AppKey("brand_svgs", dict)
-
-
-def _load_brand_svgs() -> dict[str, str]:
-    """Return ``{slug: svg_markup}`` for every bundled brand SVG.
-
-    Read once at app startup and inlined into the stats page so the brand
-    marks are part of the HTML response itself. No image-load events, no
-    separate HTTP request, no browser cache or extension between the user
-    and the logo -- the SVG markup ships with the page. Source files live
-    under :data:`_BRANDS_DIR` and are version-controlled."""
-    out: dict[str, str] = {}
-    if _BRANDS_DIR.is_dir():
-        for p in sorted(_BRANDS_DIR.glob("*.svg")):
-            with contextlib.suppress(OSError):
-                out[p.stem] = p.read_text(encoding="utf-8")
-    return out
 
 
 # ---------------------------------------------------------------------------
@@ -251,17 +224,6 @@ def _join_counts(counts: dict[str, int]) -> str:
     if not counts:
         return "—"
     return ", ".join(f"{k} ×{v}" for k, v in counts.items())
-
-
-def _make_jinja() -> jinja2.Environment:
-    env = jinja2.Environment(
-        loader=jinja2.PackageLoader("streettracker.web", "templates"),
-        autoescape=jinja2.select_autoescape(["html", "xml"]),
-    )
-    env.filters["fmt_dt"] = _fmt_dt
-    env.filters["fmt_date"] = _fmt_date
-    env.filters["join_counts"] = _join_counts
-    return env
 
 
 # ---------------------------------------------------------------------------
@@ -388,17 +350,7 @@ async def _render(request: web.Request, template: str, **ctx: Any) -> web.Respon
     state = request.app[STATE]
     ctx.setdefault("data_through", _data_through(state))
     ctx.setdefault("stale_count", len(await state.stale_sessions()))
-    tmpl = request.app[JINJA].get_template(template)
-    # ``no-store`` keeps browsers from serving a stale HTML page across server
-    # restarts -- a real wart after a code change, since the embedded JS (e.g.
-    # MAKE_SLUG, makeIcon URLs) would otherwise come from a prior version.
-    # The static SVGs / images served by other routes keep their own cache
-    # headers; this only suppresses HTML caching.
-    return web.Response(
-        text=tmpl.render(**ctx),
-        content_type="text/html",
-        headers={"Cache-Control": "no-store"},
-    )
+    return render(request, template, **ctx)
 
 
 async def _gallery(request: web.Request) -> web.Response:
@@ -503,26 +455,17 @@ async def _api_refresh(request: web.Request) -> web.Response:
 
 async def _serve_image(request: web.Request) -> web.StreamResponse:
     session = request.match_info["session"]
-    filename = request.match_info["filename"]
     state = request.app[STATE]
-    if session not in state.sessions or not _SAFE_IMAGE.match(filename):
+    if session not in state.sessions:
         raise web.HTTPNotFound()
-    base = (state.output_root / session).resolve()
-    path = (base / filename).resolve()
-    # Defence in depth on top of the regex + single-segment route matching.
-    if base != path.parent or not path.is_file():
-        raise web.HTTPNotFound()
-    return web.FileResponse(path)
+    return picture(state.output_root / session, request.match_info["filename"])
 
 
 async def _brand_svg(request: web.Request) -> web.StreamResponse:
     """Serve a make's brand mark from the bundled SVG set.
 
-    The whole set lives under :data:`_BRANDS_DIR` and ships with the package
-    (Simple Icons SVGs for the brands SI covers, hand-drawn monochrome SVGs
-    for the gaps -- Mercedes-Benz, Land Rover, Alfa Romeo, Lexus, Jaguar,
-    Cupra). Brands with no bundled file 404; the template's monogram
-    fallback handles those.
+    The whole set lives under :data:`BRANDS_DIR`. Brands with no bundled file
+    404; the template's monogram fallback handles those.
 
     No network, no caching layer: just static-file serving. The slug regex +
     length cap + resolve-and-compare are belt-and-braces against any
@@ -531,8 +474,8 @@ async def _brand_svg(request: web.Request) -> web.StreamResponse:
     slug = request.match_info["slug"]
     if len(slug) > _BRAND_MAX_SLUG or not _BRAND_SLUG.match(slug):
         raise web.HTTPNotFound()
-    path = (_BRANDS_DIR / f"{slug}.svg").resolve()
-    if path.parent != _BRANDS_DIR or not path.is_file():
+    path = (BRANDS_DIR / f"{slug}.svg").resolve()
+    if path.parent != BRANDS_DIR or not path.is_file():
         raise web.HTTPNotFound()
     return web.FileResponse(
         path,
@@ -569,8 +512,8 @@ def build_app(
     app = web.Application()
     app[STATE] = state
     app[META_STORE] = MetadataStore(meta_path)
-    app[JINJA] = _make_jinja()
-    app[BRAND_SVGS] = _load_brand_svgs()
+    templates = set_up_pages(app, "streettracker.web")
+    templates.filters.update(fmt_dt=_fmt_dt, fmt_date=_fmt_date, join_counts=_join_counts)
 
     app.router.add_get("/", _gallery)
     app.router.add_get("/stats", _stats_page)
