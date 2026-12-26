@@ -17,8 +17,6 @@ from streettracker.web.classify import (
     UNCLASSIFIED,
     VISITOR,
     YMCA_STAFF,
-    _chance_pairs,
-    _to_trips,
     classify_vehicle,
 )
 
@@ -160,17 +158,17 @@ def test_parked_episodes_alone_do_not_force_resident() -> None:
 
 def test_chance_control_none_on_short_span() -> None:
     # A single-day record is far shorter than 2x the shift window.
-    trips = _to_trips([_trip("2026-06-01", "08:00", _IN), _trip("2026-06-01", "09:00", _OUT)])
-    assert _chance_pairs(trips) is None
+    c = classify_vehicle([_trip("2026-06-01", "08:00", _IN), _trip("2026-06-01", "09:00", _OUT)])
+    assert c.evidence["round_trips_chance"] is None
 
 
 def test_chance_control_runs_on_long_span() -> None:
     # A multi-week record is long enough for the time-shift null model.
-    trips = _to_trips(
+    c = classify_vehicle(
         [_trip(d, "10:00", _IN) for d in ("2026-06-01", "2026-06-15", "2026-07-01")]
         + [_trip(d, "11:00", _OUT) for d in ("2026-06-01", "2026-06-15", "2026-07-01")]
     )
-    assert isinstance(_chance_pairs(trips), int)
+    assert isinstance(c.evidence["round_trips_chance"], int)
 
 
 def test_evidence_is_serialisable_and_scored() -> None:

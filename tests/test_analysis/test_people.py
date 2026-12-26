@@ -21,7 +21,6 @@ from streettracker.analysis.people import (
     classify_kind,
     main,
     pair_companions,
-    resolve_m_per_px,
 )
 from streettracker.analysis.walks import DoorZone
 from streettracker.common.schema import TrackRecord
@@ -455,32 +454,6 @@ def test_own_trips_none_without_door_zone() -> None:
     assert summary["own_trips"] is None
     people, _ = build_people([_rec(1, entry=[0.1, 0.85])], m_per_px=0.05)
     assert people[0].door_origin == ""  # unset when no zone configured
-
-
-# ----------------------------------------------------------------------
-# resolve_m_per_px
-# ----------------------------------------------------------------------
-
-
-def test_resolve_explicit_wins(tmp_path: Path) -> None:
-    cfg = tmp_path / "showcase.json"
-    cfg.write_text(json.dumps({"m_per_px": 0.9}))
-    assert resolve_m_per_px(0.05, 100.0, config_path=cfg) == 0.05
-
-
-def test_resolve_road_length(tmp_path: Path) -> None:
-    got = resolve_m_per_px(None, 801.0, config_path=tmp_path / "missing.json")
-    assert got == 1.0  # 801 m over the 801 px axis
-
-
-def test_resolve_from_config(tmp_path: Path) -> None:
-    cfg = tmp_path / "showcase.json"
-    cfg.write_text(json.dumps({"road_length_m": 801.0}))
-    assert resolve_m_per_px(None, None, config_path=cfg) == 1.0
-
-
-def test_resolve_uncalibrated(tmp_path: Path) -> None:
-    assert resolve_m_per_px(None, None, config_path=tmp_path / "missing.json") is None
 
 
 # ----------------------------------------------------------------------

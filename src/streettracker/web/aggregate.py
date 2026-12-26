@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from streettracker.analysis.alpr.gate import load_plate_support, plate_gate
+from streettracker.analysis.track_results import load_by_track, load_dvsa_labels
 from streettracker.analysis.vehicles import (
     FUZZY_RATIO_DEFAULT,
     Vehicle,
@@ -45,7 +46,6 @@ from streettracker.analysis.vehicles import (
     build_vehicles,
     make_distinct_vehicle_checker,
 )
-from streettracker.common.fileio import read_json
 from streettracker.common.session_files import SessionFiles
 from streettracker.web.classify import classify_vehicle
 
@@ -152,30 +152,6 @@ def discover_sessions(output_root: Path) -> list[Path]:
     if not output_root.is_dir():
         return []
     return sorted(d for d in output_root.iterdir() if d.is_dir() and SessionFiles(d).data.exists())
-
-
-def _load_dvsa_extras(session_dir: Path) -> dict[str, dict[str, Any]]:
-    """Return ``{plate -> label-row}`` from a session's DVSA harvest, or ``{}``.
-
-    The rows carry ``primary_colour`` / ``fuel_type`` / ``engine_size_cc`` in
-    addition to make/model/year -- fields the ``Vehicle`` dataclass drops."""
-    payload = read_json(SessionFiles(session_dir).dvsa_labels)
-    labels = payload.get("labels") if isinstance(payload, dict) else None
-    return labels if isinstance(labels, dict) else {}
-
-
-def _load_colour_by_track(session_dir: Path) -> dict[int, str]:
-    """Return ``{track_id -> CNN colour}`` from a session's
-    ``_colour_by_track.json`` (confident tracks only), or ``{}``."""
-    payload = read_json(SessionFiles(session_dir).colour_by_track)
-    if not isinstance(payload, dict):
-        return {}
-    out: dict[int, str] = {}
-    for t in payload.get("tracks", []):
-        col, tid = t.get("colour"), t.get("track_id")
-        if col and tid is not None:
-            out[int(tid)] = str(col)
-    return out
 
 
 def list_session_images(session_dir: Path) -> frozenset[str]:
@@ -371,7 +347,12 @@ def build_showcase(  # noqa: C901
     gate = plate_gate()
     gate_support = load_plate_support(output_root) if gate.needs_support else None
     for d in sessions:
-        cnn_by_session[d.name] = _load_colour_by_track(d)
+        files = SessionFiles(d)
+        cnn_by_session[d.name] = {
+            tid: str(row["colour"])
+            for tid, row in load_by_track(files.colour_by_track).items()
+            if row.get("colour")  # confident tracks only
+        }
         for v in build_vehicles(d, fuzzy_ratio=fuzzy_ratio, gate=gate, support=gate_support):
             if v.plate is None:
                 continue
@@ -379,7 +360,9 @@ def build_showcase(  # noqa: C901
             conf_by_plate[v.plate] = max(conf_by_plate.get(v.plate, 0.0), v.plate_conf or 0.0)
             support_by_plate[v.plate] += v.n_visits
             colours_by_plate.setdefault(v.plate, Counter()).update(v.colors)
-        for plate, row in _load_dvsa_extras(d).items():
+        # The rows carry the colour, fuel type and engine size too, which the
+        # Vehicle dataclass drops.
+        for plate, row in load_dvsa_labels(files.dvsa_labels).items():
             if isinstance(row, dict):
                 extras_by_plate.setdefault(plate, row)
 

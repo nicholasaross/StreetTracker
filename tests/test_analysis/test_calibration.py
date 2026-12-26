@@ -1,6 +1,6 @@
 """The speed calibration: metres per pixel, from the command line or
-``configs/showcase.json``. The people step and the showcase must agree on it,
-or the same walk is a jog on one page and a stroll on the other."""
+``configs/showcase.json``. The people step and the showcase share it, or the
+same walk would be a jog on one page and a stroll on the other."""
 
 from __future__ import annotations
 
@@ -10,13 +10,9 @@ from typing import Any
 
 import pytest
 
-from streettracker.analysis.people import resolve_m_per_px
-from streettracker.web.server import load_m_per_px
-
-both = pytest.mark.parametrize("resolve", [resolve_m_per_px, load_m_per_px])
+from streettracker.analysis.calibration import resolve_m_per_px
 
 
-@both
 @pytest.mark.parametrize(
     ("m_per_px", "road_length_m", "config", "expected"),
     [
@@ -32,7 +28,6 @@ both = pytest.mark.parametrize("resolve", [resolve_m_per_px, load_m_per_px])
 )
 def test_where_the_calibration_comes_from(
     tmp_path: Path,
-    resolve: Any,
     m_per_px: float | None,
     road_length_m: float | None,
     config: dict[str, Any],
@@ -40,16 +35,13 @@ def test_where_the_calibration_comes_from(
 ) -> None:
     path = tmp_path / "showcase.json"
     path.write_text(json.dumps(config))
-    got = resolve(m_per_px, road_length_m, config_path=path)
+    got = resolve_m_per_px(m_per_px, road_length_m, config_path=path)
     assert got == (None if expected is None else pytest.approx(expected))
 
 
-@both
-@pytest.mark.parametrize("left", [None, b"", b'{"m_per_', b"\x00" * 64])
-def test_a_damaged_config_is_no_calibration(
-    tmp_path: Path, resolve: Any, left: bytes | None
-) -> None:
+@pytest.mark.parametrize("left", [None, b"", b'{"m_per_', b"\x00" * 64, b"[0.9]"])
+def test_a_damaged_config_is_no_calibration(tmp_path: Path, left: bytes | None) -> None:
     path = tmp_path / "showcase.json"
     if left is not None:
         path.write_bytes(left)
-    assert resolve(None, None, config_path=path) is None
+    assert resolve_m_per_px(None, None, config_path=path) is None

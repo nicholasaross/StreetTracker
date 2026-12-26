@@ -15,21 +15,19 @@ combines make with geography.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
+
+from streettracker.common.fileio import read_json
 
 DATA = Path(__file__).resolve().parent / "data" / "uk_car_makes.json"
 
 
 @lru_cache(maxsize=1)
 def load_benchmark(path: Path = DATA) -> dict[str, Any] | None:
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
+    data = read_json(path)
     return data if isinstance(data, dict) else None
 
 

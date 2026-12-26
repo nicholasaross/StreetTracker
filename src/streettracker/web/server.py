@@ -52,17 +52,13 @@ import jinja2
 from aiohttp import web
 
 from streettracker.analysis.alpr.gate import resolve_plate_gate
+from streettracker.analysis.calibration import DEFAULT_ROAD_AXIS_PX, resolve_m_per_px
 from streettracker.common.filememo import FileStamp, file_stamp
 from streettracker.common.session_files import SessionFiles
 from streettracker.web.aggregate import ShowcaseCar, build_showcase, discover_sessions
 from streettracker.web.classify import BUCKETS
 from streettracker.web.metadata import DEFAULT_FILENAME, MetadataStore, is_tagged
-from streettracker.web.stats import (
-    DEFAULT_ROAD_AXIS_PX,
-    Stats,
-    build_stats,
-    m_per_px_from_road_length,
-)
+from streettracker.web.stats import Stats, build_stats
 
 # A snap filename is ``<prefix>_<id>[_main_<n>|_hq].jpg`` -- word chars + a
 # single ``.jpg``. No path separators, no ``..``, nothing but a leaf JPEG.
@@ -592,34 +588,6 @@ def build_app(
     return app
 
 
-def load_m_per_px(
-    cli_m_per_px: float | None = None,
-    cli_road_length_m: float | None = None,
-    *,
-    config_path: Path = Path("configs/showcase.json"),
-) -> float | None:
-    """Resolve the speed calibration (metres-per-pixel) for mph display.
-
-    Precedence: ``--m-per-px`` > ``--road-length-m`` > ``configs/showcase.json``
-    (``m_per_px`` or ``road_length_m``). ``None`` everywhere -> speeds stay px/s.
-    """
-    if cli_m_per_px is not None:
-        return cli_m_per_px
-    if cli_road_length_m is not None:
-        return m_per_px_from_road_length(cli_road_length_m)
-    if config_path.exists():
-        try:
-            cfg = json.loads(config_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return None
-        if isinstance(cfg, dict):
-            if cfg.get("m_per_px") is not None:
-                return float(cfg["m_per_px"])
-            if cfg.get("road_length_m") is not None:
-                return m_per_px_from_road_length(float(cfg["road_length_m"]))
-    return None
-
-
 async def _serve(
     output_root: Path,
     host: str,
@@ -695,7 +663,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.output_root.is_dir():
         print(f"[showcase] not a directory: {args.output_root}", file=sys.stderr)
         return 2
-    m_per_px = load_m_per_px(args.m_per_px, args.road_length_m)
+    m_per_px = resolve_m_per_px(args.m_per_px, args.road_length_m)
     # The plate gate is read from configs/alpr.json on every rebuild; check it
     # now so a malformed file stops startup instead of breaking a refresh.
     try:

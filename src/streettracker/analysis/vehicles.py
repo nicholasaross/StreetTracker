@@ -55,7 +55,6 @@ Run via the CLI::
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from collections import Counter
 from collections.abc import Callable, Mapping
@@ -79,7 +78,8 @@ from streettracker.analysis.parked import (
     merge_episodes,
     normalize_plate,
 )
-from streettracker.common.fileio import atomic_write_json
+from streettracker.analysis.track_results import load_by_track, load_dvsa_labels
+from streettracker.common.fileio import atomic_write_json, require_json
 from streettracker.common.recover import not_finalised_reason
 from streettracker.common.session_files import SessionFiles
 
@@ -380,21 +380,6 @@ def _cluster_plates_by_similarity(
     return canonical
 
 
-def _load_dvsa_labels(path: Path) -> dict[str, dict[str, Any]]:
-    """Return ``{plate -> label-row}`` from a ``_dvsa_labels.json``
-    harvest, or ``{}`` if the file is absent / unreadable. Plate keys
-    are registration strings (uppercase, no spaces) -- the same
-    normalisation applied to OCR reads, so they join directly."""
-    if not path.exists():
-        return {}
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    labels = payload.get("labels")
-    return labels if isinstance(labels, dict) else {}
-
-
 def _attach_dvsa_labels(vehicles: list[Vehicle], labels: dict[str, dict[str, Any]]) -> int:
     """Fill make/model/year on each plated vehicle from the DVSA harvest.
 
@@ -420,23 +405,6 @@ def _attach_dvsa_labels(vehicles: list[Vehicle], labels: dict[str, dict[str, Any
             n += 1
             break
     return n
-
-
-def _load_cnn_by_track(path: Path) -> dict[int, dict[str, Any]]:
-    """``{track_id -> rollup row}`` from a ``_makemodel_by_track.json``
-    (``streettracker makemodel`` output), or ``{}`` when absent/unreadable."""
-    if not path.exists():
-        return {}
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
-    out: dict[int, dict[str, Any]] = {}
-    for row in payload.get("tracks", []) if isinstance(payload, dict) else []:
-        tid = row.get("track_id")
-        if tid is not None:
-            out[int(tid)] = row
-    return out
 
 
 def _attach_cnn_makes(
@@ -552,9 +520,9 @@ def build_vehicles(  # noqa: C901
     """
     files = SessionFiles(session_dir)
 
-    data = json.loads(files.data.read_text(encoding="utf-8"))
+    data = require_json(files.data)
     if files.alpr_by_track.exists():
-        alpr_rollup = json.loads(files.alpr_by_track.read_text(encoding="utf-8"))
+        alpr_rollup = require_json(files.alpr_by_track)
     else:
         alpr_rollup = {"tracks": []}
 
@@ -664,7 +632,7 @@ def build_vehicles(  # noqa: C901
     # a false negative more often than the temporal-overlap heuristic
     # caught a true positive, so the rejection is gone.
     dvsa_labels_file = dvsa_labels_path if dvsa_labels_path is not None else files.dvsa_labels
-    dvsa_rows = _load_dvsa_labels(dvsa_labels_file)
+    dvsa_rows = load_dvsa_labels(dvsa_labels_file)
 
     if fuzzy_ratio is not None:
         plated_plates: list[tuple[str, float]] = []
@@ -721,10 +689,7 @@ def build_vehicles(  # noqa: C901
     _attach_dvsa_labels(out, dvsa_rows)
 
     if cnn_make:
-        _attach_cnn_makes(
-            out,
-            _load_cnn_by_track(files.makemodel_by_track),
-        )
+        _attach_cnn_makes(out, load_by_track(files.makemodel_by_track))
 
     if detection.episodes:
         _attach_parked_episodes(out, detection, fuzzy_ratio)
@@ -819,7 +784,7 @@ def build_cross_session(  # noqa: C901
         # + each spelling's observed colours pooled across its sessions.
         labels_pool: dict[str, dict[str, Any]] = {}
         for d in session_dirs:
-            for plate, row in _load_dvsa_labels(SessionFiles(d).dvsa_labels).items():
+            for plate, row in load_dvsa_labels(SessionFiles(d).dvsa_labels).items():
                 labels_pool.setdefault(plate, row)
         colours_pool: dict[str, Counter] = {}
         for _sname, v in plated:
