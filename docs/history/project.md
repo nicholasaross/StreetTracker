@@ -860,8 +860,10 @@ adds or drops a setting fails there.
 
 **Camera-motion compensation is off**, the one value that differs. For every frame it estimated how
 the camera had moved since the last one, from up to 1,000 points in the picture, and moved every
-track to match. On the Orin that takes 10.0 ms a frame (the median of 150 recorded frames, timed at
-low priority beside the live tracker; 90 % took under 11.0), a sixth of the 60 ms a frame takes there.
+track to match. On the Orin that takes 22.4 ms a frame (the median of 120 recorded frames, timed at
+low priority beside the live tracker; 90 % took under 23.3), more than a third of the 60 ms a frame took
+there. Pull request 179 says 10 ms, which is wrong: in that test OpenCV used all six cores (9.6 ms when
+repeated). Ultralytics limits OpenCV to one core as it is imported, so the tracker never had the others.
 
 **This camera doesn't move, even in wind.** There is no recording of a windy day, so the movement was
 measured on the 4K snaps: pairs from one track, about 0.4 s apart, compared by where fixed things
@@ -915,9 +917,19 @@ after it: the same 53 tracks, their lengths within 0.7 px, and 62 ms a frame ins
 copies running at once on the PC.
 
 **The frame queue from this morning, seen on the Orin.** Its first session,
-`session_20261226_101309`, had lost 33 of 16,563 frames after 28 minutes, all in the first two minutes,
-while the model loads. A frame takes 60 ms (median; 90 % take under 63) and waits 0.3 ms, so one waiting
+`session_20261226_101309`, lost 35 of its 33,493 frames in 56 minutes, 33 of them in the first two minutes,
+while the model loads. A frame took 60 ms (median; 90 % took under 64) and waited 0.3 ms, so one waiting
 place is enough.
 
-**Not seen yet:** the Orin running without the compensation. `infer` in `frame_times` should fall from
-59 ms (the median now) to about 49.
+**Live on the Orin since 11:09 GMT the same day**, in `session_20261226_110944`. Its first 6,402 frames
+(11 minutes, read at 11:20 GMT) against the whole of the session before it:
+
+| | With compensation | Without |
+| --- | --- | --- |
+| `infer`, median | 58.5 ms | 34.3 ms |
+| `infer`, 90 % under | 61.5 ms | 34.9 ms |
+| `process`, the whole frame, median | 60.1 ms | 35.9 ms |
+| `process`, 90 % under | 63.2 ms | 36.6 ms |
+| Processor use, share of one core | 48 % (the whole session) | 23 % (45 quiet seconds) |
+
+It lost 30 frames, about as many as the session before it lost while the model loaded.
