@@ -23,7 +23,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from streettracker.analysis import dvsa_apply, people, recolor
+from streettracker.analysis import dvsa_apply, people
 from streettracker.analysis.alpr.base import resolve_plate_conf_threshold
 from streettracker.analysis.alpr.fullframe import load_road_polygon
 from streettracker.analysis.alpr.gate import load_plate_support, resolve_plate_gate
@@ -440,8 +440,8 @@ def test_dvsa_label_does_without_the_parked_car_check(
 
 
 # ----------------------------------------------------------------------
-# dvsa-apply and recolor rewrite the records, so a torn line has to stop them:
-# skipping it would drop that track from both files.
+# dvsa-apply rewrites the records, so a torn line has to stop it: skipping it
+# would drop that track from both files.
 
 
 @damaged
@@ -503,32 +503,6 @@ def test_dvsa_apply_makes_no_data_file_of_its_own(session: Path) -> None:
     assert not files.data.exists()
 
 
-def test_recolor_stops_at_a_torn_event_line(session: Path) -> None:
-    files = SessionFiles(session)
-    _tear_the_last_event(files)
-    before = _contents(files.events, files.data, files.hourly)
-    with pytest.raises(json.JSONDecodeError):
-        recolor.recolor_session(session)
-    assert _contents(files.events, files.data, files.hourly) == before
-
-
-@half_written
-def test_recolor_stops_at_a_half_written_rollup(session: Path, left: bytes) -> None:
-    files = SessionFiles(session)
-    _leave(files.hourly, left)
-    with pytest.raises(json.JSONDecodeError):
-        recolor.recolor_session(session)
-    assert files.hourly.read_bytes() == left
-
-
-def test_recolor_writes_only_the_files_that_exist(session: Path) -> None:
-    files = SessionFiles(session)
-    _leave(files.data, None)
-    _leave(files.hourly, None)
-    assert recolor.recolor_session(session).records_total == 3
-    assert not (files.data.exists() or files.hourly.exists() or files.summary_html.exists())
-
-
 # ----------------------------------------------------------------------
 # alpr-colour: the plate reads are its whole input.
 
@@ -570,16 +544,6 @@ def test_dvsa_apply_in_a_renamed_folder(renamed: Path) -> None:
     assert dvsa_apply.apply_dvsa_labels(renamed).cars_labelled == 1
     first = json.loads((renamed / f"{_LABEL}_data.json").read_text())[0]
     assert (first["make"], first["make_model_source"]) == ("FORD", "dvsa")
-    assert {p.name for p in renamed.iterdir()} == names
-
-
-def test_recolor_in_a_renamed_folder(renamed: Path) -> None:
-    names = {p.name for p in renamed.iterdir()}
-    assert recolor.recolor_session(renamed).records_total == 3
-    assert json.loads((renamed / f"{_LABEL}_hourly.json").read_text()) != {
-        "hours": [],
-        "ir_periods": [],
-    }
     assert {p.name for p in renamed.iterdir()} == names
 
 

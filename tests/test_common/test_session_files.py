@@ -111,7 +111,7 @@ def test_existing_file_prefers_the_folders_own_name(tmp_path: Path) -> None:
 def test_existing_file_from_inside_the_folder(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``streettracker recolor .``: the folder's name isn't known."""
+    """``streettracker dvsa-apply .``: the folder's name isn't known."""
     (tmp_path / "session_a_events.jsonl").touch()
     monkeypatch.chdir(tmp_path)
     assert existing_file(SessionFiles(Path(".")).events) == Path("session_a_events.jsonl")

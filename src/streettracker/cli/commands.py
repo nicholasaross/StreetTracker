@@ -50,16 +50,6 @@ COMMANDS: tuple[Command, ...] = (
         "streettracker.cli.recover_session:main",
     ),
     Command(
-        "recolor",
-        "rerun color heuristic on a closed session",
-        "streettracker.analysis.recolor:main",
-    ),
-    Command(
-        "debug-color",
-        "inspect HSV vote on one or more crop JPEGs",
-        "streettracker.analysis.debug_color:main",
-    ),
-    Command(
         "vehicles",
         "plate-anchored per-vehicle aggregation",
         "streettracker.analysis.vehicles:main",
