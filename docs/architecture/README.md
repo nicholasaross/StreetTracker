@@ -19,6 +19,7 @@ are newer. When a component changes, update it and that list.
 | version 8, 2026-12-26 | the lines that still spoke of October as now: the top of the page, `HW-3`, `RT-1`, `RT-2`, `WEB-4`, the metrics and the test count in the software table |
 | version 9, 2026-12-26 | `WEB-2`: the gallery draws its cards as it is scrolled, and a refresh reads only the sessions that changed (PR #187). The code version at the top |
 | version 10, 2026-12-27 | `RT-5`, `RT-7`, `RT-8`: only a track in view asks for stills, and it closes once its last one has landed (PR #189). `HW-4`: the repo creates the PC's two scheduled tasks (PR #190). `HW-2` and the top of the page: the code version |
+| version 11, 2026-12-27 | The software table: aiohttp 3.14.5 (PR #192). `HW-2` and the top of the page: the code version |
 
 ## Files
 
