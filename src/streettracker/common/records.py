@@ -438,7 +438,8 @@ class PeopleSummary(TypedDict):
 
 class PeopleFile(TypedDict):
     """``_people.json``. Its fields came one by one, but the command has been
-    run again on every session since, so all of them are in every file."""
+    run again on every session since, so all of them are in every file.
+    ``/stats`` still copes with the older ones."""
 
     session: str
     params: dict[str, Any]

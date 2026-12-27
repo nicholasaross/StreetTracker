@@ -367,23 +367,52 @@ def test_card_make_comes_from_canonical_not_a_variant_dvsa_row(tmp_path: Path) -
         tmp_path,
         "session_20260101_120000",  # earlier name -> pooled first (the trap)
         [_track(1, date="2026-01-01")],
-        _alpr((1, "AA11AAB", 0.99)),
-        _dvsa(AA11AAB={"make": "VOLKSWAGEN", "model": "GOLF", "primary_colour": "Silver"}),
+        _alpr((1, "AA11AAA", 0.99)),  # and first in the alphabet
+        _dvsa(AA11AAA={"make": "VOLKSWAGEN", "model": "GOLF", "primary_colour": "Silver"}),
     )
     _write_session(
         tmp_path,
         "session_20260201_120000",
         [_track(2, date="2026-02-01"), _track(3, date="2026-02-02"), _track(4, date="2026-02-03")],
-        _alpr((2, "AA11AAA", 0.99), (3, "AA11AAA", 0.99), (4, "AA11AAA", 0.99)),
-        _dvsa(AA11AAA={"make": "RENAULT", "model": "CAPTUR", "primary_colour": "Blue"}),
+        _alpr((2, "AA11AAB", 0.99), (3, "AA11AAB", 0.99), (4, "AA11AAB", 0.99)),
+        _dvsa(AA11AAB={"make": "RENAULT", "model": "CAPTUR", "primary_colour": "Blue"}),
     )
     cars = build_showcase(tmp_path)
-    assert len(cars) == 1  # merged (frequency picks AA11AAA as canonical)
+    assert len(cars) == 1  # merged (frequency picks AA11AAB as canonical)
     c = cars[0]
-    assert c.plate == "AA11AAA"
+    assert c.plate == "AA11AAB"
     assert (c.make, c.model) == ("RENAULT", "CAPTUR")
     assert c.primary_colour == "Blue"  # make + colour now agree
     assert c.make_model_source == "dvsa"
+
+
+def test_card_takes_a_variants_row_when_its_own_plate_has_none(tmp_path: Path) -> None:
+    _write_session(
+        tmp_path,
+        "session_20260526_120000",
+        [_track(1), _track(2)],
+        _alpr((1, "AB12CDE", 0.99), (2, "AB12CDF", 0.95)),
+        _dvsa(AB12CDF={"make": "FORD", "model": "FOCUS", "primary_colour": "Blue"}),
+    )
+    (c,) = build_showcase(tmp_path)
+    assert (c.plate, c.plate_variants) == ("AB12CDE", ["AB12CDF"])
+    assert (c.make, c.make_model_source, c.primary_colour) == ("FORD", "dvsa", "Blue")
+
+
+def test_card_of_a_plate_the_register_says_little_about(tmp_path: Path) -> None:
+    d = _write_session(
+        tmp_path,
+        "session_20260526_120000",
+        [_track(1)],
+        _alpr((1, "AB12CDE", 0.99)),
+        _dvsa(AB12CDE={"make": "", "primary_colour": "", "fuel_type": ""}),
+    )
+    (d / f"{d.name}_makemodel_by_track.json").write_text(
+        json.dumps({"tracks": [{"track_id": 1, "make": "BMW", "conf": 0.99}]})
+    )
+    (c,) = build_showcase(tmp_path)
+    assert (c.make, c.make_model_source) == ("BMW", "cnn")
+    assert (c.primary_colour, c.fuel_type, c.engine_size_cc) == (None, None, None)
 
 
 def test_operator_merge_set_on_a_variant_still_folds_the_card() -> None:

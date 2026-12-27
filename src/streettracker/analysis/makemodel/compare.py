@@ -177,12 +177,12 @@ def _sample_tracks(
 def held_out_cars(
     corpus_dir: Path,
     *,
-    exclude_cars: set[str] | None = None,
-    val_frac: float = 0.2,
-    seed: int = 0,
-    max_tracks_per_car: int = DEFAULT_MAX_TRACKS_PER_CAR,
-    max_cars: int = 0,
-    target: str = "make",
+    val_frac: float,
+    exclude_cars: set[str],
+    target: str,
+    seed: int,
+    max_tracks_per_car: int,
+    max_cars: int,
 ) -> list[HeldOutCar]:
     """The candidate corpus's val cars for ``target`` (the same by-car split,
     stratified by the same label, as the trainer used), minus
@@ -193,12 +193,11 @@ def held_out_cars(
 
     samples = [s for s in _manifest(corpus_dir)["samples"] if s.get(target)]
     val = split_val_cars(samples, label_field=target, val_frac=val_frac, seed=seed)
-    exclude = exclude_cars or set()
     label_of: dict[str, str] = {}
     tracks_of: dict[str, set[tuple[str, int]]] = defaultdict(set)
     for s in samples:
         car = s["car"]
-        if car not in val or car in exclude:
+        if car not in val or car in exclude_cars:
             continue
         m = _SAMPLE_NAME_RE.match(Path(s["path"]).name)
         if not m:
@@ -229,18 +228,17 @@ def session_cars(
     output_root: Path,
     sessions: list[str],
     *,
-    exclude_cars: set[str] | None = None,
-    target: str = "make",
-    seed: int = 0,
-    max_tracks_per_car: int = DEFAULT_MAX_TRACKS_PER_CAR,
-    max_cars: int = 0,
+    exclude_cars: set[str],
+    target: str,
+    seed: int,
+    max_tracks_per_car: int,
+    max_cars: int,
 ) -> list[HeldOutCar]:
     """Held-out cars from ``sessions``' DVSA labels instead of a corpus val
     split: every labelled car there (its tracks in those sessions only)
     except ``exclude_cars``, the cars any compared model trained on. A car
     seen under a misread plate in training escapes the exclusion; the plate
     gate makes that rare."""
-    exclude = exclude_cars or set()
     label_of: dict[str, str] = {}
     tracks_of: dict[str, set[tuple[str, int]]] = defaultdict(set)
     for sess in sessions:
@@ -250,7 +248,7 @@ def session_cars(
         except (OSError, json.JSONDecodeError) as exc:
             raise ValueError(f"{path}: no readable DVSA labels ({exc})") from exc
         for plate, row in labels.items():
-            if plate in exclude or not isinstance(row, dict):
+            if plate in exclude_cars or not isinstance(row, dict):
                 continue
             label = target_label(row, target)
             tids = row.get("track_ids") or []

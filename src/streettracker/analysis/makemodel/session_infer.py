@@ -364,8 +364,7 @@ class SessionInference(abc.ABC, Generic[C]):
         row yet), and the positions of the snaps to classify."""
         if args.only_changed:
             img_path, _ = self._files(args.session_dir)
-            saved = _saved_rows(img_path)
-            if saved is not None:
+            if saved := _saved_rows(img_path):
                 return self._keep_unchanged(clf, locator, snaps, saved)
             print(f"[{self.tag}] no saved rows in {img_path.name}; classifying every snap")
         return [None] * len(snaps), set(range(len(snaps)))
@@ -639,15 +638,12 @@ def _as_box(value: Any) -> Box | None:
     return (int(value[0]), int(value[1]), int(value[2]), int(value[3]))
 
 
-def _saved_rows(path: JsonFile[list[SnapRow]]) -> dict[tuple[int, int], SnapRow] | None:
-    """A per-image file's rows by ``(track_id, snap_index)``, or ``None``
-    when there is no readable file."""
-    data = path.read()
-    if not isinstance(data, list):
-        return None
+def _saved_rows(path: JsonFile[list[SnapRow]]) -> dict[tuple[int, int], SnapRow]:
+    """A per-image file's rows by ``(track_id, snap_index)``. None of them
+    when the file is missing or damaged."""
     return {
         (int(row["track_id"]), int(row["snap_index"])): row
-        for row in data
+        for row in path.read([])
         if isinstance(row, dict) and "track_id" in row and "snap_index" in row
     }
 

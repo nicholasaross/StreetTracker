@@ -35,7 +35,7 @@ def test_best_reads_leaves_out_the_tracks_with_none(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "left", [None, b"", b'{"labels": {"AB1', b"\x00" * 64, b"[]", b"{}", b'{"labels": []}']
+    "left", [None, b"", b'{"labels": {"AB1', b"\x00" * 64, b"[]", b"{}", b'{"labels": ["AB12CDE"]}']
 )
 def test_a_damaged_file_says_nothing(tmp_path: Path, left: bytes | None) -> None:
     path = JsonFile(tmp_path / "results.json")

@@ -41,6 +41,8 @@ from streettracker.common.fileio import atomic_write_json
 from streettracker.common.recover import recover_session
 from streettracker.common.schema import TrackRecord
 from streettracker.common.session_files import SessionFiles
+from streettracker.control.local_sessions import session_info
+from streettracker.control.orin import parse_session_start
 from streettracker.web.aggregate import build_showcase
 from streettracker.web.stats import build_stats
 from streettracker.web.uk_makes import load_benchmark
@@ -347,6 +349,25 @@ def test_showcase_does_without_colours(session: Path, left: bytes | None) -> Non
 
 
 # ----------------------------------------------------------------------
+# The control panel lists every session, and says what it can of it.
+
+
+def test_the_panel_undamaged(session: Path) -> None:
+    info = session_info(session)
+    assert (info.n_tracks, info.n_cars, info.n_persons, info.n_dvsa_labels) == (3, 2, 1, 1)
+
+
+@half_written
+def test_the_panel_lists_a_session_of_half_written_files(session: Path, left: bytes) -> None:
+    files = SessionFiles(session)
+    for path in (files.data, files.meta, files.dvsa_labels, files.static_plates):
+        _leave(path, left)
+    info = session_info(session)
+    assert (info.n_tracks, info.n_dvsa_labels, info.alpr_crop_mode) == (0, 0, None)
+    assert info.start_unix == parse_session_start(session.name)
+
+
+# ----------------------------------------------------------------------
 # people
 
 
@@ -507,7 +528,7 @@ def test_dvsa_apply_makes_no_data_file_of_its_own(session: Path) -> None:
 # that can't be read don't say so, and the reads there are have to stay.
 
 
-@damaged
+@pytest.mark.parametrize("left", [*_DAMAGE.values(), b"{}"], ids=[*_DAMAGE, "another-kind"])
 def test_alpr_run_keeps_the_reads_of_a_session_it_finds_no_snaps_in(
     session: Path, left: bytes | None
 ) -> None:

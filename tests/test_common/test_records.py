@@ -114,8 +114,8 @@ _CODE = """
 from pathlib import Path
 from typing import Any, Final, TypeVar
 from streettracker.common import fileio
-from streettracker.common.fileio import atomic_write_json, read_json
-from streettracker.common.records import BestRead, PlateReadRow, TrackRow
+from streettracker.common.fileio import JsonFile, atomic_write_json, read_json
+from streettracker.common.records import BestRead, DvsaLabels, PeopleFile, PlateReadRow, TrackRow
 from streettracker.common.session_files import SessionFiles, existing_file
 
 NAME: Final = "ocr_txet"
@@ -176,6 +176,11 @@ def files(f: SessionFiles, row: PlateReadRow, plain: Path) -> None:
     fileio.atomic_write_text(f.data, "anything")  # wrong: past its type
     read_json(plain, {})
     atomic_write_json(plain, "anything")
+
+
+def one_or_the_other(path: JsonFile[DvsaLabels] | JsonFile[PeopleFile]) -> None:
+    read_json(path)  # wrong: past its type
+    path.read()
 """
 
 

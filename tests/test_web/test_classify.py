@@ -376,6 +376,12 @@ def test_the_evidence_in_the_order_the_page_lists_it() -> None:
     assert c.evidence == {"n_sightings": 1, "parked_episodes": 1}
 
 
+def test_the_weekday_share_is_of_every_pass() -> None:
+    trips = [_trip(day, "08:30", _OUT) for day in _WEEK[:3]]
+    trips.append(_trip("2026-06-06", "17:45", _IN))  # a Saturday, and its only arrival
+    assert classify_vehicle(trips).evidence["weekday_frac"] == 0.75
+
+
 def test_a_pass_with_an_unreadable_time_counts_but_on_no_day() -> None:
     """Its position in time comes from the seconds, so it is still paired."""
     start, end, direction, _iso = _trip("2026-06-02", "17:45", _IN)

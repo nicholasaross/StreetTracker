@@ -485,5 +485,15 @@ def test_cli_writes_people_json(tmp_path: Path) -> None:
     assert_files_fit(session, "people")
 
 
+def test_cli_writes_where_it_is_told(tmp_path: Path) -> None:
+    session = tmp_path / "session_test"
+    session.mkdir()
+    (session / "session_test_data.json").write_text(json.dumps([_rec(1)]))
+    elsewhere = tmp_path / "people.json"
+    assert main([str(session), "--out", str(elsewhere)]) == 0
+    assert json.loads(elsewhere.read_text())["session"] == "session_test"
+    assert not (session / "session_test_people.json").exists()
+
+
 def test_cli_missing_dir(tmp_path: Path) -> None:
     assert main([str(tmp_path / "nope")]) == 2
