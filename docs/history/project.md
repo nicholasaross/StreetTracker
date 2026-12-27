@@ -1463,7 +1463,7 @@ itself. Outside Windows such a program would also find `ssh`, but only the PC ha
 
 **How it was checked.** The same two faults were planted again, with a second net behind the guard. The tests with the
 first fault asked for the tracker's state and the one with the second for the restart. Both were refused, nothing
-reached the second net, and the Orin's log shows no restart. The guard itself was broken in 24 ways, and its 23 tests
+reached the second net, and the Orin's log shows no restart. The guard itself was broken in 24 ways, and its 22 tests
 noticed each one.
 
 **The lesson:** before breaking a check on purpose, ask what it protects. If that is something live, cut the way to it

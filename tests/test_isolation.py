@@ -81,16 +81,17 @@ async def test_nor_by_a_connection_of_asyncio(host: str) -> None:
     isolation.take_refused()
 
 
-@pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])
-async def test_this_machine_itself_can(host: str) -> None:
+async def test_this_machine_itself_can() -> None:
     """The sites under test are served here."""
     server = await asyncio.start_server(lambda reader, writer: writer.close(), "127.0.0.1", 0)
     async with server:
         port = server.sockets[0].getsockname()[1]
-        reader, writer = await asyncio.open_connection(host, port)
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
         assert await reader.read() == b""
         writer.close()
-        await asyncio.to_thread(lambda: socket.create_connection((host, port), timeout=5).close())
+        await asyncio.to_thread(lambda: socket.create_connection(("127.0.0.1", port), 5).close())
+    # Only looked up: Windows would try ::1 first, and wait two seconds for it.
+    assert socket.getaddrinfo("localhost", port)
     assert isolation.take_refused() == []
 
 
@@ -105,9 +106,11 @@ def test_a_test_fails_when_the_code_hides_that_it_tried(tmp_path: Path) -> None:
         "        pass\n",
         encoding="utf-8",
     )
-    plain = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "tests.conftest"]
+    plain = ["-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "tests.conftest"]
+    # Without this it looks through every folder above, where other test runs come and go.
+    only_here = ["--rootdir", str(tmp_path), "--confcutdir", str(tmp_path)]
     inner = subprocess.run(
-        [*plain, str(tmp_path / "test_hides.py")],
+        [sys.executable, *plain, *only_here, str(tmp_path / "test_hides.py")],
         cwd=REPO,
         capture_output=True,
         text=True,
