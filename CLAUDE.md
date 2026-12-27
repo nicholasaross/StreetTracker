@@ -35,8 +35,8 @@ and append the dated account (numbers, method, what it replaced) to the matching
 - **Code `3e00bbd`**, started by a panel roll at 10:35 GMT on 2026-12-27 with five updated network packages
   ([detail](docs/history/project.md#security-updates-of-five-network-packages-the-big-ones-wait-2026-12-27)).
   The tracker's own code is still that of `2967dbc`. Rollback: `git checkout f888e37` + restart (the packages
-  suit both). The split of the longest functions (`ecd9fb1`) runs on the PC only: `git pull` here before the
-  next roll. JetPack 6, Python 3.10.
+  suit both). Everything newer runs on the PC only, from the split of the longest functions (`ecd9fb1`) on. The
+  Orin's disk has it up to `c5697f4`: `git pull` there before the next roll. JetPack 6, Python 3.10.
 - **`session_20261110_171836`** is the first session recorded with the summary-page stall fix
   (see [Device runtime notes](#device-runtime-notes-orin-nano-8gb-super)). The fix is confirmed
   on it (2026-11-13): tracks ending at a rebuild are at chance level, 29 against 21 expected.
@@ -258,8 +258,9 @@ publishes `makemodel-<run>`.
    a track that is out of sight (2026-12-27), the PC's scheduled tasks and CI's versions kept
    in the repo (same day), the longest functions split
    (same day: [what is where now](docs/history/project.md#the-longest-functions-split-2026-12-27)),
-   and types for the session files' records
-   (same day: [what they catch](docs/history/project.md#types-for-the-session-files-records-2026-12-27)).
+   and types for the session files' records, which the files' own paths carry
+   (same day: [what they catch](docs/history/project.md#types-for-the-session-files-records-2026-12-27),
+   [how they are used](docs/history/project.md#session-files-whose-paths-know-their-type-2026-12-27)).
    The rest are unapproved proposals; ask before starting one.
 4. **JetPack 7.** Blocked until `scripts/check_jp7_wheel.ps1` exits 0. Stay on JetPack 6; the
    plan is in [`docs/deployment.md`](docs/deployment.md#jetpack-7-upgrade-plan).
@@ -345,16 +346,16 @@ pull` _will_ rebuild at the new pin and is fatal if torch won't
 src/streettracker/
 ├── common/                 # shared across runtime + analysis
 │   ├── schema.py           # TrackRecord, SessionMeta @dataclass, the direction names
-│   ├── records.py          # the fields of each session file's records, for mypy
+│   ├── records.py          # the fields of each session file's records, for the type checkers
 │   ├── color.py            # COLOR_RANGES + vote_color()
 │   ├── config.py           # frozen-dataclass strict JSON loader
 │   ├── summary.py          # HTML dashboard generation
 │   ├── hourly.py           # build_hourly_rollup()
 │   ├── output.py           # EventLog, save_json
-│   ├── fileio.py           # atomic_write_json/text/bytes, and the four readers
+│   ├── fileio.py           # JsonFile, JsonLines (a typed path that reads and writes itself), atomic writes
 │   ├── filememo.py         # FileMemo: a value kept until one of its files changes
 │   ├── geometry.py         # point_in_polygon, iou
-│   └── session_files.py    # SessionFiles(session_dir): every per-session file path
+│   └── session_files.py    # SessionFiles(session_dir): every per-session file, by name and type
 ├── inference/              # YOLO + BotSORT via Ultralytics
 ├── sources/                # RTSP (FFmpeg), file (NVDEC on Orin)
 ├── device/                 # Orin-only: live runtime, snapshotter, dashboard, IR
@@ -375,38 +376,43 @@ help and the dispatch are both built from that table, so add a subcommand
 there and nowhere else. A command's module is imported only when it runs;
 keep `cli/__init__.py` and `cli/commands.py` free of heavy imports.
 
-**Writing session files.** Write any file that outlives the command with
-`common.fileio.atomic_write_json` / `atomic_write_text` (temp file, then
-rename; on Windows the rename retries while the showcase or panel has the
-target open), not a plain `write_text`. Build per-session paths with
-`SessionFiles(session_dir).<name>` (`common/session_files.py`) instead of an
-`f"{label}_<suffix>"` literal; a new per-session file gets a property there
-and a line in `tests/test_common/test_session_files.py`. The device's summary
-page and end-of-session JSON use the same helpers; only its image saves (4K
-snaps, thumbnails) and the append-only logs write in place.
+**Session files (2026-12-27).** Read and write one through its path, `SessionFiles(session_dir).<name>`
+(`common/session_files.py`), which knows what the file holds. Never use `json.loads`, `write_text` or
+an `f"{label}_<suffix>"` name. The methods differ in what a missing or half-written file does, so
+choose by that:
 
-**Reading session files (2026-12-26).** Use one of the four readers in
-`common/fileio.py`, never `json.loads` on a file. They differ in what a missing or
-half-written file does, so choose by that:
-
-| Reader | Missing or damaged | For |
+| Method | Missing or damaged | For |
 | --- | --- | --- |
-| `read_json(path, default)` | gives the default | a file a session can lack |
-| `require_json(path)` | raises | a command's own input, and settings |
-| `iter_jsonl(path)` | a missing file raises; a torn line is skipped and logged | reading a log |
-| `require_jsonl(path)` | raises | records that will be written back: a skipped line would be deleted |
+| `.read(default)` | gives the default | a file a session can lack |
+| `.require()` | raises | a command's own input, and records that will be written back |
+| `.rows()`, of a `.jsonl` log | a missing file raises; a torn line is skipped and logged | reading a log. Don't write its rows back: a skipped line would be deleted |
+| `.write(value)` | | replaces the file in one step: a reader sees the old file or the new one |
 
-`existing_file(SessionFiles(d).<name>)` also finds the file when the folder was renamed.
-What each command makes of a damaged file is pinned in
-`tests/test_damaged_session_files.py`: a new reader gets a test there.
+- For a missing file `.read()` gives `None`. With a default, a file that holds another kind of value (a
+  list where a record is due) counts as damaged too.
+- `existing_file(SessionFiles(d).<name>)` also finds the file when the folder was renamed.
+- What each command makes of a damaged file is pinned in `tests/test_damaged_session_files.py`: a new
+  reader gets a test there.
+- A new session file gets a property in `SessionFiles`, with its type, and a line in
+  `tests/test_common/test_session_files.py`.
+- Any other file that outlives the command (settings, manifests, what the sites remember) goes through
+  `read_json`, `require_json`, `atomic_write_json` and `atomic_write_text` in `common/fileio.py`. A write
+  goes to a temporary file that is then renamed; on Windows the rename retries while a site has the
+  target open.
+- The device writes its summary page and end-of-session JSON in the same way. Only its image saves (4K
+  snaps, thumbnails) and the append-only logs write in place.
 
-**Name the type of what you read (2026-12-27).** `common/records.py` lists the fields of each
-session file's records, and `read_json` returns `Any`, so write
-`reads: list[PlateReadRow] = read_json(files.alpr, [])`. mypy then refuses a misspelt field in
-`row["x"]` and, through `scripts/mypy_record_keys.py`, in `row.get("x")`. It can't check
-`"x" in row`, a name known only at run time, or `.get` on a type variable. A new field goes into
-the type's second part (`total=False`), because older files lack it. The types do nothing at run
-time. `tests/record_shapes.py` checks a written file against them; the tests of each command use it.
+**The fields of their records have types**, in `common/records.py`. They do nothing at run time.
+
+- mypy refuses a misspelt field in `row["x"]` and, through `scripts/mypy_session_files.py`, in
+  `row.get("x")`, and a session file read or written with one of the plain functions. It can't check
+  `"x" in row`, a name known only at run time, or `.get` on a type variable.
+- A new field goes into the type's second part (`total=False`), because older files lack it. Read it with
+  `.get`, or ask first with `if "x" in row`: `basedpyright`, which CI runs for this one rule, refuses a
+  plain `row["x"]`.
+- The test of a command that writes a session file checks the file against its type, with
+  `assert_files_fit` from `tests/record_shapes.py`. `python -m tests.record_shapes output` checks every
+  session on the PC.
 
 ### Device runtime notes (Orin Nano 8GB Super)
 
@@ -535,6 +541,7 @@ uv run pytest                                            # tests
 uv run ruff check src/ tests/                            # lint
 uv run ruff format src/ tests/                           # format
 uv run mypy src/                                         # type-check
+uv run basedpyright                                      # type-check for one more mistake: a field that older sessions lack, read as if it were always there
 uv run streettracker batch sample.mp4                    # batch dev-box
 uv run streettracker export-engine yolov8m.pt            # build TRT on device
 uv run streettracker alpr-run output/<session>           # offline ALPR
@@ -568,13 +575,14 @@ sees them. Either run from PowerShell / cmd, or prefix with
 
 ## Tests and CI
 
-Tests at HEAD (2026-12-27): **about 2,480 passing on the dev box, on Python 3.10.**
+Tests at HEAD (2026-12-27): **about 2,500 passing on the dev box, on Python 3.10.**
 CI runs them in two jobs: `test` (no torch; the 9 torch-gated classifier modules
 skip there) and `test-torch` (the `test_makemodel` directory, which holds those 9
 modules among its 231 tests, on CPU wheels). CI also
 enforces `ruff check`, `ruff format --check`, `mypy` (`[tool.mypy]` in
-`pyproject.toml`) and a complexity limit of 15. No function is over it: split one
-that grows past it, and don't exempt it with a `# noqa: C901`.
+`pyproject.toml`), one rule of `basedpyright` (`[tool.basedpyright]`) and a complexity
+limit of 15. No function is over it: split one that grows past it, and don't exempt
+it with a `# noqa: C901`.
 The tracked `.claude/*.py` scripts are checked too, without being run: CI runs
 pyflakes over them (`ruff check --select F .claude/`), and
 `tests/test_claude_scripts.py` fails when one uses a package name that no longer
