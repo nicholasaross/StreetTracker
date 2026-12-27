@@ -10,6 +10,8 @@ from streettracker.analysis.dvsa_apply import apply_dvsa_labels
 from streettracker.analysis.dvsa_apply import main as dvsa_apply_main
 from streettracker.common.schema import TrackRecord
 
+from ..record_shapes import assert_files_fit
+
 
 def _write_session(
     tmp_path: Path,
@@ -73,6 +75,7 @@ def test_apply_writes_make_model_to_data_and_events(
     back = TrackRecord.from_json_dict(rec)
     assert back.make == "FORD"
     assert back.make_model_source == "dvsa"
+    assert_files_fit(session, "data", "events")
 
 
 def test_apply_leaves_unlabelled_tracks_none(tmp_path: Path, sample_track: TrackRecord) -> None:

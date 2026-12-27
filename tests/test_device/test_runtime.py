@@ -682,11 +682,16 @@ def test_what_a_session_leaves_fits_the_record_types(tmp_path: Path) -> None:
     ctx.frame_h = _FRAME_H
     files = SessionFiles(ctx.output_dir)
     ctx.event_log, ctx.trajectory_log = EventLog(files.events), EventLog(files.trajectories)
+    infrared = IREventLog(files.ir_events)
+    infrared.append_start(_T0_WALL)
+    infrared.append_end(_T0_WALL + 60)
+    infrared.close()
     finalize_track(ctx, _moving_track())
     write_session_outputs(ctx, no_html=True, no_json=False)
     ctx.event_log.close()
     ctx.trajectory_log.close()
-    assert_files_fit(ctx.output_dir, "events", "trajectories", "data", "meta")
+    written = ("events", "trajectories", "ir_events", "data", "meta", "hourly")
+    assert_files_fit(ctx.output_dir, *written)
 
 
 def test_write_session_outputs_respects_skip_flags(tmp_path: Path) -> None:

@@ -24,6 +24,8 @@ from streettracker.analysis.vehicle_locator import (
     resolve_crop_settings,
 )
 
+from ..record_shapes import assert_files_fit
+
 # Snap is 400x300; the sub-stream is 640x360, so hints scale x*0.625, y*0.833.
 _W, _H = 400, 300
 
@@ -225,6 +227,7 @@ def test_close_persists_boxes(tmp_path: Path) -> None:
     loc.close()
     data = json.loads((sess / "session_s_vehicle_boxes.json").read_text())
     assert list(data["boxes"]) == ["vehicle_1_main_1.jpg"]
+    assert_files_fit(sess, "vehicle_boxes")
 
 
 # ----------------------------------------------------------------------
@@ -422,6 +425,7 @@ def test_settle_finds_the_crops_a_first_pass_got_wrong(tmp_path: Path) -> None:
         }
     ]
     assert written["rule"]["same_box_iou"] == 0.9
+    assert_files_fit(sess, "stationary_vehicles")
 
 
 def test_settle_changes_nothing_once_the_cache_is_full(tmp_path: Path) -> None:

@@ -88,12 +88,23 @@ def test_rollup_by_track_picks_the_highest_confidence() -> None:
             "det_conf": 0.95,
             "canonical_uk_shape": True,
         },
+        # The surest of all, but by the plate reader that was removed.
+        {
+            "pipeline": "other",
+            "track_id": 1,
+            "snap_index": 4,
+            "image": "d.jpg",
+            "ocr_text": "AB12CDE",
+            "ocr_conf": 0.99,
+            "det_conf": 0.95,
+            "canonical_uk_shape": True,
+        },
         # Records with no OCR are skipped entirely
         {
             "pipeline": "preferred",
             "track_id": 2,
             "snap_index": 1,
-            "image": "d.jpg",
+            "image": "e.jpg",
             "ocr_text": None,
             "ocr_conf": None,
             "det_conf": None,

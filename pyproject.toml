@@ -73,6 +73,9 @@ dev = [
     "pytest-asyncio>=0.24",
     "ruff>=0.6",
     "mypy>=1.10",
+    # For one check that mypy has no counterpart to: [tool.basedpyright] below.
+    # Unlike pyright's own package it brings all it needs, at the lock's version.
+    "basedpyright>=1.40",
 ]
 
 [project.scripts]
@@ -147,6 +150,16 @@ mypy_path = "src"
 ignore_missing_imports = true
 # Checks what mypy alone misses about the session files' records.
 plugins = ["scripts/mypy_session_files.py"]
+
+[tool.basedpyright]
+# One rule only; mypy does the rest. A session recorded before a field came
+# hasn't got it, so row["field"] stops with a KeyError there. mypy lets that
+# pass and gives a plugin no way to step in. This refuses it, unless the code
+# asks first with `if "field" in row`.
+include = ["src"]
+pythonVersion = "3.10"
+typeCheckingMode = "off"
+reportTypedDictNotRequiredAccess = "error"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

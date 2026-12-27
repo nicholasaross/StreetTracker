@@ -576,7 +576,9 @@ def _rollup_by_track(records: list[PlateReadRow]) -> PlateRollup:
 
     by_track: dict[int, list[PlateReadRow]] = defaultdict(list)
     for r in records:
-        if r.get("ocr_text") and not (r.get("static_suspect") or r.get("colour_suspect")):
+        if r["pipeline"] != "preferred" or not r.get("ocr_text"):
+            continue  # an old file can hold the reads of a second reader, since removed
+        if not (r.get("static_suspect") or r.get("colour_suspect")):
             by_track[r["track_id"]].append(r)
 
     tracks: list[TrackReads] = []

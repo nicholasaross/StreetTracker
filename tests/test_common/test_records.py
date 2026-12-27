@@ -1,5 +1,5 @@
-"""The record types: the same fields as the dataclasses they mirror, and mypy
-refusing a field name that a record hasn't got.
+"""The record types: the same fields as the dataclasses they mirror, and the
+type checkers refusing a field that a record hasn't got, or can lack.
 
 That the files the commands write fit the types is checked beside each
 command's own tests, with ``tests/record_shapes.py``."""
@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import dataclasses
 import re
+import subprocess
+import sys
 import typing
 from pathlib import Path
 from typing import Any
@@ -189,5 +191,54 @@ def test_mypy_refuses_a_name_that_no_such_record_has(
     )
     assert err == ""
     found = {int(n) for n in re.findall(r"snippet\.py:(\d+): error:", out)}
-    lines = _CODE.splitlines()
-    assert found == {n for n, line in enumerate(lines, 1) if "# wrong" in line}, out
+    assert found == _marked_wrong(_CODE), out
+
+
+def _marked_wrong(code: str) -> set[int]:
+    return {n for n, line in enumerate(code.splitlines(), 1) if "# wrong" in line}
+
+
+# ----------------------------------------------------------------------
+# What mypy lets pass, and basedpyright (also in pyproject.toml) doesn't: a
+# field that a file can lack, read as if it were always there.
+
+_CAN_LACK = """
+from streettracker.common.records import MetaRow, TrackRow
+from streettracker.common.session_files import SessionFiles
+
+
+def reads(r: TrackRow, meta: MetaRow | None) -> None:
+    r["main_snap_bboxes_done"]  # wrong
+    r["main_snaps"]
+    r.get("main_snap_bboxes_done")
+    if "main_snap_bboxes_done" in r:
+        r["main_snap_bboxes_done"]
+    if r.get("class_suspect"):
+        r["class_suspect"]  # wrong: only `in` counts as asking first
+    if meta and meta["frames_dropped"]:  # wrong
+        pass
+    r["class_suspect"] = True
+
+
+def files(f: SessionFiles) -> None:
+    for read in f.alpr.read([]):
+        read["static_suspect"]  # wrong
+        read["ocr_text"]
+    [t["entry_point_frac"] for t in f.data.require()]  # wrong
+"""
+
+
+def test_a_field_that_a_file_can_lack_is_not_read_as_if_it_were_there(tmp_path: Path) -> None:
+    pytest.importorskip("basedpyright")
+    snippet = tmp_path / "snippet.py"
+    snippet.write_text(_CAN_LACK, encoding="utf-8")
+    checked = subprocess.run(
+        [sys.executable, "-m", "basedpyright", str(snippet)],
+        cwd=_REPO,  # where pyproject.toml is
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    said = checked.stdout + checked.stderr
+    found = {int(n) for n in re.findall(r"snippet\.py:(\d+):\d+ - error:", said)}
+    assert found == _marked_wrong(_CAN_LACK), said

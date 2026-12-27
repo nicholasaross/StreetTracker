@@ -18,6 +18,8 @@ from streettracker.analysis.alpr.base import PlateRead
 from streettracker.cli import alpr_rescore
 from streettracker.control.progress import make_parser
 
+from ..record_shapes import assert_files_fit
+
 SESSION = "session_20260801_000000"
 
 # crop width -> what the "OCR" reads on it
@@ -105,11 +107,9 @@ def _records(d: Path) -> list[dict]:
     return json.loads((d / f"{SESSION}_alpr.json").read_text())
 
 
-def _by_tid(d: Path, pipeline: str = "preferred") -> dict[int, dict]:
+def _by_tid(d: Path) -> dict[int, dict]:
     rollup = json.loads((d / f"{SESSION}_alpr_by_track.json").read_text())
-    return {
-        t["track_id"]: t[f"best_{pipeline}"] for t in rollup["tracks"] if f"best_{pipeline}" in t
-    }
+    return {t["track_id"]: t["best_preferred"] for t in rollup["tracks"]}
 
 
 def test_rescores_fast_plate_ocr_reads_and_rewrites_rollup(tmp_path: Path, capsys) -> None:  # noqa: ANN001
@@ -133,6 +133,7 @@ def test_rescores_fast_plate_ocr_reads_and_rewrites_rollup(tmp_path: Path, capsy
     assert stamp["ocr_conf"] == "min_char"
     assert stamp["crop_mode"] == "fullframe"  # other provenance kept
     assert "ocr_rescored_at" in stamp
+    assert_files_fit(d, "alpr", "alpr_by_track", "static_plates")
 
     out = capsys.readouterr().out
     assert "[batch] 2/2 done" in out  # the control panel's progress format
