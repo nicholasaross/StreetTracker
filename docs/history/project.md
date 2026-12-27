@@ -1343,10 +1343,27 @@ None of the five touches a picture, so plate reads and predictions can't change.
 | the connection to the DVSA and to its login server | certificates accepted, as before |
 | a dry run of the install | these five change, nothing else |
 
-**The Orin keeps the old versions** until they are installed there by name, at a roll. A bare `uv sync` there is as
-wrong as ever.
+**Live on the PC** since 10:22 GMT the same day. All 9,401 pages and answers of both sites came out as before, but for
+the panel's training page, which is different at every load. So did an enrich of 60 pictures, and 300 pictures from
+the gallery.
 
-To go back on the PC: `git checkout cdab4b3 -- uv.lock`, then sync.
+**Live on the Orin** since the panel roll at 10:35 GMT, in `session_20261227_103537`. The five were installed there by
+name ([how](../deployment.md#updating-single-packages-on-the-orin)), because a bare `uv sync` can break PyTorch there.
+The tracker's own code didn't change. Before the install, the old and the new versions ran beside the tracker, the new
+ones from a folder of their own:
+
+| What ran on the Orin | Old versions | New versions |
+| --- | --- | --- |
+| 4K pictures from the camera, with the tracker's own code: one alone, two at once, and with pauses of up to 17 s | 11 of 11 landed | 11 of 11 landed |
+| 41 requests to the tracker's page: pages, pictures, parts of pictures, files outside its folder | | the same answers as the page then running |
+| the whole tracker loaded, with PyTorch, TensorRT and Ultralytics | | works |
+
+After the restart the log's first minute was the same as that morning's, line for line. In its first five minutes the
+tracker fetched 28 pictures. All of them landed whole, in 0.63 s each (median), against 0.67 s in the session before.
+
+To go back on the PC: `git checkout cdab4b3 -- uv.lock`, then sync. On the Orin: `uv pip install --python
+.venv/bin/python --no-deps aiohttp==3.13.5 certifi==2026.4.22 multidict==6.7.1 urllib3==2.7.0 yarl==1.24.2`, then
+restart.
 
 **What waits, and why:**
 
