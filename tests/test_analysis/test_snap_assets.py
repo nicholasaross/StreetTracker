@@ -406,6 +406,9 @@ def test_read_image_returns_none_for_every_unreadable_file(tmp_path: Path) -> No
         "zeros": bytes(len(data)),  # an interrupted pull
         "junk": bytes(range(256)) * 8,
         "cut short": data[: len(data) // 2],
+        # An interrupted pull, too. The vehicles found in a snap are saved under
+        # its name, so those of a half picture would outlive the next pull.
+        "half zeros": data[: len(data) // 2] + bytes(len(data) - len(data) // 2),
         "without its end": data[:-2],
     }.items():
         path = tmp_path / "damaged.jpg"

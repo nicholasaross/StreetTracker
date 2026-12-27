@@ -10,7 +10,8 @@ R->L per-car canonical rate from 7-10 % to 75-93 % on the SAME images
 
 Strategy per snap:
 
-1. detect vehicles on the FULL frame (ultralytics, COCO car/bus/truck);
+1. take the vehicles found on the FULL frame. The caller looks for them, once
+   for this and for the classifiers (``vehicle_locator.VehicleBoxCache``);
 2. keep candidates that are on the road (operator polygon) and big
    enough to plausibly carry a readable plate;
 3. rank by distance to the per-snap bbox hint -- the hint is stale but
@@ -55,10 +56,6 @@ DEFAULT_PAD_PX = 30
 # car is almost always rank 0 or 1; more just adds background risk.
 DEFAULT_MAX_CANDIDATES = 2
 
-# Full-frame inference size for the vehicle stage. 4512-wide snaps at
-# 1920 keep even far-zone cars (>=45 px) comfortably detectable.
-DEFAULT_VEHICLE_IMGSZ = 1920
-
 # The bottom-centre retry only tries vehicles overlapping the hint by at
 # least this IoU. Without it the retry also read cars parked mid-street,
 # and the static filter grew new parked-plate spots from those reads that
@@ -66,8 +63,6 @@ DEFAULT_VEHICLE_IMGSZ = 1920
 # 9 tracks lost a gate-passing read). At 0.1 every correct new read in
 # that session stayed (IoU 0.13-0.35) and parked-spot reads fell 87 -> 22.
 DEFAULT_RETRY_MIN_HINT_IOU = 0.1
-
-_VEHICLE_COCO_CLASSES = (2, 5, 7)  # car, bus, truck
 
 
 def load_road_polygon(
@@ -150,8 +145,8 @@ def rank_vehicle_candidates(
 
 
 class TrajectoryCropDetector:
-    """Wraps a plate detector with full-frame vehicle detection and
-    trajectory-anchored candidate selection.
+    """Points a plate detector at the tracked vehicle: of the vehicles found
+    in the picture, the ones likeliest to be it by the track's trajectory.
 
     ``road_polygon_frac`` is the operator-traced road outline as
     fractional ``(x, y)`` vertices (resolution-independent, the same
@@ -162,55 +157,34 @@ class TrajectoryCropDetector:
     def __init__(
         self,
         plate_detector: Any,
-        vehicle_model: str = "yolov8m.pt",
         road_polygon_frac: list[tuple[float, float]] | None = None,
         *,
         min_vehicle_h_px: int = DEFAULT_MIN_VEHICLE_H_PX,
         pad_px: int = DEFAULT_PAD_PX,
         max_candidates: int = DEFAULT_MAX_CANDIDATES,
-        vehicle_conf: float = 0.2,
-        vehicle_imgsz: int = DEFAULT_VEHICLE_IMGSZ,
         retry_min_hint_iou: float = DEFAULT_RETRY_MIN_HINT_IOU,
     ) -> None:
         self._plate_detector = plate_detector
         self._retry_min_iou = retry_min_hint_iou
-        self._vehicle_model_spec = vehicle_model
         self._poly_frac = road_polygon_frac
         self._min_h = min_vehicle_h_px
         self._pad = pad_px
         self._max_candidates = max_candidates
-        self._vehicle_conf = vehicle_conf
-        self._imgsz = vehicle_imgsz
-        self._yolo: Any = None
         self.name = f"fullframe-{getattr(plate_detector, 'name', 'unknown')}"
-
-    def _ensure_loaded(self) -> None:
-        if self._yolo is not None:
-            return
-        from ultralytics import YOLO
-
-        self._yolo = YOLO(self._vehicle_model_spec)
 
     def detect(
         self,
         image: np.ndarray,
         *,
         bbox_hint: tuple[int, int, int, int] | None = None,
+        vehicles: list[Box] | None = None,
     ) -> PlateDetection | None:
+        if vehicles is None:
+            # Not the same as none found, which falls back to the hint crop.
+            raise ValueError("nobody looked for the vehicles in this picture")
         h, w = image.shape[:2]
-        self._ensure_loaded()
-
-        result = self._yolo.predict(
-            image,
-            classes=list(_VEHICLE_COCO_CLASSES),
-            conf=self._vehicle_conf,
-            imgsz=self._imgsz,
-            verbose=False,
-        )[0]
-        xy = result.boxes.xyxy.cpu().numpy()
-        boxes: list[Box] = [(float(r[0]), float(r[1]), float(r[2]), float(r[3])) for r in xy]
         tried = rank_vehicle_candidates(
-            boxes,
+            vehicles,
             w,
             h,
             bbox_hint=bbox_hint,
@@ -247,7 +221,7 @@ class TrajectoryCropDetector:
                 retry = [
                     b
                     for b in rank_vehicle_candidates(
-                        boxes,
+                        vehicles,
                         w,
                         h,
                         bbox_hint=bbox_hint,

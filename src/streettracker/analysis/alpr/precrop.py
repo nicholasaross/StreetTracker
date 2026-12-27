@@ -42,6 +42,8 @@ from streettracker.analysis.alpr.base import PlateDetection
 if TYPE_CHECKING:
     import numpy as np
 
+    from streettracker.analysis.alpr.fullframe import Box
+
 # COCO classes that count as a vehicle for pre-crop purposes.
 # 2 = car, 5 = bus, 7 = truck. Bicycle (1) and motorcycle (3) excluded
 # -- their bboxes are too small/skinny for plate detection to benefit.
@@ -116,6 +118,7 @@ class PreCropDetector:
         image: np.ndarray,
         *,
         bbox_hint: tuple[int, int, int, int] | None = None,
+        vehicles: list[Box] | None = None,
     ) -> PlateDetection | None:
         """Detect a plate.
 
@@ -132,6 +135,8 @@ class PreCropDetector:
         recorded before the runtime started persisting per-snap
         bboxes (older data) and for one-off images that aren't from
         a tracked session.
+
+        ``vehicles`` is ignored: this wrapper looks for its own.
         """
         import numpy as np
 

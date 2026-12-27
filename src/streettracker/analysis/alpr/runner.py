@@ -1,15 +1,16 @@
 """``PipelineRunner`` reads one snap with a ``Detector`` and a ``Recognizer``.
 
-It holds everything around the two models: opening the snap, the ghost mask,
-cropping the plate and saving the crop, the timing, and turning a failure
-into a result. The models plug in behind two small protocols, so the tests
-run it with stubs.
+It holds everything around the two models: opening the snap, finding the
+vehicles in it, the ghost mask, cropping the plate and saving the crop, the
+timing, and turning a failure into a result. The models plug in behind two
+small protocols, so the tests run it with stubs.
 
 Ported from NanoTracker's ``alpr/pipelines/runner.py``.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
@@ -25,6 +26,8 @@ from streettracker.common.fileio import atomic_write_bytes
 if TYPE_CHECKING:
     import numpy as np
 
+    from streettracker.analysis.alpr.fullframe import Box
+
 
 class Detector(Protocol):
     name: str
@@ -34,12 +37,13 @@ class Detector(Protocol):
         image: np.ndarray,
         *,
         bbox_hint: tuple[int, int, int, int] | None = None,
+        vehicles: list[Box] | None = None,
     ) -> PlateDetection | None:
-        """Detect a plate. Optional ``bbox_hint`` gives the
-        tracked-vehicle bbox in *image*'s pixel coords; detectors that
-        know how to use it (e.g. :class:`PreCropDetector`) skip their
-        own vehicle-detection step. Detectors that don't care must
-        accept the kwarg and ignore it.
+        """Detect a plate. ``bbox_hint`` is the tracked vehicle's box, and
+        ``vehicles`` every vehicle's when the runner looks for them, both in
+        *image*'s pixel coords. :class:`PreCropDetector` uses the first,
+        :class:`TrajectoryCropDetector` both. A detector that has no use for
+        one must accept it and ignore it.
         """
         ...
 
@@ -60,6 +64,7 @@ class PipelineRunner:
         recognizer: Recognizer,
         *,
         plate_pad_frac: float = 0.10,
+        find_vehicles: Callable[[str, np.ndarray], list[Box]] | None = None,
     ) -> None:
         self.name = name
         self._detector = detector
@@ -72,6 +77,9 @@ class PipelineRunner:
         # whole plate to segment. Default 0.10 preserves the historical
         # behaviour; the experiment sweeps this.
         self._plate_pad_frac = plate_pad_frac
+        # The vehicles in a snap, by its file name and picture, for a detector
+        # that picks among them (``VehicleBoxCache.boxes``).
+        self._find_vehicles = find_vehicles
 
     def run(
         self,
@@ -111,9 +119,14 @@ class PipelineRunner:
                 if image is None:
                     result.error = "imread_failed"
                     return result
+                vehicles = None
+                if self._find_vehicles is not None:
+                    # Before the mask goes in. The classifiers crop by the same
+                    # boxes, and the mask would cut into a car passing behind it.
+                    vehicles = self._find_vehicles(image_path.name, image)
                 if ghost_rects:
                     _blank_rects(image, ghost_rects, ghost_source_size)
-                detection = self._detector.detect(image, bbox_hint=bbox_hint)
+                detection = self._detector.detect(image, bbox_hint=bbox_hint, vehicles=vehicles)
                 if detection is not None:
                     crop = crop_with_padding(image, detection.bbox, pad_frac=self._plate_pad_frac)
                     crop_path = _save_crop(crop, crop_out_dir, image_path.name)

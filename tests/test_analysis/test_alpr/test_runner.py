@@ -22,9 +22,11 @@ class _FakeDetector:
     def __init__(self, detection: PlateDetection | None) -> None:
         self._d = detection
         self.last_bbox_hint: tuple[int, int, int, int] | None = None
+        self.last_vehicles: list | None = None
 
-    def detect(self, image, *, bbox_hint=None):  # noqa: ANN001 — runtime test stub
+    def detect(self, image, *, bbox_hint=None, vehicles=None):  # noqa: ANN001 — runtime test stub
         self.last_bbox_hint = bbox_hint
+        self.last_vehicles = vehicles
         return self._d
 
 
@@ -41,8 +43,8 @@ class _FakeRecognizer:
 class _ExplodingDetector:
     name = "boom-det"
 
-    def detect(self, image, *, bbox_hint=None):  # noqa: ANN001
-        del bbox_hint
+    def detect(self, image, *, bbox_hint=None, vehicles=None):  # noqa: ANN001
+        del bbox_hint, vehicles
         raise RuntimeError("kaboom")
 
 
@@ -170,8 +172,8 @@ def test_run_ghost_rects_zero_image_before_detect(tmp_path: Path) -> None:
     class _PeekDetector:
         name = "peek"
 
-        def detect(self, image, *, bbox_hint=None):  # noqa: ANN001
-            del bbox_hint
+        def detect(self, image, *, bbox_hint=None, vehicles=None):  # noqa: ANN001
+            del bbox_hint, vehicles
             # Mask rect at source_size [3840, 2160] is [750, 700,
             # 960, 860]; scaled to 384x216 (sx=sy=0.1) it becomes
             # [75, 70, 96, 86]. (78, 85) is inside that rect.
@@ -206,8 +208,8 @@ def test_run_ghost_rects_without_source_size_uses_raw_coords(
     class _PeekDetector:
         name = "peek"
 
-        def detect(self, image, *, bbox_hint=None):  # noqa: ANN001
-            del bbox_hint
+        def detect(self, image, *, bbox_hint=None, vehicles=None):  # noqa: ANN001
+            del bbox_hint, vehicles
             # Rect (50, 50, 150, 100) in raw pixel coords; (75, 75)
             # is inside.
             seen_pixel["centre"] = int(image[75, 75, 0])
@@ -389,7 +391,7 @@ def test_run_reads_the_picture_it_is_given(tmp_path: Path) -> None:
     seen: list[np.ndarray] = []
 
     class _Watching(_FakeDetector):
-        def detect(self, image, *, bbox_hint=None):  # noqa: ANN001
+        def detect(self, image, *, bbox_hint=None, vehicles=None):  # noqa: ANN001
             seen.append(image.copy())
             return None
 
@@ -407,6 +409,55 @@ def test_run_reads_the_picture_it_is_given(tmp_path: Path) -> None:
     assert res.error is None
     assert seen[0].shape == (100, 200, 3)
     assert (seen[0][:, :50] == 0).all() and (seen[0][:, 50:] == 7).all()
+
+
+def test_the_vehicles_are_looked_for_before_the_mask_goes_in(tmp_path: Path) -> None:
+    """The classifiers crop by the same boxes, and they mask nothing."""
+    looked_at: list[tuple[str, int]] = []
+    found = [(60.0, 10.0, 120.0, 90.0)]
+
+    def find_vehicles(name: str, image: np.ndarray) -> list:
+        looked_at.append((name, int(image.min())))
+        return found
+
+    picture = np.full((100, 200, 3), 7, dtype=np.uint8)
+    detector = _FakeDetector(detection=None)
+    runner = PipelineRunner(
+        "fake", detector, _FakeRecognizer(read=None), find_vehicles=find_vehicles
+    )
+    res = runner.run(
+        image_path=tmp_path / "vehicle_1_main_1.jpg",
+        track_id=1,
+        snap_index=1,
+        class_name="vehicle",
+        crop_out_dir=tmp_path / "crops",
+        image=picture,
+        ghost_rects=[(0, 0, 50, 100)],
+    )
+    assert res.error is None
+    assert looked_at == [("vehicle_1_main_1.jpg", 7)]  # nothing was blank yet
+    assert (picture[:, :50] == 0).all()
+    assert detector.last_vehicles is found
+
+
+def test_a_search_for_vehicles_that_fails_is_that_snaps_error(
+    vehicle_snap: Path, tmp_path: Path
+) -> None:
+    looked_at: list[str] = []
+
+    def find_vehicles(name: str, image: np.ndarray) -> list:
+        looked_at.append(name)
+        raise RuntimeError("out of memory")
+
+    runner = PipelineRunner(
+        "fake", _FakeDetector(None), _FakeRecognizer(None), find_vehicles=find_vehicles
+    )
+    res = runner.run(vehicle_snap, 1, 1, "vehicle", tmp_path / "crops")
+    assert res.error == "RuntimeError: out of memory"
+    # A snap that can't be opened has nothing to look at.
+    res = runner.run(tmp_path / "gone.jpg", 1, 1, "vehicle", tmp_path / "crops")
+    assert res.error == "imread_failed"
+    assert looked_at == [vehicle_snap.name]
 
 
 @pytest.mark.parametrize(

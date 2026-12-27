@@ -1,11 +1,12 @@
-"""``streettracker alpr-run`` end to end, with a stub detector and recogniser.
+"""``streettracker alpr-run`` end to end, with stubs for the models.
 
 The real pipeline needs the ``alpr`` extra and a GPU. Here ``main()`` runs
 against a small synthetic session, with everything of ours real (snap
-discovery, bbox hints, the ghost mask, ``PipelineRunner``, the static-plate
-filter, the plate-colour check, the per-track rollup, the files written) and
-only the two models replaced: a detector that returns the plate box painted
-into each snap, and a recogniser that returns that snap's scripted text.
+discovery, bbox hints, the vehicle boxes, the ghost mask, ``PipelineRunner``,
+the static-plate filter, the plate-colour check, the per-track rollup, the
+files written) and only the models replaced: a detector that returns the
+plate box painted into each snap, a recogniser that returns that snap's
+scripted text, and a vehicle detector.
 
 Also covered: which detector and recogniser ``_build_pipeline`` wires up for
 each flag combination, and the small loaders around ``main()``.
@@ -23,13 +24,15 @@ from typing import Any
 import numpy as np
 import pytest
 
-from streettracker.analysis import snap_assets
+from streettracker.analysis import snap_assets, vehicle_locator
 from streettracker.analysis.alpr import preferred as preferred_mod
 from streettracker.analysis.alpr.base import PlateDetection, PlateRead
 from streettracker.analysis.alpr.fullframe import TrajectoryCropDetector
 from streettracker.analysis.alpr.precrop import PreCropDetector
 from streettracker.analysis.alpr.runner import PipelineRunner
+from streettracker.analysis.vehicle_locator import SnapVehicleLocator, VehicleBoxCache
 from streettracker.cli import alpr_run
+from streettracker.common.session_files import SessionFiles
 from streettracker.control.progress import make_parser
 from streettracker.control.prompts import summarize_issue
 
@@ -116,21 +119,45 @@ def _paint(snap: _Snap, snap_id: int) -> np.ndarray:
 
 
 class _SceneModels:
-    """The stub detector and recogniser. The detector reads the snap's id
-    from its corner and returns the plate box painted into it; the recogniser
-    then returns that snap's scripted read."""
+    """The stub models. The detector reads the snap's id from its corner and
+    returns the plate box painted into it; the recogniser then returns that
+    snap's scripted read. The vehicle detector finds one car, round the plate."""
 
     name = "scene"
 
     def __init__(self) -> None:
         self.current: _Snap | None = None
         self.hints: dict[str, Box | None] = {}
+        #: By snap: the vehicles the detector was given.
+        self.vehicles: dict[str, list | None] = {}
+        #: The snaps searched for vehicles, in order, and with which model.
+        self.searched: list[tuple[str, str]] = []
+        self.vehicle_model = ""
         self.ghost_block_brightness: dict[str, int] = {}
 
-    def detect(self, image: np.ndarray, *, bbox_hint: Box | None = None) -> PlateDetection | None:
-        snap = _SCENE[round(float(image[4:12, 4:12].mean()) / 8) - 1]
+    @staticmethod
+    def _snap_in(image: np.ndarray) -> _Snap:
+        return _SCENE[round(float(image[4:12, 4:12].mean()) / 8) - 1]
+
+    def find_vehicles(self, image: np.ndarray) -> list[tuple[float, float, float, float, float]]:
+        snap = self._snap_in(image)
+        self.searched.append((snap.name, self.vehicle_model))
+        if snap.plate is None:
+            return []
+        x1, y1, x2, y2 = snap.plate
+        return [(x1 - 40.04, y1 - 60.04, x2 + 40.04, y2 + 20.04, 0.9)]
+
+    def detect(
+        self,
+        image: np.ndarray,
+        *,
+        bbox_hint: Box | None = None,
+        vehicles: list | None = None,
+    ) -> PlateDetection | None:
+        snap = self._snap_in(image)
         self.current = snap
         self.hints[snap.name] = bbox_hint
+        self.vehicles[snap.name] = vehicles
         x, y = _GHOST_PROBE
         self.ghost_block_brightness[snap.name] = int(image[y, x].max())
         if snap.plate is None:
@@ -184,10 +211,21 @@ def models(monkeypatch: pytest.MonkeyPatch) -> _SceneModels:
     """Make ``alpr-run`` build its pipeline from the stubs."""
     scene = _SceneModels()
 
-    def build(args: Any) -> PipelineRunner:
-        return PipelineRunner("preferred", scene, scene, plate_pad_frac=args.plate_pad_frac)
+    def build(args: Any, vehicles: VehicleBoxCache | None) -> PipelineRunner:
+        return PipelineRunner(
+            "preferred",
+            scene,
+            scene,
+            plate_pad_frac=args.plate_pad_frac,
+            find_vehicles=vehicles.boxes if vehicles is not None else None,
+        )
+
+    def yolo(model: str, **_settings: Any) -> Any:
+        scene.vehicle_model = model
+        return scene.find_vehicles
 
     monkeypatch.setattr(alpr_run, "_build_pipeline", build)
+    monkeypatch.setattr(vehicle_locator, "yolo_vehicle_detector", yolo)
     return scene
 
 
@@ -384,6 +422,77 @@ def test_run_blanks_the_ghost_mask_before_detection(
     assert set(models.ghost_block_brightness.values()) == {0}
 
 
+def _nobody_looks(_image: np.ndarray) -> list:
+    raise AssertionError("searched again for vehicles that are known")
+
+
+def test_run_keeps_the_vehicles_it_finds_for_the_classifiers(
+    session: Path, models: _SceneModels
+) -> None:
+    assert alpr_run.main([str(session)]) == 0
+    assert models.searched == [(snap.name, "yolov8m.pt") for snap in _SCENE]
+    assert_files_fit(session, "vehicle_boxes")
+    # With other settings than these, no session's saved boxes are of use.
+    assert _load(session, "vehicle_boxes")["params"] == {
+        "model": "yolov8m.pt",
+        "imgsz": 1920,
+        "conf": 0.2,
+        "classes": [2, 3, 5, 7],
+    }
+
+    # Exactly what the plate detector was given. The two snaps that can't
+    # be opened aren't in it: they may be whole after another pull.
+    kept = VehicleBoxCache(session, detector=_nobody_looks)
+    assert kept.known() == models.vehicles
+    assert kept.known()["vehicle_1_main_1.jpg"] == [(30.0, 110.0, 170.0, 210.0)]
+    assert kept.known()["vehicle_6_main_1.jpg"] == []
+
+    locator = SnapVehicleLocator(session, "fullframe", cache=kept)
+    for track, index in ((1, 1), (2, 2)):
+        path = session / f"vehicle_{track}_main_{index}.jpg"
+        box, source = locator.locate(path, track, index, snap_assets.read_image(path))
+        assert source == "plate"
+        assert [box] == [tuple(map(round, b)) for b in kept.known()[path.name]]
+
+
+def test_run_looks_only_for_the_vehicles_nobody_found_yet(
+    session: Path, models: _SceneModels, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert alpr_run.main([str(session), "--limit", "2"]) == 0
+    counts = "[alpr] vehicles: looked for in {} snaps, known from an earlier command in {}\n"
+    assert counts.format(2, 0) in capsys.readouterr().out
+
+    assert alpr_run.main([str(session)]) == 0
+    assert counts.format(len(_SCENE) - 2, 2) in capsys.readouterr().out
+    assert [name for name, _model in models.searched] == [snap.name for snap in _SCENE]
+    first = _load(session, "alpr")
+
+    assert alpr_run.main([str(session)]) == 0
+    assert counts.format(0, len(_SCENE)) in capsys.readouterr().out
+    assert len(models.searched) == len(_SCENE)
+    timed = {"pipeline_ms": 0.0}
+    assert [r | timed for r in _load(session, "alpr")] == [r | timed for r in first]
+
+
+def test_run_with_another_vehicle_model_looks_for_itself(
+    session: Path, models: _SceneModels
+) -> None:
+    assert alpr_run.main([str(session)]) == 0
+    models.searched.clear()
+    assert alpr_run.main([str(session), "--vehicle-model", "yolo11x.pt"]) == 0
+    assert models.searched == [(snap.name, "yolo11x.pt") for snap in _SCENE]
+
+
+def test_run_with_the_hint_crop_looks_for_no_vehicles(
+    session: Path, models: _SceneModels, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert alpr_run.main([str(session), "--crop-mode", "hint"]) == 0
+    assert models.searched == []
+    assert set(models.vehicles.values()) == {None}
+    assert not SessionFiles(session).vehicle_boxes.exists()
+    assert "[alpr] vehicles:" not in capsys.readouterr().out
+
+
 def test_run_passes_the_plate_padding_to_the_runner(session: Path, models: _SceneModels) -> None:
     assert alpr_run.main([str(session), "--plate-pad-frac", "0.5"]) == 0
     crop = cv2.imread(str(session / "alpr_crops" / "preferred" / "vehicle_1_main_1.jpg"))
@@ -527,7 +636,7 @@ def test_run_refuses_a_path_that_is_not_a_directory(
 
 @pytest.fixture
 def no_models(monkeypatch: pytest.MonkeyPatch) -> None:
-    def must_not_build(args: Any) -> PipelineRunner:
+    def must_not_build(args: Any, vehicles: VehicleBoxCache | None) -> PipelineRunner:
         raise AssertionError("models were loaded for a session with nothing to read")
 
     monkeypatch.setattr(alpr_run, "_build_pipeline", must_not_build)
@@ -613,7 +722,8 @@ def _build(*flags: str, road_polygon: Path | None = None) -> PipelineRunner:
     argv = ["some_session", *flags]
     if road_polygon is not None:
         argv += ["--road-polygon", str(road_polygon)]
-    return alpr_run._build_pipeline(alpr_run._build_parser().parse_args(argv))
+    args = alpr_run._build_parser().parse_args(argv)
+    return alpr_run._build_pipeline(args, alpr_run._vehicles_in_snaps(args))
 
 
 def _parts(runner: PipelineRunner) -> tuple[Any, Any]:
@@ -628,13 +738,33 @@ def test_the_fullframe_crop_is_the_default(road_polygon: Path) -> None:
     assert runner._plate_pad_frac == 0.10
 
     assert isinstance(detector, TrajectoryCropDetector)
-    assert detector._vehicle_model_spec == "yolov8m.pt"
     assert detector._poly_frac == [(0.1, 0.5), (0.9, 0.5), (0.9, 0.9), (0.1, 0.9)]
     assert isinstance(detector._plate_detector, _OimDetector)
     assert detector._plate_detector.args == ("yolo-v9-t-640-license-plate-end2end",)
 
     assert isinstance(recognizer, _FastOcr)
     assert recognizer.args == ("global-plates-mobile-vit-v2-model",)
+
+
+@pytest.mark.usefixtures("stub_models")
+def test_the_fullframe_crop_goes_by_the_vehicles_found(
+    session: Path, road_polygon: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """From the command line to the plate detector, with only the models
+    replaced: what it sees first is the vehicle, 30 px wider all round."""
+    seen: list[tuple[int, ...]] = []
+
+    def detect(_self: _OimDetector, image: np.ndarray) -> None:
+        seen.append(image.shape[:2])
+
+    def yolo(*_args: Any, **_settings: Any) -> Any:
+        return lambda _image: [(200.0, 200.0, 300.0, 250.0, 0.9)]
+
+    monkeypatch.setattr(_OimDetector, "detect", detect, raising=False)
+    monkeypatch.setattr(vehicle_locator, "yolo_vehicle_detector", yolo)
+    flags = ["--limit", "1", "--road-polygon", str(road_polygon)]
+    assert alpr_run.main([str(session), *flags]) == 0
+    assert seen[0] == (50 + 60, 100 + 60)
 
 
 @pytest.mark.usefixtures("stub_models")
@@ -653,14 +783,11 @@ def test_model_names_and_padding_come_from_the_flags(road_polygon: Path) -> None
         "some-detector",
         "--ocr-model",
         "some-ocr",
-        "--vehicle-model",
-        "yolo11x.pt",
         "--plate-pad-frac",
         "0.3",
         road_polygon=road_polygon,
     )
     detector, recognizer = _parts(runner)
-    assert detector._vehicle_model_spec == "yolo11x.pt"
     assert detector._plate_detector.args == ("some-detector",)
     assert recognizer.args == ("some-ocr",)
     assert runner._plate_pad_frac == 0.3
