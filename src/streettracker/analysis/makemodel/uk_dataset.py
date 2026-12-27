@@ -35,7 +35,7 @@ from typing import Any
 
 import torch
 from torch import nn
-from torch.utils.data import Dataset
+from torch.utils.data import DataLoader, Dataset
 
 from streettracker.analysis.makemodel.bodytype import (
     # ``normalize_make`` + body-type derivation live in ``bodytype`` (so it can
@@ -97,6 +97,18 @@ def _load_session_labels(session_dir: Path) -> dict[str, dict[str, Any]]:
     return {} if path is None else read_json(path, {}).get("labels", {})
 
 
+@dataclasses.dataclass(frozen=True, slots=True)
+class _Label:
+    """What the register says of a car, for each of the three targets. The
+    body type is derived from the DVSA model and the colour from the register's
+    colour: ``""`` where they say nothing, and that target's dataset then drops
+    the car like a missing make."""
+
+    make: str
+    body_type: str
+    colour: str
+
+
 @dataclasses.dataclass(slots=True)
 class _Cand:
     """A candidate snap for a car, ranked by area before cropping (the hint
@@ -104,15 +116,155 @@ class _Cand:
     ``plate`` mode)."""
 
     area: float
-    sess_name: str
+    sess: Path
     tid: int
     snap_index: int
-    hint: tuple[int, int, int, int] | None
-    src_path: str
+    path: Path
+    hint: tuple[int, int, int, int] | None = None
     plate_bbox: tuple[float, float, float, float] | None = None
 
 
-def extract_crops(  # noqa: C901
+def _gather_labels(
+    sessions: list[Path],
+) -> tuple[dict[str, _Label], dict[str, list[tuple[Path, int]]]]:
+    """Every labelled car by its plate, and the tracks it was read on. A car
+    labelled in several sessions keeps the last label."""
+    labels: dict[str, _Label] = {}
+    tracks: dict[str, list[tuple[Path, int]]] = defaultdict(list)
+    for sess in sessions:
+        for plate, v in _load_session_labels(sess).items():
+            make = normalize_make(v.get("make"))
+            if not make:
+                continue
+            labels[plate] = _Label(
+                make=make,
+                body_type=body_type_for(v.get("make"), v.get("model")),
+                colour=colour_class_for(v.get("primary_colour")),
+            )
+            for tid in v.get("track_ids", []):
+                tracks[plate].append((sess, int(tid)))
+    return labels, tracks
+
+
+def _plate_candidates(sess: Path, plate_of: dict[int, str]) -> tuple[list[tuple[str, _Cand]], int]:
+    """The session's snaps on which their own car's plate was read, and how
+    many more there are without. No picture is opened yet."""
+    # Of the reads only the bbox is kept: holding every session's _alpr.json
+    # at once costs GBs.
+    reads = load_alpr_reads(sess)
+    found: list[tuple[str, _Cand]] = []
+    n_unanchored = 0
+    for path, tid, snap_index, _cls in discover_vehicle_snaps(sess):
+        car = plate_of.get(tid)
+        if car is None:
+            continue
+        pb = anchor_plate_bbox(reads.get((tid, snap_index), []), car)
+        if pb is None:
+            n_unanchored += 1
+            continue
+        area = (pb[2] - pb[0]) * (pb[3] - pb[1])  # bigger plate = closer car
+        found.append((car, _Cand(area, sess, tid, snap_index, path, plate_bbox=pb)))
+    return found, n_unanchored
+
+
+def _hint_candidates(sess: Path, plate_of: dict[int, str]) -> list[tuple[str, _Cand]]:
+    """The session's snaps for which the tracker recorded a box."""
+    bbox_index, sub_size = load_bbox_index(sess)
+    found: list[tuple[str, _Cand]] = []
+    for path, tid, snap_index, _cls in discover_vehicle_snaps(sess):
+        car = plate_of.get(tid)
+        if car is None:
+            continue
+        hint = resolve_bbox_hint(path, tid, snap_index, bbox_index, sub_size)
+        if hint is None:
+            continue
+        x1, y1, x2, y2 = hint
+        area = max(0, x2 - x1) * max(0, y2 - y1)
+        found.append((car, _Cand(area, sess, tid, snap_index, path, hint=hint)))
+    return found
+
+
+def _choose_snaps(
+    tracks: dict[str, list[tuple[Path, int]]], *, crop_mode: str, cap: int | None
+) -> tuple[dict[str, list[_Cand]], int]:
+    """Each car's snaps to crop, the largest (closest) first and ``cap`` at
+    most, chosen before any is opened. Also how many snaps were passed over
+    for want of the car's own plate read."""
+    # Index the tracks per session, so that each session's snaps are listed
+    # only once.
+    wanted: dict[Path, dict[int, str]] = defaultdict(dict)
+    for car, seen in tracks.items():
+        for sess, tid in seen:
+            wanted[sess][tid] = car
+    candidates: dict[str, list[_Cand]] = defaultdict(list)
+    n_unanchored = 0
+    for sess, plate_of in wanted.items():
+        if crop_mode == "plate":
+            found, n = _plate_candidates(sess, plate_of)
+            n_unanchored += n
+        else:
+            found = _hint_candidates(sess, plate_of)
+        for car, cand in found:
+            candidates[car].append(cand)
+    for cands in candidates.values():
+        cands.sort(key=lambda c: -c.area)
+    return {car: cands[:cap] for car, cands in candidates.items()}, n_unanchored
+
+
+def _crop_all(
+    todo: list[tuple[str, _Cand]],
+    labels: dict[str, _Label],
+    out_dir: Path,
+    cropper: VehicleCropper,
+    *,
+    vehicle_detector: Any,
+) -> tuple[list[dict[str, str]], int]:
+    """Cut each candidate's car out of its snap and save it. Returns the
+    manifest's row for every crop, and how many snaps showed no vehicle at the
+    plate."""
+    import cv2  # type: ignore[import-untyped]
+
+    caches: dict[Path, VehicleBoxCache] = {}
+    samples: list[dict[str, str]] = []
+    n_no_vehicle = 0
+    pictures = read_ahead(cand.path for _car, cand in todo)
+    for done, ((car, cand), image) in enumerate(zip(todo, pictures, strict=True), 1):
+        if done % 500 == 0 or done == len(todo):
+            print(f"[makemodel-build-uk] {done}/{len(todo)} cropped", flush=True)
+        if image is None:
+            continue
+        box = cand.hint
+        if cand.plate_bbox is not None:
+            if cand.sess not in caches:
+                caches[cand.sess] = VehicleBoxCache(cand.sess, detector=vehicle_detector)
+            boxes = caches[cand.sess].boxes(cand.path.name, image)
+            around = plate_anchored_box(boxes, cand.plate_bbox)
+            if around is None:
+                n_no_vehicle += 1
+                continue
+            x1, y1, x2, y2 = (int(round(v)) for v in around)
+            box = (x1, y1, x2, y2)
+        crop = cropper.crop(image, box)
+        if crop is None:
+            continue
+        label = labels[car]
+        rel = f"{label.make}/{car}_{cand.sess.name}_{cand.tid}_{cand.snap_index}.jpg"
+        cv2.imwrite(str(out_dir / rel), crop)
+        samples.append(
+            {
+                "path": rel,
+                "make": label.make,
+                "car": car,
+                "body_type": label.body_type,
+                "colour": label.colour,
+            }
+        )
+    for cache in caches.values():
+        cache.save()
+    return samples, n_no_vehicle
+
+
+def extract_crops(
     sessions: list[Path],
     out_dir: str | Path,
     *,
@@ -147,148 +299,39 @@ def extract_crops(  # noqa: C901
     own plate read on that snap; snaps without such a read are skipped).
     ``vehicle_detector`` overrides the full-frame YOLO detector (tests).
     """
-    import cv2  # type: ignore[import-untyped]
-
     if crop_mode not in ("hint", "plate"):
         raise ValueError(f"crop_mode must be 'hint' or 'plate', got {crop_mode!r}")
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Pass 1: gather labelled cars + per-make car counts. Body type is
-    # derived from the DVSA model (a second, coarser training target); ""
-    # where the model isn't covered by the lookup -- stored as-is so the
-    # body-type dataset drops it like a missing label.
-    car_make: dict[str, str] = {}
-    car_body: dict[str, str] = {}
-    car_colour: dict[str, str] = {}
-    car_tracks: dict[str, list[tuple[Path, int]]] = defaultdict(list)
-    for sess in sessions:
-        for plate, v in _load_session_labels(sess).items():
-            mk = normalize_make(v.get("make"))
-            if not mk:
-                continue
-            car_make[plate] = mk
-            car_body[plate] = body_type_for(v.get("make"), v.get("model"))
-            # Colour is a third, independent target derived from the DVSA
-            # register colour ("" where uninformative -> dropped like a
-            # missing make); see makemodel.colour.colour_class_for.
-            car_colour[plate] = colour_class_for(v.get("primary_colour"))
-            for tid in v.get("track_ids", []):
-                car_tracks[plate].append((sess, int(tid)))
-    make_car_counts = Counter(car_make.values())
+    labels, tracks = _gather_labels(sessions)
+    make_car_counts = Counter(label.make for label in labels.values())
     kept = {m for m, n in make_car_counts.items() if n >= min_cars_per_make}
+    kept_labels = [label for label in labels.values() if label.make in kept]
 
-    # Pass 2: crop the snaps of cars in kept makes. Index target tids per
-    # session so we discover each session's snaps only once.
-    sess_tid_plate: dict[Path, dict[int, str]] = defaultdict(dict)
-    for plate, tracks in car_tracks.items():
-        if car_make[plate] not in kept:
-            continue
-        for sess, tid in tracks:
-            sess_tid_plate[sess][tid] = plate
-
-    # Gather candidate snaps (with bbox area, no decode yet), then per car
-    # keep the top-N largest-bbox snaps before cropping -- cv2.imread only
-    # runs for kept snaps.
-    candidates: dict[str, list[_Cand]] = defaultdict(list)
-    n_unanchored = 0
-    for sess, tid_plate in sess_tid_plate.items():
-        if crop_mode == "plate":
-            # Resolve plate anchors per session (no decode) and keep only the
-            # bbox -- holding every session's _alpr.json at once costs GBs.
-            reads = load_alpr_reads(sess)
-            for path, tid, snap_index, _cls in discover_vehicle_snaps(sess):
-                car = tid_plate.get(tid)
-                if car is None:
-                    continue
-                pb = anchor_plate_bbox(reads.get((tid, snap_index), []), car)
-                if pb is None:
-                    n_unanchored += 1
-                    continue
-                area = (pb[2] - pb[0]) * (pb[3] - pb[1])  # bigger plate = closer car
-                candidates[car].append(
-                    _Cand(area, sess.name, tid, snap_index, None, str(path), plate_bbox=pb)
-                )
-            continue
-        bbox_index, sub_size = load_bbox_index(sess)
-        for path, tid, snap_index, _cls in discover_vehicle_snaps(sess):
-            car = tid_plate.get(tid)
-            if car is None:
-                continue
-            hint = resolve_bbox_hint(path, tid, snap_index, bbox_index, sub_size)
-            if hint is None:
-                continue
-            x1, y1, x2, y2 = hint
-            area = max(0, x2 - x1) * max(0, y2 - y1)
-            candidates[car].append(_Cand(area, sess.name, tid, snap_index, hint, str(path)))
-
-    sess_dirs = {s.name: s for s in sess_tid_plate}
-    box_caches: dict[str, VehicleBoxCache] = {}
-    cropper = VehicleCropper(pad_frac=pad_frac, output_size=output_size)
-    samples: list[dict[str, str]] = []
     cap = select_top_by_area if select_top_by_area is not None else max_per_car
-    selected: dict[str, list[_Cand]] = {}
-    for car, cands in candidates.items():
-        cands.sort(key=lambda c: -c.area)  # largest (closest) first
-        selected[car] = cands[:cap] if cap is not None else cands
-    for car in selected:
-        (out_dir / car_make[car]).mkdir(exist_ok=True)
-    todo = [(car, cand) for car, cands in selected.items() for cand in cands]
-    n_no_vehicle = 0
-    pictures = read_ahead(cand.src_path for _car, cand in todo)
-    for done, ((car, cand), image) in enumerate(zip(todo, pictures, strict=True), 1):
-        if done % 500 == 0 or done == len(todo):
-            print(f"[makemodel-build-uk] {done}/{len(todo)} cropped", flush=True)
-        if image is None:
-            continue
-        crop_box: tuple[int, int, int, int] | None = cand.hint
-        if crop_mode == "plate":
-            assert cand.plate_bbox is not None  # noqa: S101 - set in plate mode
-            cache = box_caches.get(cand.sess_name)
-            if cache is None:
-                cache = VehicleBoxCache(sess_dirs[cand.sess_name], detector=vehicle_detector)
-                box_caches[cand.sess_name] = cache
-            vbox = plate_anchored_box(cache.boxes(Path(cand.src_path).name, image), cand.plate_bbox)
-            if vbox is None:
-                n_no_vehicle += 1
-                continue
-            crop_box = (
-                int(round(vbox[0])),
-                int(round(vbox[1])),
-                int(round(vbox[2])),
-                int(round(vbox[3])),
-            )
-        crop = cropper.crop(image, crop_box)
-        if crop is None:
-            continue
-        mk = car_make[car]
-        rel = f"{mk}/{car}_{cand.sess_name}_{cand.tid}_{cand.snap_index}.jpg"
-        cv2.imwrite(str(out_dir / rel), crop)
-        samples.append(
-            {
-                "path": rel,
-                "make": mk,
-                "car": car,
-                "body_type": car_body.get(car, ""),
-                "colour": car_colour.get(car, ""),
-            }
-        )
+    chosen, n_unanchored = _choose_snaps(
+        {car: seen for car, seen in tracks.items() if labels[car].make in kept},
+        crop_mode=crop_mode,
+        cap=cap,
+    )
+    for car in chosen:
+        (out_dir / labels[car].make).mkdir(exist_ok=True)
+    samples, n_no_vehicle = _crop_all(
+        [(car, cand) for car, cands in chosen.items() for cand in cands],
+        labels,
+        out_dir,
+        VehicleCropper(pad_frac=pad_frac, output_size=output_size),
+        vehicle_detector=vehicle_detector,
+    )
 
-    body_present = [b for b in BODY_TYPES if any(s["body_type"] == b for s in samples)]
-    colour_present = [c for c in COLOUR_CLASSES if any(s["colour"] == c for s in samples)]
-    body_car_counts = Counter(
-        car_body[c] for c in car_make if car_make[c] in kept and car_body.get(c)
-    )
-    colour_car_counts = Counter(
-        car_colour[c] for c in car_make if car_make[c] in kept and car_colour.get(c)
-    )
-    for cache in box_caches.values():
-        cache.save()
+    body_types = [b for b in BODY_TYPES if any(s["body_type"] == b for s in samples)]
+    colours = [c for c in COLOUR_CLASSES if any(s["colour"] == c for s in samples)]
     manifest = {
         "makes": sorted(kept),
-        "body_types": body_present,
-        "colours": colour_present,
+        "body_types": body_types,
+        "colours": colours,
         "min_cars_per_make": min_cars_per_make,
         # The per-car crop cap the build used (each car's N largest crops);
         # None = every crop kept.
@@ -299,16 +342,17 @@ def extract_crops(  # noqa: C901
         "samples": samples,
     }
     atomic_write_json(out_dir / "manifest.json", manifest)
-    kept_cars = [c for c in car_make if car_make[c] in kept]
+    body_car_counts = Counter(label.body_type for label in kept_labels if label.body_type)
+    colour_car_counts = Counter(label.colour for label in kept_labels if label.colour)
     return {
         "n_makes": len(kept),
-        "n_body_types": len(body_present),
-        "n_cars_body_labelled": sum(1 for c in kept_cars if car_body.get(c)),
+        "n_body_types": len(body_types),
+        "n_cars_body_labelled": body_car_counts.total(),
         "body_car_counts": dict(body_car_counts),
-        "n_colours": len(colour_present),
-        "n_cars_colour_labelled": sum(1 for c in kept_cars if car_colour.get(c)),
+        "n_colours": len(colours),
+        "n_cars_colour_labelled": colour_car_counts.total(),
         "colour_car_counts": dict(colour_car_counts),
-        "n_cars": sum(1 for m in car_make.values() if m in kept),
+        "n_cars": len(kept_labels),
         "n_cars_cropped": len({s["car"] for s in samples}),
         "n_crops": len(samples),
         "crop_mode": crop_mode,
@@ -430,6 +474,76 @@ class UKMakeDataset(Dataset):
         return {self._label_field: counts}
 
 
+def _open_corpus(
+    dataset_dir: str | Path, target: str, config: TrainConfig
+) -> tuple[UKMakeDataset, UKMakeDataset]:
+    """The corpus's training and validation halves, their classes in one order."""
+    train_ds = UKMakeDataset(
+        dataset_dir,
+        "train",
+        label_field=target,
+        transform=build_train_transform(config.input_size),
+        seed=config.seed,
+    )
+    val_ds = UKMakeDataset(
+        dataset_dir,
+        "val",
+        label_field=target,
+        class_names=train_ds.class_names,
+        transform=build_eval_transform(config.input_size),
+        seed=config.seed,
+    )
+    return train_ds, val_ds
+
+
+def _loaders(
+    train_ds: UKMakeDataset, val_ds: UKMakeDataset, config: TrainConfig, *, pin: bool
+) -> tuple[DataLoader, DataLoader]:
+    train_loader: DataLoader = DataLoader(
+        train_ds,
+        batch_size=config.batch_size,
+        shuffle=True,
+        num_workers=config.num_workers,
+        pin_memory=pin,
+        drop_last=len(train_ds) >= config.batch_size,
+    )
+    val_loader: DataLoader = DataLoader(
+        val_ds, batch_size=config.batch_size, num_workers=config.num_workers, pin_memory=pin
+    )
+    return train_loader, val_loader
+
+
+def _build_model(
+    train_ds: UKMakeDataset, target: str, config: TrainConfig, device: torch.device
+) -> tuple[MakeModelNet, dict[str, nn.Module]]:
+    """The network with its one head, and that head's loss."""
+    model = MakeModelNet(
+        {target: len(train_ds.class_names)},
+        dropout=config.dropout,
+        pretrained=config.pretrained,
+        arch=config.backbone,
+    ).to(device)
+    if config.freeze_backbone:
+        for p in model.backbone.parameters():
+            p.requires_grad_(False)
+    weight = None
+    if config.class_weighting:
+        weight = inverse_freq_weights(train_ds.class_counts()[target]).to(device)
+    return model, {target: nn.CrossEntropyLoss(weight=weight)}
+
+
+def _crop_meta(dataset_dir: str | Path) -> dict[str, Any]:
+    """How the corpus was cropped, for the checkpoint, so inference can
+    reproduce it (vehicle_locator.resolve_crop_settings). Legacy corpora carry
+    neither key, which keeps their checkpoint metadata byte-identical."""
+    manifest = require_json(Path(dataset_dir) / "manifest.json")
+    return {
+        k_out: manifest[k_in]
+        for k_in, k_out in (("crop_mode", "crop_mode"), ("pad_frac", "crop_pad_frac"))
+        if k_in in manifest
+    }
+
+
 def train_uk_make(
     dataset_dir: str | Path,
     out_dir: str | Path,
@@ -449,65 +563,17 @@ def train_uk_make(
     mode, which the control panel uses to tell comparable runs from
     incomparable ones (both parsers accept the older format).
     """
-    from torch.utils.data import DataLoader
-
     torch.manual_seed(config.seed)
     out_path = Path(out_dir)
     out_path.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() and not config.force_cpu else "cpu")
     amp = config.amp and device.type == "cuda"
 
-    train_ds = UKMakeDataset(
-        dataset_dir,
-        "train",
-        label_field=target,
-        transform=build_train_transform(config.input_size),
-        seed=config.seed,
-    )
-    class_names = train_ds.class_names
-    val_ds = UKMakeDataset(
-        dataset_dir,
-        "val",
-        label_field=target,
-        class_names=class_names,
-        transform=build_eval_transform(config.input_size),
-        seed=config.seed,
-    )
-    # Record how the corpus was cropped so inference can reproduce it
-    # (vehicle_locator.resolve_crop_settings). Legacy corpora carry neither
-    # key, which keeps their checkpoint metadata byte-identical.
-    manifest = require_json(Path(dataset_dir) / "manifest.json")
-    crop_meta = {
-        k_out: manifest[k_in]
-        for k_in, k_out in (("crop_mode", "crop_mode"), ("pad_frac", "crop_pad_frac"))
-        if k_in in manifest
-    }
-    pin = device.type == "cuda"
-    train_loader = DataLoader(
-        train_ds,
-        batch_size=config.batch_size,
-        shuffle=True,
-        num_workers=config.num_workers,
-        pin_memory=pin,
-        drop_last=len(train_ds) >= config.batch_size,
-    )
-    val_loader = DataLoader(
-        val_ds, batch_size=config.batch_size, num_workers=config.num_workers, pin_memory=pin
-    )
-
-    model = MakeModelNet(
-        {target: len(class_names)},
-        dropout=config.dropout,
-        pretrained=config.pretrained,
-        arch=config.backbone,
-    ).to(device)
-    if config.freeze_backbone:
-        for p in model.backbone.parameters():
-            p.requires_grad_(False)
-    weight = None
-    if config.class_weighting:
-        weight = inverse_freq_weights(train_ds.class_counts()[target]).to(device)
-    head_losses: dict[str, nn.Module] = {target: nn.CrossEntropyLoss(weight=weight)}
+    train_ds, val_ds = _open_corpus(dataset_dir, target, config)
+    class_names = list(train_ds.class_names)
+    crop_meta = _crop_meta(dataset_dir)
+    train_loader, val_loader = _loaders(train_ds, val_ds, config, pin=device.type == "cuda")
+    model, head_losses = _build_model(train_ds, target, config, device)
     trainable = [p for p in model.parameters() if p.requires_grad]
     optimizer = torch.optim.AdamW(trainable, lr=config.lr, weight_decay=config.weight_decay)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=config.epochs)
@@ -525,26 +591,13 @@ def train_uk_make(
     best, best_epoch, since = -1.0, -1, 0
     for epoch in range(1, config.epochs + 1):
         t0 = time.time()
-        loss = train_one_epoch(
-            model,
-            train_loader,
-            optimizer,
-            head_losses,
-            device,
-            scaler,
-            amp=amp,
-        )
+        loss = train_one_epoch(model, train_loader, optimizer, head_losses, device, scaler, amp=amp)
         scheduler.step()
         metrics = evaluate(model, val_loader, device, amp=amp)
         m1, m5 = metrics[target][1], metrics[target][5]
-        history.append(
-            {
-                "epoch": epoch,
-                "train_loss": round(loss, 4),
-                f"val_{target}_top1": round(m1, 4),
-                f"val_{target}_top5": round(m5, 4),
-            }
-        )
+        top1 = {f"val_{target}_top1": round(m1, 4)}
+        top5 = {f"val_{target}_top5": round(m5, 4)}
+        history.append({"epoch": epoch, "train_loss": round(loss, 4), **top1, **top5})
         print(
             f"[makemodel-uk] epoch {epoch}/{config.epochs} loss={loss:.4f} "
             f"{target}@1={m1:.3f} {target}@5={m5:.3f} ({time.time() - t0:.0f}s)",
@@ -552,18 +605,15 @@ def train_uk_make(
         )
         if m1 > best:
             best, best_epoch, since = m1, epoch, 0
-            save_checkpoint(
-                model,
-                ckpt_path,
-                metadata={
-                    "kind": f"uk_{target}",
-                    f"{target}_names": list(class_names),
-                    "input_size": config.input_size,
-                    "epoch": epoch,
-                    f"val_{target}_top1": round(m1, 4),
-                    **crop_meta,
-                },
-            )
+            metadata = {
+                "kind": f"uk_{target}",
+                f"{target}_names": class_names,
+                "input_size": config.input_size,
+                "epoch": epoch,
+                **top1,
+                **crop_meta,
+            }
+            save_checkpoint(model, ckpt_path, metadata=metadata)
         else:
             since += 1
             if since >= config.patience:
@@ -573,7 +623,7 @@ def train_uk_make(
     summary = {
         "best_epoch": best_epoch,
         f"best_val_{target}_top1": round(best, 4),
-        f"{target}s" if target == "make" else f"{target}_names": list(class_names),
+        "makes" if target == "make" else f"{target}_names": class_names,
         "history": history,
         # The corpus + its crop mode let the panel tell whether this run's
         # val score is comparable with production's (and find the corpus for

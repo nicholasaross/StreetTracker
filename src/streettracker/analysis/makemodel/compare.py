@@ -46,6 +46,7 @@ daylit / sharper than the unplated majority the classifier mostly serves.
 
 from __future__ import annotations
 
+import argparse
 import dataclasses
 import json
 import random
@@ -56,6 +57,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from streettracker.analysis.alpr.fullframe import load_road_polygon
+from streettracker.analysis.snap_assets import discover_vehicle_snaps, read_ahead
+from streettracker.analysis.vehicle_locator import SnapVehicleLocator, VehicleBoxCache
 from streettracker.common.fileio import atomic_write_text, read_json, require_json
 from streettracker.common.session_files import SessionFiles
 
@@ -397,7 +401,138 @@ def excluded_cars(
     return exclude
 
 
-def compare(  # noqa: C901
+def _load_contenders(
+    target: str, candidate: Path, production: Path, *, device: str
+) -> dict[str, Contender]:
+    """The models to score, production first."""
+    deployed = load_contender(target, production, device=device)
+    contenders = {"production": deployed}
+    if deployed.crop_mode != "fullframe":
+        # Production on clean crops at its TRAINING pad: every legacy corpus
+        # was built at 0.1 (recomputed crops match the saved ones, 2026-09-24
+        # audit); only the make head's inference default was the looser 0.25.
+        contenders["production_clean_crops"] = load_contender(
+            target, production, device=device, crop_mode="fullframe", pad_frac=_LEGACY_TRAIN_PAD
+        )
+    contenders["candidate"] = load_contender(target, candidate, device=device)
+    return contenders
+
+
+# A track's predictions by contender: ``preds[name][(session, track id)]`` holds
+# a (label, conf) per classified snap.
+_Preds = dict[str, dict[tuple[str, int], list[tuple[str, float]]]]
+_Snap = tuple[str, Path, int, int]  # session name, picture, track id, snap number
+
+
+def _snaps_of(cars: list[HeldOutCar], output_root: Path) -> list[_Snap]:
+    """Every snap of the cars' tracks, session by session."""
+    wanted: dict[str, set[int]] = defaultdict(set)
+    for c in cars:
+        for sess, tid in c.tracks:
+            wanted[sess].add(tid)
+    return [
+        (sess, path, tid, n)
+        for sess in sorted(wanted)
+        for path, tid, n, _cls in discover_vehicle_snaps(output_root / sess)
+        if tid in wanted[sess]
+    ]
+
+
+def _predict_all(
+    contenders: dict[str, Contender],
+    snaps: list[_Snap],
+    output_root: Path,
+    *,
+    road_polygon_frac: list[tuple[float, float]] | None,
+    vehicle_detector: Any,
+) -> _Preds:
+    """Every contender's prediction for every snap. Each snap is decoded once
+    and located once per crop mode, then classified by all of them."""
+    preds: _Preds = {name: defaultdict(list) for name in contenders}
+    modes = sorted({clf.crop_mode for clf in contenders.values()})
+
+    def open_locators(sess: str) -> dict[str, SnapVehicleLocator]:
+        sd = output_root / sess
+        cache = VehicleBoxCache(sd, detector=vehicle_detector) if "fullframe" in modes else None
+        return {
+            mode: SnapVehicleLocator(
+                sd,
+                mode,
+                road_polygon_frac=road_polygon_frac if mode == "fullframe" else None,
+                cache=cache if mode == "fullframe" else None,
+            )
+            for mode in modes
+        }
+
+    cur_sess: str | None = None
+    locs: dict[str, SnapVehicleLocator] = {}
+    t0 = time.time()
+    pictures = read_ahead(path for _sess, path, _tid, _n in snaps)
+    for i, ((sess, path, tid, n), image) in enumerate(zip(snaps, pictures, strict=True), 1):
+        if sess != cur_sess:  # the snaps are in session order: one set of locators at a time
+            for loc in locs.values():
+                loc.close()
+            locs, cur_sess = open_locators(sess), sess
+        if image is not None:
+            boxes = {mode: loc.locate(path, tid, n, image)[0] for mode, loc in locs.items()}
+            for name, clf in contenders.items():
+                pred = clf.predict(image, boxes[clf.crop_mode])
+                if pred:
+                    preds[name][(sess, tid)].append((pred[0], float(pred[1])))
+        if i % 200 == 0 or i == len(snaps):
+            print(f"[batch] {i}/{len(snaps)} done ({time.time() - t0:.0f}s)", flush=True)
+    for loc in locs.values():
+        loc.close()
+    return preds
+
+
+def _results(
+    cars: list[HeldOutCar],
+    preds: _Preds,
+    contenders: dict[str, Contender],
+    *,
+    target: str,
+    seed: int,
+) -> dict[str, Any]:
+    """The report's results: each model's rates, and what separates them from
+    production's, with 95 % intervals."""
+    group = _colour_group if target == "colour" else None
+    known = {name: clf.classes for name, clf in contenders.items()}
+    scores = score_rows(cars, preds, known, group=group)
+    rows = []
+    for name, clf in contenders.items():
+        row = {k: v for k, v in scores[name].items() if not k.startswith("_")}
+        row.update(name=name, crop_mode=clf.crop_mode, pad_frac=clf.pad_frac)
+        rows.append(row)
+
+    def lead(name: str, *, called: str, grouped: bool = False) -> dict[str, Any]:
+        hits = "_track_hits_grouped" if grouped else "_track_hits"
+        point, lo, hi = paired_delta(scores[name][hits], scores["production"][hits], seed=seed)
+        return {
+            "metric": "track_acc_grouped" if grouped else "track_acc",
+            called: round(point, 4),
+            "ci95": [round(lo, 4), round(hi, 4)],
+        }
+
+    return {
+        "rows": rows,
+        "delta": lead("candidate", called="candidate_minus_production"),
+        "grouped_delta": (
+            lead("candidate", called="candidate_minus_production", grouped=True)
+            if group is not None
+            else None
+        ),
+        # Does production itself read better on clean crops? (a switch that needs
+        # no retrain -- only an inference --crop-mode change)
+        "production_clean_crop_delta": (
+            lead("production_clean_crops", called="clean_minus_deployed")
+            if "production_clean_crops" in contenders
+            else None
+        ),
+    }
+
+
+def compare(
     corpus_dir: Path,
     candidate: Path,
     production: Path,
@@ -416,63 +551,28 @@ def compare(  # noqa: C901
     include_trained_cars: bool = False,
 ) -> dict[str, Any]:
     """Run the head-to-head and return the report dict (see module doc)."""
-
-    from streettracker.analysis.snap_assets import discover_vehicle_snaps, read_ahead
-    from streettracker.analysis.vehicle_locator import SnapVehicleLocator, VehicleBoxCache
-
     exclude = excluded_cars(
         corpus_dir,
         exclude_corpora,
         eval_sessions=eval_sessions,
         include_trained_cars=include_trained_cars,
     )
+    choice: dict[str, Any] = {
+        "exclude_cars": exclude,
+        "target": target,
+        "seed": seed,
+        "max_tracks_per_car": max_tracks_per_car,
+        "max_cars": max_cars,
+    }
     if eval_sessions:
-        cars = session_cars(
-            output_root,
-            eval_sessions,
-            exclude_cars=exclude,
-            target=target,
-            seed=seed,
-            max_tracks_per_car=max_tracks_per_car,
-            max_cars=max_cars,
-        )
+        cars = session_cars(output_root, eval_sessions, **choice)
     else:
-        cars = held_out_cars(
-            corpus_dir,
-            exclude_cars=exclude,
-            val_frac=val_frac,
-            seed=seed,
-            max_tracks_per_car=max_tracks_per_car,
-            max_cars=max_cars,
-            target=target,
-        )
-
-    prod_auto = load_contender(target, production, device=device)
-    contenders: dict[str, Contender] = {"production": prod_auto}
-    if prod_auto.crop_mode != "fullframe":
-        # Production on clean crops at its TRAINING pad: every legacy corpus
-        # was built at 0.1 (recomputed crops match the saved ones, 2026-09-24
-        # audit); only the make head's inference default was the looser 0.25.
-        contenders["production_clean_crops"] = load_contender(
-            target, production, device=device, crop_mode="fullframe", pad_frac=_LEGACY_TRAIN_PAD
-        )
-    contenders["candidate"] = load_contender(target, candidate, device=device)
-
-    # Work list grouped by session: each snap decoded once, located once per
-    # crop mode, then classified by every contender.
-    wanted: dict[str, set[int]] = defaultdict(set)
-    for c in cars:
-        for sess, tid in c.tracks:
-            wanted[sess].add(tid)
-    work: list[tuple[str, Path, int, int]] = []
-    for sess in sorted(wanted):
-        for path, tid, n, _cls in discover_vehicle_snaps(output_root / sess):
-            if tid in wanted[sess]:
-                work.append((sess, path, tid, n))
-    total = len(work)
+        cars = held_out_cars(corpus_dir, val_frac=val_frac, **choice)
+    n_tracks = sum(len(c.tracks) for c in cars)
+    contenders = _load_contenders(target, candidate, production, device=device)
+    snaps = _snaps_of(cars, output_root)
     print(
-        f"[makemodel-compare] {len(cars)} held-out cars, "
-        f"{sum(len(c.tracks) for c in cars)} tracks, {total} snaps; "
+        f"[makemodel-compare] {len(cars)} held-out cars, {n_tracks} tracks, {len(snaps)} snaps; "
         + (
             "kept cars the models trained on (scoring their new passes)"
             if include_trained_cars
@@ -481,106 +581,37 @@ def compare(  # noqa: C901
         + (f"; eval sessions: {', '.join(eval_sessions)}" if eval_sessions else ""),
         flush=True,
     )
-
-    preds: dict[str, dict[tuple[str, int], list[tuple[str, float]]]] = {
-        name: defaultdict(list) for name in contenders
-    }
-    modes = sorted({clf.crop_mode for clf in contenders.values()})
-    cur_sess: str | None = None
-    locs: dict[str, SnapVehicleLocator] = {}
-    t0 = time.time()
-    pictures = read_ahead(path for _sess, path, _tid, _n in work)
-    for i, ((sess, path, tid, n), image) in enumerate(zip(work, pictures, strict=True), 1):
-        if sess != cur_sess:  # work is session-ordered: one set of locators at a time
-            for loc in locs.values():
-                loc.close()
-            sd = output_root / sess
-            cache = VehicleBoxCache(sd, detector=vehicle_detector) if "fullframe" in modes else None
-            locs = {
-                mode: SnapVehicleLocator(
-                    sd,
-                    mode,
-                    road_polygon_frac=road_polygon_frac if mode == "fullframe" else None,
-                    cache=cache if mode == "fullframe" else None,
-                )
-                for mode in modes
-            }
-            cur_sess = sess
-        if image is not None:
-            boxes = {mode: loc.locate(path, tid, n, image)[0] for mode, loc in locs.items()}
-            for name, clf in contenders.items():
-                pred = clf.predict(image, boxes[clf.crop_mode])
-                if pred:
-                    preds[name][(sess, tid)].append((pred[0], float(pred[1])))
-        if i % 200 == 0 or i == total:
-            print(f"[batch] {i}/{total} done ({time.time() - t0:.0f}s)", flush=True)
-    for loc in locs.values():
-        loc.close()
-
-    known = {name: clf.classes for name, clf in contenders.items()}
-    group = _colour_group if target == "colour" else None
-    scores = score_rows(cars, preds, known, group=group)
-    point, lo, hi = paired_delta(
-        scores["candidate"]["_track_hits"], scores["production"]["_track_hits"], seed=seed
+    preds = _predict_all(
+        contenders,
+        snaps,
+        output_root,
+        road_polygon_frac=road_polygon_frac,
+        vehicle_detector=vehicle_detector,
     )
-    grouped_delta = None
-    if group is not None:
-        g_pt, g_lo, g_hi = paired_delta(
-            scores["candidate"]["_track_hits_grouped"],
-            scores["production"]["_track_hits_grouped"],
-            seed=seed,
-        )
-        grouped_delta = {
-            "metric": "track_acc_grouped",
-            "candidate_minus_production": round(g_pt, 4),
-            "ci95": [round(g_lo, 4), round(g_hi, 4)],
-        }
-    rows = []
-    for name, clf in contenders.items():
-        row = {k: v for k, v in scores[name].items() if not k.startswith("_")}
-        row.update(name=name, crop_mode=clf.crop_mode, pad_frac=clf.pad_frac)
-        rows.append(row)
-    # Does production itself read better on clean crops? (a switch that needs
-    # no retrain -- only an inference --crop-mode change)
-    clean_delta = None
-    if "production_clean_crops" in scores:
-        c_pt, c_lo, c_hi = paired_delta(
-            scores["production_clean_crops"]["_track_hits"],
-            scores["production"]["_track_hits"],
-            seed=seed,
-        )
-        clean_delta = {
-            "metric": "track_acc",
-            "clean_minus_deployed": round(c_pt, 4),
-            "ci95": [round(c_lo, 4), round(c_hi, 4)],
-        }
 
-    def n_classes(name: str) -> dict[str, int]:
-        n = len(known[name])
-        return {"n_classes": n, **({"n_makes": n} if target == "make" else {})}
+    def about(name: str, path: Path) -> dict[str, Any]:
+        n = len(contenders[name].classes)
+        return {
+            **_file_fingerprint(path),
+            "n_classes": n,
+            **({"n_makes": n} if target == "make" else {}),
+        }
 
     return {
         "created_at": datetime.now().isoformat(timespec="seconds"),
         "target": target,
         "corpus": str(corpus_dir),
-        "candidate": {**_file_fingerprint(candidate), **n_classes("candidate")},
-        "production": {**_file_fingerprint(production), **n_classes("production")},
+        "candidate": about("candidate", candidate),
+        "production": about("production", production),
         "excluded_corpora": [] if include_trained_cars else [str(d) for d in exclude_corpora or []],
         "eval_sessions": list(eval_sessions or []),
         "include_trained_cars": include_trained_cars,
         "n_excluded_cars": len(exclude),
         "n_cars": len(cars),
-        "n_tracks": sum(len(c.tracks) for c in cars),
-        "n_snaps": total,
+        "n_tracks": n_tracks,
+        "n_snaps": len(snaps),
         "max_tracks_per_car": max_tracks_per_car,
-        "rows": rows,
-        "delta": {
-            "metric": "track_acc",
-            "candidate_minus_production": round(point, 4),
-            "ci95": [round(lo, 4), round(hi, 4)],
-        },
-        "grouped_delta": grouped_delta,
-        "production_clean_crop_delta": clean_delta,
+        **_results(cars, preds, contenders, target=target, seed=seed),
     }
 
 
@@ -628,14 +659,7 @@ def _print_report(report: dict[str, Any]) -> None:
         )
 
 
-def main(argv: list[str] | None = None) -> int:
-    """CLI: ``streettracker makemodel-compare <corpus_dir> --candidate <best.pt>``."""
-    import argparse
-
-    import torch
-
-    from streettracker.analysis.alpr.fullframe import load_road_polygon
-
+def _build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="streettracker makemodel-compare")
     ap.add_argument("corpus_dir", type=Path, help="the candidate's training corpus")
     ap.add_argument("--candidate", type=Path, required=True, help="candidate best.pt")
@@ -682,7 +706,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--out", type=Path, default=None, help="default: <candidate dir>/compare.json")
     ap.add_argument("--cpu", action="store_true")
-    args = ap.parse_args(argv)
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI: ``streettracker makemodel-compare <corpus_dir> --candidate <best.pt>``."""
+    import torch
+
+    args = _build_parser().parse_args(argv)
     if args.production is None:
         args.production = default_production(args.target)
 
