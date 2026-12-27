@@ -63,7 +63,7 @@ def test_session_info_counts_and_span(tmp_path: Path) -> None:
     [
         (9_200, 800, 0.08, True),  # what the free clocks of 2026-06..12 cost
         (9_700, 300, 0.03, True),
-        (9_900, 100, 0.01, False),
+        (99_000, 1_000, 0.01, False),
         (341, 31, 31 / 372, False),  # 37 seconds, and a start alone costs that many
         (900, 100, 0.1, False),
         (900, 101, 101 / 1_001, True),

@@ -427,7 +427,8 @@ What each command makes of a damaged file is pinned in
   anything. A reboot or a change of power mode frees them; `setup_orin.sh --clocks-only`, run from
   the Orin's admin account, locks them now and at every boot. The runtime logs a warning when a
   session starts with free clocks and records them in `_meta.json` (`device_clocks`), with the
-  frames it had no time for (`frames_dropped`). The panel warns about both.
+  frames it had no time for (`frames_dropped`). The panel warns about both, but not for 100 missed
+  frames or fewer: a start alone costs 30 to 60.
 - **A file waits for the tracker, a camera doesn't** (2026-12-26, `runtime._frame_sender`). Every
   frame of a video file is processed. From the live camera only the newest frame is kept while the
   tracker is busy, and each frame is dated when it is read, not when the tracker gets to it.
@@ -556,10 +557,10 @@ sees them. Either run from PowerShell / cmd, or prefix with
 
 ## Tests and CI
 
-Tests at HEAD (2026-12-27): **about 2,400 passing on the dev box, on Python 3.10.**
+Tests at HEAD (2026-12-27): **about 2,450 passing on the dev box, on Python 3.10.**
 CI runs them in two jobs: `test` (no torch; the 9 torch-gated classifier modules
 skip there) and `test-torch` (the `test_makemodel` directory, which holds those 9
-modules among its 221 tests, on CPU wheels). CI also
+modules among its 231 tests, on CPU wheels). CI also
 enforces `ruff check`, `ruff format --check`, `mypy` (`[tool.mypy]` in
 `pyproject.toml`) and a complexity limit of 15. No function is over it: split one
 that grows past it, and don't exempt it with a `# noqa: C901`.
@@ -655,6 +656,10 @@ reference: [`docs/sites.md`](docs/sites.md).
   `_data.json` until it ends, so the panel (400) and `alpr-run` refuse to enrich it, and the
   playbooks that cover every session skip it. Without that file `alpr-run` has no car positions
   or directions, and its reads keep the parked cars' plates (2026-12-11).
+- **A session that photographed no vehicle gets empty results** and stops no playbook
+  ([why](docs/history/project.md#sessions-without-a-car-2026-12-27)). `alpr-run` and the classifiers
+  ask its records (`snap_assets.took_no_vehicle_snaps`). When those name vehicle snaps and the folder
+  has none, the pictures are gone, and the commands still refuse.
 - **Promote needs a head-to-head.** The recommendation reads the run's `compare.json`; a run with
   no fresh report can't be promoted with one click.
 - **A failed job offers a "Copy Claude prompt" button** (`control/prompts.py`), and history

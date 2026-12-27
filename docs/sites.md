@@ -170,8 +170,10 @@ pwsh -NoProfile -File scripts/control_panel.ps1      # the same in a window of i
   the device's clocks are not locked, which is how a reboot leaves them, and
   names the command that locks them. A row in the session table says "missed
   N % of frames" when the tracker had no time for 3 % or more of the frames the
-  camera sent (`local_sessions.SLOW_MISSED_SHARE`). Sessions recorded before the
-  runtime counted those frames show nothing, slow or not.
+  camera sent (`local_sessions.SLOW_MISSED_SHARE`), and for more than 100 of
+  them (`START_COSTS_FRAMES`): a start alone costs 30 to 60, which is over 3 % of
+  a session of a minute or two. Sessions recorded before the runtime counted
+  those frames show nothing, slow or not.
 
 **Phase 1 — decision radiator (shipped, read-only).** Orin live-session status
 (service state, live session, runtime, images banked, on-demand pull size/ETA via
@@ -246,6 +248,9 @@ ctx, …)` dispatches, `PlaybookContext` carries paths + device config):
     then `vehicles` failed on the missing file. `alpr-run` and `vehicles`
     refuse it too, `pull` says when the session is still recording, and
     rescore, relabel and platecheck leave it out so it can't stop them.
+    **A session that photographed no vehicle** goes through every playbook and
+    gets empty results (2026-12-27; before that its enrich failed at the first
+    step, and so would a reinfer have done, before all the older sessions).
   - **roll** (action: `orin.restart_service` finalises the live session + starts
     a new one, verifies the handover + counts finalised tracks → then a `pull`
     job of the closed session) and **promote** (action: back up `makemodel_b0.pt`

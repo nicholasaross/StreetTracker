@@ -1468,3 +1468,29 @@ noticed each one.
 
 **The lesson:** before breaking a check on purpose, ask what it protects. If that is something live, cut the way to it
 first.
+
+## Sessions without a car (2026-12-27)
+
+The restarts of that afternoon (the section above) left two sessions in which nobody but a few walkers and a dog passed:
+`session_20261227_133410` (45 seconds) and `session_20261227_133457` (five minutes). Both were pulled whole. The panel
+got two things wrong about them.
+
+**"Missed 8 % of frames" was a false alarm.** The first one missed 31 of 372 frames, and the panel warns from 3 %. But
+every start costs some: the camera already sends frames while the tracker loads its model. The ten sessions that counted
+them missed 30 to 59 each, whether they lasted 45 seconds or 13 hours, all with the clocks locked. So the panel now warns
+only when more than 100 frames were missed as well. A session with free clocks passes that within about three minutes.
+
+**An enrich failed at its first step.** `alpr-run` and the classifiers took a session without a single
+`vehicle_*_main_*.jpg` for a mistake, so the people step was never reached. A reinfer goes through all sessions, newest
+first, and would have stopped there with 77 sessions still to do.
+
+Such a session now ends with empty results. That mustn't hide a session whose pictures were never pulled or are gone,
+because its good results would be replaced by nothing. The records tell the two apart: each one lists its 4K snaps
+(`main_snaps`). `snap_assets.took_no_vehicle_snaps` is true only when the records can be read and none of a vehicle lists
+any. Otherwise the commands refuse as before, and the saved results stay. In all 78 sessions on the disk, the records name
+vehicle snaps exactly where there are such pictures; only the two short ones have neither.
+
+**How it was checked.** The panel's own runner took copies of both sessions, and a made-up one in which nothing passed,
+through enrich, reinfer, platecheck and relabel. With the old code, every enrich and the reinfer stopped at the first
+step. The showcase lists the same cars before and after. On 150 pictures of an ordinary session, the old and the new code
+gave the same plates and the same predictions. The tests noticed each of 23 planted faults.
