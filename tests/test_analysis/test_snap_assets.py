@@ -30,6 +30,7 @@ from streettracker.analysis.snap_assets import (
     resolve_bbox_hint_window,
     scale_bbox,
     snap_rate,
+    took_no_vehicle_snaps,
 )
 
 
@@ -53,6 +54,22 @@ def test_discover_filters_to_vehicle_snaps(tmp_path: Path) -> None:
         ("vehicle_1_main_1.jpg", 1, 1, "vehicle"),
         ("vehicle_1_main_2.jpg", 1, 2, "vehicle"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("photographed", "took_none"),
+    [
+        ([], True),  # nothing passed
+        ([("person", [1, 2]), ("vehicle", [])], True),  # a car passed too far off for a snap
+        ([("person", [1, 2]), ("vehicle", [1])], False),
+    ],
+)
+def test_the_records_say_whether_a_vehicle_was_photographed(
+    tmp_path: Path, photographed: list[tuple[str, list[int]]], took_none: bool
+) -> None:
+    records = [{"asset_prefix": prefix, "main_snaps": snaps} for prefix, snaps in photographed]
+    (tmp_path / f"{tmp_path.name}_data.json").write_text(json.dumps(records))
+    assert took_no_vehicle_snaps(tmp_path) is took_none
 
 
 def test_load_bbox_index_skips_none_and_reads_frame_size(tmp_path: Path) -> None:

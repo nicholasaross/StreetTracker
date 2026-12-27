@@ -41,6 +41,17 @@ from streettracker.analysis.makemodel.session_infer import (  # noqa: E402
     TopOneClassifier,
     aggregate_top_one,
 )
+from streettracker.cli.commands import find_command  # noqa: E402
+from streettracker.common.schema import TrackRecord  # noqa: E402
+from streettracker.control.local_sessions import session_info  # noqa: E402
+from streettracker.control.playbooks import (  # noqa: E402
+    PlaybookContext,
+    Step,
+    enrich_steps,
+    platecheck_steps,
+    reinfer_steps,
+    relabel_steps,
+)
 from streettracker.control.progress import make_parser  # noqa: E402
 
 _BODY_TYPES = ("hatchback", "suv", "van")
@@ -1049,3 +1060,125 @@ def test_one_pass_refusals(
         f"best.pt here.\n"
     )
     assert not list(sess.glob("*_by_track.json"))
+
+
+# ----------------------------------------------------------------------
+# No snap of a vehicle. Two restarts in a row leave a session of a minute, in
+# which no car may have passed (2026-12-27). That is a result like any other,
+# but pictures that are gone are not.
+
+_FOUR_COMMANDS: list[tuple[str, Main]] = [
+    *((tag, main) for tag, _head, main in _HEADS),
+    ("classify", classify.main),
+]
+
+
+def _record(track: int, class_id: int, class_name: str, main_snaps: list[int]) -> dict:
+    return TrackRecord(
+        track_id=track,
+        class_id=class_id,
+        class_name=class_name,
+        time_start="2026-12-27T13:34:20+00:00",
+        time_end="2026-12-27T13:34:34+00:00",
+        time_start_unix=1798378460.0,
+        time_end_unix=1798378474.0,
+        time_start_s=10.0,
+        time_end_s=24.0,
+        duration_visible=14.0,
+        direction="right to left",
+        speed_px_s=60.0,
+        color="unknown",
+        lane="top",
+        avg_confidence=0.8,
+        displacement_px=800.0,
+        net_displacement_px=780.0,
+        num_detections=140,
+        asset_prefix="person" if class_id == 0 else "vehicle",
+        main_snaps=main_snaps,
+    ).to_json_dict()
+
+
+def _without_vehicles(folder: Path, records: list[dict]) -> Path:
+    sess = folder / "session_x"
+    sess.mkdir(parents=True)
+    for record in records:
+        for n in record["main_snaps"]:
+            name = f"{record['asset_prefix']}_{record['track_id']}_main_{n}.jpg"
+            Image.new("RGB", (40, 30)).save(sess / name)
+    (sess / "session_x_data.json").write_text(json.dumps(records))
+    (sess / "session_x_events.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
+    (sess / "session_x_meta.json").write_text(json.dumps({"frame_size": [640, 360]}))
+    return sess
+
+
+@pytest.mark.parametrize(("tag", "main"), _FOUR_COMMANDS, ids=[c[0] for c in _FOUR_COMMANDS])
+def test_a_session_that_photographed_no_vehicle_gets_empty_results(
+    tmp_path: Path, heads: list[int], tag: str, main: Main
+) -> None:
+    sess = _without_vehicles(tmp_path, [_record(2, 0, "person", [1])])
+    assert main(_args(sess)) == 0
+    for done in ("makemodel", "bodytype", "colour") if tag == "classify" else (tag,):
+        assert _load(sess, done) == []
+        # The guard's stamp, or the panel would offer to patch the session.
+        assert _load(sess, f"{done}_by_track") == {
+            "stationary_guard": stationary.guard_rule(),
+            "tracks": [],
+        }
+    assert heads == []  # no snap was searched
+
+    before = _files(sess)
+    assert main([*_args(sess), "--only-changed"]) == 0
+    assert _files(sess) == before
+
+
+@pytest.mark.parametrize(("tag", "main"), _FOUR_COMMANDS, ids=[c[0] for c in _FOUR_COMMANDS])
+def test_results_stay_when_the_vehicle_snaps_are_gone(
+    tmp_path: Path, heads: list[int], capsys: pytest.CaptureFixture[str], tag: str, main: Main
+) -> None:
+    sess = _scene(tmp_path)
+    assert main(_args(sess)) == 0
+    before = _files(sess)
+    for snap in sess.glob("vehicle_*_main_*.jpg"):
+        snap.unlink()
+    capsys.readouterr()
+    assert main(_args(sess)) == 1
+    assert capsys.readouterr().out == f"[{tag}] no vehicle_*_main_*.jpg snaps in {sess}\n"
+    assert _files(sess) == before
+
+
+@pytest.mark.parametrize(
+    "records",
+    [
+        [],
+        [_record(2, 0, "person", [1]), _record(7, 16, "dog", []), _record(9, 2, "car", [])],
+    ],
+    ids=["nothing-passed", "a-walk"],
+)
+def test_every_playbook_gets_past_a_session_without_vehicles(
+    tmp_path: Path, heads: list[int], monkeypatch: pytest.MonkeyPatch, records: list[dict]
+) -> None:
+    """A failed step ends its playbook. Enrich then never came to the people
+    step, and reinfer, newest session first, not to the sessions before it."""
+    monkeypatch.chdir(tmp_path)  # away from this machine's own configs/
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    oauth = dict.fromkeys(("client_id", "client_secret", "token_url", "scope"), "none")
+    (tmp_path / "configs").mkdir()
+    (tmp_path / "configs" / "dvsa.json").write_text(json.dumps({"x_api_key": "", "oauth": oauth}))
+    output = tmp_path / "output"
+    sess = _without_vehicles(output, records)
+
+    def run(steps: list[Step]) -> None:
+        for job in (step.job for step in steps if step.job is not None):
+            command = find_command(job.kind)
+            assert command is not None
+            assert command.load()(job.args) == 0, job.kind
+
+    run(enrich_steps(str(sess)))
+    info = session_info(sess)
+    assert (info.alpr_crop_mode, info.alpr_ocr_conf) == ("fullframe", "min_char")
+    assert info.alpr_plate_colour is not None
+    assert info.has_vehicles and info.has_makemodel and info.has_colour and info.has_people
+
+    ctx = PlaybookContext(output_root=output, runs_dir=tmp_path, model_path=tmp_path / "make.pt")
+    for of_every_session in (reinfer_steps, platecheck_steps, relabel_steps):
+        run(of_every_session(ctx))

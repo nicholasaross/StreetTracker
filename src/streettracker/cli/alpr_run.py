@@ -37,6 +37,7 @@ from streettracker.analysis.snap_assets import (
     resolve_bbox_hint,
     resolve_bbox_hint_window,
     snap_rate,
+    took_no_vehicle_snaps,
 )
 from streettracker.common.fileio import atomic_write_text, read_json, require_json
 from streettracker.common.recover import needs_recovery, not_finalised_reason
@@ -217,28 +218,30 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     snaps = discover_vehicle_snaps(session_dir)
-    if not snaps:
+    if not snaps and not took_no_vehicle_snaps(session_dir):
         print(f"no vehicle_*_main_*.jpg snaps in {session_dir}", file=sys.stderr)
         return 1
     if args.limit > 0:
         snaps = snaps[: args.limit]
     print(f"[alpr] {len(snaps)} vehicle snaps")
 
-    runner = _build_pipeline(args)
+    runner = _build_pipeline(args) if snaps else None  # the models take seconds to load
     boxes = _load_car_boxes(session_dir, pre_crop=args.pre_crop)
     ghost_rects, ghost_src = _load_ghost_mask(args.ghost_mask)
     if ghost_rects:
         print(f"[alpr] ghost mask: {len(ghost_rects)} rect(s) loaded (source_size={ghost_src})")
 
-    reads = _read_plates(
-        runner,
-        snaps,
-        boxes,
-        session_dir / "alpr_crops" / runner.name,
-        lookahead=args.hint_lookahead,
-        ghost_rects=ghost_rects,
-        ghost_source_size=ghost_src,
-    )
+    reads: list[dict] = []
+    if runner is not None:
+        reads = _read_plates(
+            runner,
+            snaps,
+            boxes,
+            session_dir / "alpr_crops" / runner.name,
+            lookahead=args.hint_lookahead,
+            ghost_rects=ghost_rects,
+            ghost_source_size=ghost_src,
+        )
     files = SessionFiles(session_dir)
     if not args.no_static_filter:
         _mark_static_plates(reads, snaps, boxes, files, crop_mode=args.crop_mode)

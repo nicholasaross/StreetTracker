@@ -62,6 +62,7 @@ from streettracker.analysis.snap_assets import (
     read_ahead,
     read_image,
     snap_rate,
+    took_no_vehicle_snaps,
 )
 from streettracker.analysis.vehicle_locator import SnapVehicleLocator, resolve_crop_settings
 from streettracker.common.fileio import atomic_write_text, read_json
@@ -530,7 +531,7 @@ def run_commands(
         return 1
 
     snaps = discover_vehicle_snaps(session_dir)
-    if not snaps:
+    if not snaps and not took_no_vehicle_snaps(session_dir):
         print(f"[{tag}] no vehicle_*_main_*.jpg snaps in {session_dir}")
         return 1
     if shared.limit > 0:

@@ -67,7 +67,8 @@ Session files:
   From the 2026-12 code on it also says how the tracker kept up:
   `frames_dropped` counts the frames the camera sent that the tracker had no
   time for (`frames_processed` leaves them out, so the share missed is
-  dropped / (processed + dropped)), and `device_clocks` holds the Jetson's GPU
+  dropped / (processed + dropped); 30 to 60 of them belong to the start, while
+  the model is loading), and `device_clocks` holds the Jetson's GPU
   clock limits in MHz and its power mode when the session started. Equal
   limits mean the clocks were locked. Older sessions have neither field.
   The code of 2026-12-26 adds `frame_times`, how long frames took over the
