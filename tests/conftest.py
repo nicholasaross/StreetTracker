@@ -2,12 +2,24 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 from streettracker.analysis.alpr import base as alpr_base
 from streettracker.common.schema import IRPeriod, SessionMeta, TrackRecord
+
+from . import isolation
+
+isolation.shut()
+
+
+@pytest.fixture(autouse=True)
+def _stays_on_this_machine() -> Iterator[None]:
+    """A test that tried to reach the Orin, or anything else outside, fails."""
+    yield
+    isolation.check()
 
 
 @pytest.fixture(autouse=True)

@@ -1418,7 +1418,8 @@ old and the new code ran side by side:
 | the live runtime on recorded traffic with a stand-in camera, and `batch` on a clip | the same pictures, byte for byte, and the same records; the live ones' clock times are up to 28 ms apart |
 
 Then 77 faults were planted in the split functions, one at a time, each in a throwaway copy of the code. The tests
-missed 16 of them. With 14 more tests, and four that now check more, they catch all 77.
+missed 16 of them. With 14 more tests, and four that now check more, they catch all 77. Two of the 77 also
+restarted the live tracker: see [the next section](#no-test-leaves-this-pc-2026-12-27).
 
 One plate confidence differed by 0.0001 between two runs. The old code differs from itself by as much
 ([why](#one-way-to-read-session-files-one-copy-of-each-helper-2026-12-26)).
@@ -1426,3 +1427,44 @@ One plate confidence differed by 0.0001 between two runs. The old code differs f
 Two of these comparisons proved nothing at first: one gave `classify_vehicle` directions that it doesn't know, and one
 called the planner with its arguments in the wrong order. The old and the new code then failed in the same way, and
 that looks like a match. Counting the different answers showed it, so count them in any comparison like this.
+
+## No test leaves this PC (2026-12-27)
+
+On the afternoon of 27 December the tests of the control panel restarted the live tracker three times, at 13:34:07,
+13:34:54 and 13:39:59 GMT.
+
+**How.** To see whether the tests notice a fault, 77 of them were planted in throwaway copies of the code (the section
+above). Two of those took away the panel's own checks on a roll: one the confirmation, the other that the tracker is
+recording. The tests that ask for such a roll noticed, as they should. But nothing else stood between the panel under
+test and the Orin. Its host and key are the real ones unless a test says otherwise, so the roll that should have been
+refused was carried out: `sudo -n systemctl restart streettracker.service`. Without a planted fault no test tried to
+reach the Orin; all 2,416 were watched.
+
+**What it cost.** About 40 seconds of recording, 12 to 14 for each restart, and a session in four parts:
+`session_20261227_103537` (three hours, 268 tracks), `session_20261227_133410` (45 seconds, 3 tracks),
+`session_20261227_133457` (five minutes, 3 tracks) and the live `session_20261227_134002`. The three closed ones have
+all their files. Nothing was fetched to the PC, and no other fault tried to leave it.
+
+**What stops it now** is `tests/isolation.py`, switched on by `tests/conftest.py`:
+
+| Way out | What happens |
+| --- | --- |
+| A test starts `ssh`, `scp`, `sftp` or `gh` | refused |
+| A test starts `schtasks`, which could replace the PC's two scheduled tasks | refused |
+| A test looks up a name or connects to an address outside this machine: the DVSA, where a lookup costs money, the camera, GitHub | refused |
+| A program that a test starts looks for `ssh`, `scp`, `sftp` or `gh` | not found on Windows, because their folders are taken off the PATH |
+| The code hides the refusal, as the panel's poller does with any error | the test fails as it ends, and says what was tried |
+
+It holds for the whole run instead of test by test, because a thread can outlive its test, and the restart ran in one.
+The panel under test also has a device that doesn't exist (`orin.invalid`).
+
+**What it can't see:** the video streams that OpenCV opens, and the connections that a program started by a test makes
+itself. Outside Windows such a program would also find `ssh`, but only the PC has the Orin's key.
+
+**How it was checked.** The same two faults were planted again, with a second net behind the guard. The tests with the
+first fault asked for the tracker's state and the one with the second for the restart. Both were refused, nothing
+reached the second net, and the Orin's log shows no restart. The guard itself was broken in 24 ways, and its 22 tests
+noticed each one.
+
+**The lesson:** before breaking a check on purpose, ask what it protects. If that is something live, cut the way to it
+first.

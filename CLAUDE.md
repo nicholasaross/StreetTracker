@@ -35,7 +35,8 @@ and append the dated account (numbers, method, what it replaced) to the matching
 - **Code `3e00bbd`**, started by a panel roll at 10:35 GMT on 2026-12-27 with five updated network packages
   ([detail](docs/history/project.md#security-updates-of-five-network-packages-the-big-ones-wait-2026-12-27)).
   The tracker's own code is still that of `2967dbc`. Rollback: `git checkout f888e37` + restart (the packages
-  suit both). JetPack 6, Python 3.10.
+  suit both). The split of the longest functions (`ecd9fb1`) runs on the PC only: `git pull` here before the
+  next roll. JetPack 6, Python 3.10.
 - **`session_20261110_171836`** is the first session recorded with the summary-page stall fix
   (see [Device runtime notes](#device-runtime-notes-orin-nano-8gb-super)). The fix is confirmed
   on it (2026-11-13): tracks ending at a rebuild are at chance level, 29 against 21 expected.
@@ -44,11 +45,14 @@ and append the dated account (numbers, method, what it replaced) to the matching
   end-of-session JSON). Its roll on 2026-11-14 was the first shutdown on that code and went as
   designed: `_hourly.json`, `_meta.json` and `_data.json` landed in that order, with every one of
   its 1,276 finalised tracks in `_data.json`.
-- **The live session is `session_20261227_103537`.** `session_20261227_084838`, two hours long, is the first in
+- **The live session is `session_20261227_134002`.** Tests restarted the tracker by mistake that afternoon
+  ([what happened](docs/history/project.md#no-test-leaves-this-pc-2026-12-27)), so `session_20261227_103537`
+  is only three hours long, and the two between them are 45 seconds and five minutes. Every session before
+  those has been pulled and enriched. `session_20261227_084838`, two hours long, is the first in
   which a track that is out of sight asks for no 4K snaps, and every snap of a kept track is in its record (see
   [Device runtime notes](#device-runtime-notes-orin-nano-8gb-super)). `session_20261226_194635` is the
-  first in which no 4K snap can be written over by a later one (see [People side](#people-side)). Every
-  session before that one has been pulled and enriched. `session_20261226_110944` is the first without
+  first in which no 4K snap can be written over by a later one (see [People side](#people-side)).
+  `session_20261226_110944` is the first without
   camera-motion compensation: a frame takes 31 ms (`process` in `frame_times`, median of the whole
   session) against 60 before. `session_20261226_101309` is the first with `frame_times`.
   `session_20261225_162805` is the first since June to start with the clocks locked, and the first
@@ -572,6 +576,11 @@ what talks to the network ([what was updated on 2026-12-27, and why OpenCV 5, Py
 wait](docs/history/project.md#security-updates-of-five-network-packages-the-big-ones-wait-2026-12-27)).
 No test may depend on the machine's speed: GitHub's machines pause for 0.3 s now and then. Wait for a
 condition, with seconds to spare, or give the code a clock that the test moves.
+No test may leave the PC. For the whole run, `tests/isolation.py` refuses `ssh`, `scp`, `sftp`, `gh`,
+`schtasks` and every address outside this machine, and the test that tried fails. Before it existed, tests
+of the panel restarted the live tracker
+([what happened, and what it can't see](docs/history/project.md#no-test-leaves-this-pc-2026-12-27)). Give
+the code a stand-in, and don't make an exception there.
 The gallery's script is tested in a real browser (`tests/test_web/test_gallery_page.py`
 starts Chrome or Edge without a window). Those tests are skipped where neither is
 installed; CI has Chrome.
