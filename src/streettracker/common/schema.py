@@ -11,8 +11,11 @@ keep the wire format stable across Python version bumps. We don't pickle.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
-from typing import Any
+from typing import Any, cast
+
+from streettracker.common.records import IRPeriodRow, MetaRow, TrackRow
 
 #: ``TrackRecord.direction``, as every session file spells it.
 LEFT_TO_RIGHT = "left to right"
@@ -122,11 +125,11 @@ class TrackRecord:
     entry_point_frac: list[float] | None = None
     exit_point_frac: list[float] | None = None
 
-    def to_json_dict(self) -> dict[str, Any]:
-        return asdict(self)
+    def to_json_dict(self) -> TrackRow:
+        return cast("TrackRow", asdict(self))
 
     @classmethod
-    def from_json_dict(cls, d: dict[str, Any]) -> TrackRecord:
+    def from_json_dict(cls, d: Mapping[str, Any]) -> TrackRecord:
         # Tolerate extra fields (forward compatibility with future analysers
         # that add columns). Drop unknown keys silently.
         known = set(cls.__dataclass_fields__)
@@ -148,8 +151,8 @@ class IRPeriod:
     end: str
     duration_s: float
 
-    def to_json_dict(self) -> dict[str, Any]:
-        return asdict(self)
+    def to_json_dict(self) -> IRPeriodRow:
+        return cast("IRPeriodRow", asdict(self))
 
 
 @dataclass(slots=True)
@@ -219,13 +222,12 @@ class SessionMeta:
     # was inferred and for sessions recorded before it was measured (2026-12).
     frame_times: dict[str, dict[str, float | int]] | None = None
 
-    def to_json_dict(self) -> dict[str, Any]:
-        d = asdict(self)
+    def to_json_dict(self) -> MetaRow:
         # asdict() recurses dataclasses; ir_periods is already in dict form.
-        return d
+        return cast("MetaRow", asdict(self))
 
     @classmethod
-    def from_json_dict(cls, d: dict[str, Any]) -> SessionMeta:
+    def from_json_dict(cls, d: MetaRow) -> SessionMeta:
         ir = [IRPeriod(**p) for p in d.get("ir_periods", [])]
         clocks = d.get("device_clocks")
         return cls(

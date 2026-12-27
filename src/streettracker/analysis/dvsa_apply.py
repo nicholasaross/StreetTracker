@@ -27,10 +27,19 @@ import argparse
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TypedDict
 
 from streettracker.common.fileio import atomic_write_text, require_json, require_jsonl
+from streettracker.common.records import DvsaLabels, TrackRow
 from streettracker.common.session_files import SessionFiles, existing_file
+
+
+class _Car(TypedDict):
+    """What the harvest adds to a track's record."""
+
+    make: str | None
+    model: str | None
+    year: int | None
 
 
 @dataclass(slots=True)
@@ -44,14 +53,14 @@ class ApplyStats:
     track_ids_available: int = 0
 
 
-def _track_label_map(payload: dict[str, Any]) -> dict[int, dict[str, Any]]:
+def _track_label_map(payload: DvsaLabels) -> dict[int, _Car]:
     """Invert the plate-keyed harvest into ``track_id -> {make,model,year}``
     via each label row's ``track_ids`` list. dvsa-label groups tracks by
     exact plate string, so a track maps to at most one label -- no fuzzy
     ambiguity at the per-track level."""
-    out: dict[int, dict[str, Any]] = {}
+    out: dict[int, _Car] = {}
     for row in (payload.get("labels") or {}).values():
-        info = {
+        info: _Car = {
             "make": row.get("make") or None,
             "model": row.get("model") or None,
             "year": row.get("year"),
@@ -73,7 +82,7 @@ def apply_dvsa_labels(session_dir: Path) -> ApplyStats:
     """
     files = SessionFiles(session_dir)
     labels_path = existing_file(files.dvsa_labels)
-    payload: Any = None
+    payload: DvsaLabels | None = None
     if labels_path is not None:
         try:
             payload = require_json(labels_path)
@@ -90,7 +99,7 @@ def apply_dvsa_labels(session_dir: Path) -> ApplyStats:
         raise FileNotFoundError(f"No *_events.jsonl in {session_dir}")
     data_path = existing_file(files.data)
 
-    records: list[dict[str, Any]] = require_jsonl(jsonl_path)
+    records: list[TrackRow] = require_jsonl(jsonl_path)
     stats = ApplyStats(records_total=len(records), track_ids_available=len(tmap))
     for r in records:
         if r.get("class_name") != "car":

@@ -51,6 +51,7 @@ from streettracker.common.door_zone import DoorZone
 from streettracker.common.fileio import iter_jsonl
 from streettracker.common.output import EventLog, IREventLog
 from streettracker.common.schema import DeviceClocks, TrackRecord
+from streettracker.common.session_files import SessionFiles
 from streettracker.common.types import Detection
 from streettracker.device import runtime as runtime_mod
 from streettracker.device.ir_detector import IRDetector
@@ -90,6 +91,8 @@ from streettracker.device.track_buffer import (
     MotionPoint,
     TrackBuffer,
 )
+
+from ..record_shapes import assert_files_fit
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE_CONFIG = REPO_ROOT / "configs" / "camera.example.json"
@@ -672,6 +675,18 @@ def test_write_session_outputs_creates_all_three_jsons(tmp_path: Path) -> None:
     hourly = json.loads(paths["hourly_json"].read_text(encoding="utf-8"))
     assert "hours" in hourly
     assert "ir_periods" in hourly
+
+
+def test_what_a_session_leaves_fits_the_record_types(tmp_path: Path) -> None:
+    ctx = _build_ctx(tmp_path)
+    ctx.frame_h = _FRAME_H
+    files = SessionFiles(ctx.output_dir)
+    ctx.event_log, ctx.trajectory_log = EventLog(files.events), EventLog(files.trajectories)
+    finalize_track(ctx, _moving_track())
+    write_session_outputs(ctx, no_html=True, no_json=False)
+    ctx.event_log.close()
+    ctx.trajectory_log.close()
+    assert_files_fit(ctx.output_dir, "events", "trajectories", "data", "meta")
 
 
 def test_write_session_outputs_respects_skip_flags(tmp_path: Path) -> None:

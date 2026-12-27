@@ -61,6 +61,7 @@ from streettracker.analysis.alpr.fullframe import load_road_polygon
 from streettracker.analysis.snap_assets import discover_vehicle_snaps, read_ahead
 from streettracker.analysis.vehicle_locator import SnapVehicleLocator, VehicleBoxCache
 from streettracker.common.fileio import atomic_write_text, read_json, require_json
+from streettracker.common.records import DvsaLabels, DvsaRow
 from streettracker.common.session_files import SessionFiles
 
 _SAMPLE_NAME_RE = re.compile(
@@ -209,7 +210,7 @@ def held_out_cars(
     )
 
 
-def target_label(row: dict[str, Any], target: str) -> str:
+def target_label(row: DvsaRow, target: str) -> str:
     """A DVSA label row's truth for ``target``, derived exactly as
     ``makemodel-build-uk`` labels a corpus crop ("" when it has none)."""
     from streettracker.analysis.makemodel.bodytype import body_type_for, normalize_make
@@ -245,7 +246,8 @@ def session_cars(
     for sess in sessions:
         path = SessionFiles(output_root / sess).dvsa_labels
         try:
-            labels = require_json(path).get("labels") or {}
+            saved: DvsaLabels = require_json(path)
+            labels = saved.get("labels") or {}
         except (OSError, json.JSONDecodeError) as exc:
             raise ValueError(f"{path}: no readable DVSA labels ({exc})") from exc
         for plate, row in labels.items():

@@ -19,6 +19,8 @@ from streettracker.common.recover import (
 from streettracker.common.schema import DeviceClocks, SessionMeta, TrackRecord
 from streettracker.common.summary import generate_html
 
+from ..record_shapes import assert_files_fit
+
 LABEL = "session_20261021_161948"
 
 
@@ -111,6 +113,7 @@ def test_recover_session_rebuilds_the_end_of_session_files(
     assert meta["recovered"]["data_from"] == f"{LABEL}_events.jsonl"
     hourly = json.loads((d / f"{LABEL}_hourly.json").read_text(encoding="utf-8"))
     assert sum(h["count"] for h in hourly["hours"]) == 3
+    assert_files_fit(d, "data", "meta")
     assert result.n_records == 3
     assert result.meta_source == "summary"
     assert result.written[-1].name == f"{LABEL}_data.json"  # written last
@@ -125,6 +128,7 @@ def test_recover_session_falls_back_to_a_label_meta(
     result = recover_session(d)
     meta = json.loads((d / f"{LABEL}_meta.json").read_text(encoding="utf-8"))
     assert result.meta_source == "label"
+    assert_files_fit(d, "data", "meta")
     assert meta["frame_size"] is None
     assert meta["session_start_unix"] > 0
     assert "no frame size" in result.describe()

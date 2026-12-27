@@ -29,11 +29,12 @@ import html
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from streettracker.common.fileio import atomic_write_json, iter_jsonl
 from streettracker.common.hourly import build_hourly_rollup
 from streettracker.common.output import format_wall
+from streettracker.common.records import IRPeriodRow, MetaRow, TrackRow
 from streettracker.common.session_files import SessionFiles
 
 __all__ = [
@@ -101,7 +102,7 @@ def not_finalised_reason(session_dir: Path) -> str | None:
     )
 
 
-def meta_from_summary_html(text: str) -> dict[str, Any] | None:
+def meta_from_summary_html(text: str) -> MetaRow | None:
     """Parse the session meta that ``generate_html`` embeds in the summary.
 
     Returns ``None`` when the div is missing or lacks the required keys.
@@ -124,19 +125,19 @@ def meta_from_summary_html(text: str) -> dict[str, Any] | None:
         meta.get("session_start_unix"), (int, float)
     ):
         return None
-    return meta
+    return cast("MetaRow", meta)
 
 
 def ir_periods_from_events(
     events: list[dict[str, Any]], *, close_at_unix: float | None
-) -> list[dict[str, Any]]:
+) -> list[IRPeriodRow]:
     """Pair ``_ir_events.jsonl`` start/end lines into ``IRPeriod`` dicts.
 
     A trailing unmatched start is the period the crash interrupted; it is
     closed at ``close_at_unix`` (the last sign of life), as the runtime's
     ``_close_open_ir_period`` would have closed it at shutdown.
     """
-    periods: list[dict[str, Any]] = []
+    periods: list[IRPeriodRow] = []
     open_unix: float | None = None
 
     def _close(start: float, end: float) -> None:
@@ -162,7 +163,7 @@ def ir_periods_from_events(
     return periods
 
 
-def _read_jsonl(path: Path) -> list[dict[str, Any]]:
+def _read_jsonl(path: Path) -> list[Any]:
     """Raw dict per line, skipping blank and torn lines (the crash can tear
     the last one)."""
     if not path.is_file():
@@ -201,7 +202,7 @@ def recover_session(session_dir: Path) -> RecoveryResult:
     if not files.events.is_file():
         raise FileNotFoundError(f"no {files.events.name} in {session_dir}")
 
-    records = _read_jsonl(files.events)
+    records: list[TrackRow] = _read_jsonl(files.events)
     ends = [r["time_end_unix"] for r in records if isinstance(r.get("time_end_unix"), (int, float))]
     last_end = max(ends) if ends else None
 
@@ -210,6 +211,7 @@ def recover_session(session_dir: Path) -> RecoveryResult:
         if files.summary_html.is_file()
         else None
     )
+    meta: MetaRow
     if summary_meta is not None and summary_meta.get("session_label") == label:
         meta = summary_meta
         meta_source = "summary"

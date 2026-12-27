@@ -20,6 +20,8 @@ from streettracker.analysis.dvsa import MotLookupResult
 from streettracker.cli import dvsa_label
 from streettracker.control.progress import estimate_eta, make_parser
 
+from ..record_shapes import assert_files_fit
+
 # ----------------------------------------------------------------------
 # Top-level dispatcher routes the subcommand.
 
@@ -382,6 +384,7 @@ def test_main_writes_labels_file_with_session_summary(tmp_path: Path) -> None:
     assert payload["session"] == "session_demo"
     assert payload["n_high_conf_plates"] == 2
     assert payload["n_labelled"] == 2
+    assert_files_fit(session, "dvsa_labels")
     assert payload["n_unknown"] == 0
     assert set(payload["labels"]) == {"AE13SJX", "LD22BMG"}
     assert payload["labels"]["AE13SJX"]["make"] == "PORSCHE"

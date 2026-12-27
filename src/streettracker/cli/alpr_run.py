@@ -23,6 +23,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any, cast
 
 from streettracker.analysis.alpr.base import OCR_CONF_METHOD
 from streettracker.analysis.alpr.plate_colour import PLATE_COLOUR_METHOD, mark_colour_suspects
@@ -40,6 +41,14 @@ from streettracker.analysis.snap_assets import (
     took_no_vehicle_snaps,
 )
 from streettracker.common.fileio import atomic_write_text, read_json, require_json
+from streettracker.common.records import (
+    BestRead,
+    PlateReadRow,
+    PlateRollup,
+    PlateStamps,
+    TrackReads,
+    TrackRow,
+)
 from streettracker.common.recover import needs_recovery, not_finalised_reason
 from streettracker.common.session_files import SessionFiles
 
@@ -231,7 +240,7 @@ def main(argv: list[str] | None = None) -> int:
     if ghost_rects:
         print(f"[alpr] ghost mask: {len(ghost_rects)} rect(s) loaded (source_size={ghost_src})")
 
-    reads: list[dict] = []
+    reads: list[PlateReadRow] = []
     if runner is not None:
         reads = _read_plates(
             runner,
@@ -315,11 +324,11 @@ def _read_plates(
     lookahead: int,
     ghost_rects: list[_Box],
     ghost_source_size: tuple[int, int] | None,
-) -> list[dict]:
+) -> list[PlateReadRow]:
     """Every snap's result, as the row it becomes in ``_alpr.json``. The panel
     reads its progress from the ``N/total done`` lines."""
     print(f"[alpr] running pipeline: {runner.name}")
-    reads: list[dict] = []
+    reads: list[PlateReadRow] = []
     start = time.perf_counter()
     pictures = read_ahead(path for path, *_ in snaps)
     for i, (snap, image) in enumerate(zip(snaps, pictures, strict=True), 1):
@@ -349,7 +358,7 @@ def _read_plates(
 
 
 def _mark_static_plates(
-    reads: list[dict],
+    reads: list[PlateReadRow],
     snaps: list[_Snap],
     boxes: _CarBoxes,
     files: SessionFiles,
@@ -389,11 +398,11 @@ def _mark_static_plates(
     )
 
 
-def _mark_other_cars_plates(reads: list[dict], session_dir: Path) -> None:
+def _mark_other_cars_plates(reads: list[PlateReadRow], session_dir: Path) -> None:
     """Mark the reads whose plate has the wrong colour for the way the track
     was going: it is on another car."""
     colour = mark_colour_suspects(reads, session_dir, _direction_by_track(session_dir))
-    _stamp(session_dir, plate_colour=PLATE_COLOUR_METHOD)
+    _stamp(session_dir, {"plate_colour": PLATE_COLOUR_METHOD})
     print(
         f"[alpr] plate-colour check: {colour['suspect']} read(s) marked colour_suspect "
         f"(plate colour contradicts the track's direction; excluded from the rollup); "
@@ -401,7 +410,7 @@ def _mark_other_cars_plates(reads: list[dict], session_dir: Path) -> None:
     )
 
 
-def _report_unreadable(reads: list[dict]) -> None:
+def _report_unreadable(reads: list[PlateReadRow]) -> None:
     """Say how many snaps couldn't be opened and what to do about it, in one
     line for the operator and the panel's issue detector instead of an error
     per record.
@@ -542,7 +551,7 @@ def _build_pipeline(args: argparse.Namespace) -> PipelineRunner:
 def _direction_by_track(session_dir: Path) -> dict[int, str]:
     """``track_id -> direction`` from the session's ``data.json`` (empty
     when it's missing, which leaves every read unflagged)."""
-    records = read_json(SessionFiles(session_dir).data)
+    records: list[TrackRow] | None = read_json(SessionFiles(session_dir).data)
     out: dict[int, str] = {}
     for r in records if isinstance(records, list) else []:
         try:
@@ -552,17 +561,15 @@ def _direction_by_track(session_dir: Path) -> dict[int, str]:
     return out
 
 
-def _stamp(session_dir: Path, **stamps: str) -> None:
+def _stamp(session_dir: Path, stamps: PlateStamps) -> None:
     """Merge provenance stamps into ``<session>_static_plates.json``."""
     path = SessionFiles(session_dir).static_plates
-    data = read_json(path)
-    if not isinstance(data, dict):
-        data = {}
-    data.update(stamps)
+    data: PlateStamps | None = read_json(path)
+    data = {**(data if isinstance(data, dict) else {}), **stamps}
     atomic_write_text(path, json.dumps(data, indent=2))
 
 
-def _rollup_by_track(records: list[dict]) -> dict:
+def _rollup_by_track(records: list[PlateReadRow]) -> PlateRollup:
     """Per-track best-of-N + consensus rollup.
 
     For each ``(pipeline, track_id)``:
@@ -579,12 +586,15 @@ def _rollup_by_track(records: list[dict]) -> dict:
     """
     from streettracker.analysis.alpr.consensus import consensus_plate
 
-    by_pipe_track: dict[str, dict[int, dict]] = defaultdict(dict)
-    by_pipe_track_all: dict[str, dict[int, list[dict]]] = defaultdict(lambda: defaultdict(list))
+    by_pipe_track: dict[str, dict[int, BestRead]] = defaultdict(dict)
+    by_pipe_track_all: dict[str, dict[int, list[PlateReadRow]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
     for r in records:
         p = r["pipeline"]
         tid = r["track_id"]
-        if not r.get("ocr_text"):
+        text = r.get("ocr_text")
+        if not text:
             continue
         if r.get("static_suspect") or r.get("colour_suspect"):
             # Static-plate reads (parked cars / fixed scene objects
@@ -600,7 +610,7 @@ def _rollup_by_track(records: list[dict]) -> dict:
                 "track_id": tid,
                 "snap_index": r["snap_index"],
                 "image": r["image"],
-                "ocr_text": r["ocr_text"],
+                "ocr_text": text,
                 "ocr_conf": r.get("ocr_conf"),
                 "ocr_char_probs": r.get("ocr_char_probs"),
                 "det_conf": r.get("det_conf"),
@@ -612,7 +622,8 @@ def _rollup_by_track(records: list[dict]) -> dict:
             }
         by_pipe_track_all[p][tid].append(r)
 
-    tracks: dict[int, dict] = {}
+    # The names of a row's other fields hold the pipeline's.
+    tracks: dict[int, dict[str, Any]] = {}
     for pipe, by_tid in by_pipe_track.items():
         for tid, best in by_tid.items():
             # Other snaps of the track that read exactly the same string:
@@ -629,7 +640,8 @@ def _rollup_by_track(records: list[dict]) -> dict:
             if c is not None:
                 tracks.setdefault(tid, {"track_id": tid})[f"consensus_{pipe}"] = c
 
-    return {"tracks": sorted(tracks.values(), key=lambda r: r["track_id"])}
+    rows = sorted(tracks.values(), key=lambda r: r["track_id"])
+    return {"tracks": cast("list[TrackReads]", rows)}
 
 
 if __name__ == "__main__":

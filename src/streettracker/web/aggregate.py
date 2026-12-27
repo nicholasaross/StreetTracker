@@ -35,7 +35,7 @@ from collections.abc import Collection, Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from streettracker.analysis.alpr.gate import (
     PlateGate,
@@ -54,6 +54,7 @@ from streettracker.analysis.vehicles import (
     read_cars,
 )
 from streettracker.common.filememo import FileMemo, folder_stamp
+from streettracker.common.records import ColourTrackRow, DvsaRow
 from streettracker.common.session_files import SessionFiles
 from streettracker.web.classify import classify_vehicle
 
@@ -359,6 +360,7 @@ def _read_session(session_dir: Path, gate: PlateGate) -> _SessionRead:
     else. That is what makes it safe to remember."""
     cars = read_cars(session_dir, gate, include_unread=False)
     tids = {visit.track_id for visit in cars.visits}
+    colours: dict[int, ColourTrackRow] = load_by_track(SessionFiles(session_dir).colour_by_track)
     could_show = {read.image for read in cars.reads}
     for visit in cars.visits:
         could_show.update(_crop_names(visit.asset_prefix or "vehicle", visit.track_id))
@@ -366,7 +368,7 @@ def _read_session(session_dir: Path, gate: PlateGate) -> _SessionRead:
         cars=cars,
         cnn_colours={
             tid: str(row["colour"])
-            for tid, row in load_by_track(SessionFiles(session_dir).colour_by_track).items()
+            for tid, row in colours.items()
             if tid in tids and row.get("colour")  # confident tracks only
         },
         pictures=list_session_images(session_dir) & could_show,
@@ -467,7 +469,7 @@ def build_showcase(
     found: list[_SessionCar] = []
     # The register's rows, for the colour, fuel type and engine size, which
     # the Vehicle dataclass drops.
-    dvsa_rows: dict[str, dict[str, Any]] = {}
+    dvsa_rows: dict[str, DvsaRow] = {}
     for session_dir in discover_sessions(output_root):
         read, cars = _session_cars(session_dir, gate, supported, fuzzy_ratio)
         found.extend(cars)
@@ -495,7 +497,7 @@ def build_showcase(
 
 def _canonical_plates(
     found: Iterable[_SessionCar],
-    dvsa_rows: Mapping[str, Mapping[str, Any]],
+    dvsa_rows: Mapping[str, DvsaRow],
     fuzzy_ratio: int | None,
 ) -> dict[str, str]:
     """Cross-session canonical map: collapse OCR variants of one physical plate
@@ -524,9 +526,7 @@ def _canonical_plates(
     )
 
 
-def _showcase_car(
-    plate: str, rec: dict[str, Any], dvsa_rows: Mapping[str, Mapping[str, Any]]
-) -> ShowcaseCar:
+def _showcase_car(plate: str, rec: dict[str, Any], dvsa_rows: Mapping[str, DvsaRow]) -> ShowcaseCar:
     """The card of one pooled car."""
     images = sorted(rec["images"], key=lambda im: im.time)
     # Card thumbnail: prefer a sighting with a real small crop; otherwise
@@ -537,7 +537,7 @@ def _showcase_car(
     kind = "different-day" if n_dates >= 2 else "same-day" if n_visits >= 2 else "one-off"
     # DVSA extras: the canonical plate's row wins, else the first matching
     # raw plate among the folded-in strings (checked canonical-first).
-    extras: Mapping[str, Any] = {}
+    extras = cast("DvsaRow", {})  # none of the fields, unless a plate has a row
     for cand in (plate, *sorted(rec["plates"])):
         if cand in dvsa_rows:
             extras = dvsa_rows[cand]

@@ -46,6 +46,7 @@ from typing import Any
 
 from streettracker.analysis.dvsa import is_canonical_uk_plate
 from streettracker.common.fileio import read_json
+from streettracker.common.records import BestRead, PlateReadRow, TrackRow
 from streettracker.common.session_files import SessionFiles
 
 # A position cluster needs at least this many distinct MOVING host tracks
@@ -103,10 +104,10 @@ class ParkedDetection:
     # All candidate per-image reads keyed by track_id (suppressed or not),
     # so callers can re-anchor an affected track without re-reading the
     # per-image JSON.
-    reads_by_track: dict[int, list[dict[str, Any]]] = field(default_factory=dict)
+    reads_by_track: dict[int, list[PlateReadRow]] = field(default_factory=dict)
 
 
-def load_alpr_entries(session_dir: Path) -> list[dict[str, Any]]:
+def load_alpr_entries(session_dir: Path) -> list[PlateReadRow]:
     """Per-image ALPR entries (``<session>_alpr.json``), or ``[]`` when the
     file is absent/unreadable (sessions where ``alpr-run`` never ran)."""
     payload = read_json(SessionFiles(session_dir).alpr)
@@ -117,23 +118,34 @@ def normalize_plate(text: Any) -> str:
     return (text or "").strip().upper().replace(" ", "")
 
 
-def _read_key(entry: dict[str, Any]) -> tuple[int, int] | None:
+def _read_key(entry: PlateReadRow) -> tuple[int, int] | None:
     try:
         return (int(entry["track_id"]), int(entry["snap_index"]))
     except (KeyError, TypeError, ValueError):
         return None
 
 
-def _records_by_tid(records: Any) -> dict[int, dict[str, Any]]:
+def _plate_box(read: PlateReadRow) -> list[int]:
+    """Where the plate is. Only the reads that have a place are clustered."""
+    box = read["det_bbox"]
+    assert box is not None
+    return box
+
+
+def _records_by_tid(records: Any) -> dict[int, TrackRow]:
     """Accept ``data.json``-shaped list[dict] or a prebuilt tid->record map."""
     if isinstance(records, dict):
         return {int(k): v for k, v in records.items()}
-    out: dict[int, dict[str, Any]] = {}
+    out: dict[int, TrackRow] = {}
     for r in records or []:
         tid = r.get("track_id")
         if tid is not None:
             out[int(tid)] = r
     return out
+
+
+def _speed(record: TrackRow | None) -> float:
+    return (record.get("speed_px_s") if record is not None else None) or 0.0
 
 
 @dataclass(slots=True)
@@ -142,16 +154,16 @@ class _Cluster:
 
     cx: float
     cy: float
-    reads: list[dict[str, Any]]
+    reads: list[PlateReadRow]
 
-    def add(self, read: dict[str, Any], cx: float, cy: float) -> None:
+    def add(self, read: PlateReadRow, cx: float, cy: float) -> None:
         # Running-mean centroid keeps the cluster anchored.
         n = len(self.reads) + 1
         self.cx += (cx - self.cx) / n
         self.cy += (cy - self.cy) / n
         self.reads.append(read)
 
-    def passing_tracks(self, all_reads: list[dict[str, Any]]) -> set[int]:
+    def passing_tracks(self, all_reads: list[PlateReadRow]) -> set[int]:
         """The tracks that read the plate here and nowhere else.
 
         A track that ALSO read this same text OUTSIDE the cluster is the
@@ -164,12 +176,12 @@ class _Cluster:
         return {int(e["track_id"]) for e in self.reads} - elsewhere
 
 
-def _cluster_by_place(reads: list[dict[str, Any]], eps: float) -> list[_Cluster]:
+def _cluster_by_place(reads: list[PlateReadRow], eps: float) -> list[_Cluster]:
     """Greedy centroid clustering, highest-conf reads seed first so the
     crisp parked reads define the cluster centre."""
     clusters: list[_Cluster] = []
     for e in sorted(reads, key=lambda r: -(r.get("ocr_conf") or 0.0)):
-        b = e["det_bbox"]
+        b = _plate_box(e)
         cx, cy = (b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0
         for c in clusters:
             if (c.cx - cx) ** 2 + (c.cy - cy) ** 2 <= eps * eps:
@@ -185,7 +197,7 @@ def _episode(
     cluster: _Cluster,
     tracks: set[int],
     moving: set[int],
-    recs: dict[int, dict[str, Any]],
+    recs: dict[int, TrackRow],
 ) -> ParkedEpisode:
     """The stint a beacon stands for, bounded by the times of the ``tracks``
     that passed it."""
@@ -209,7 +221,7 @@ def _episode(
 
 
 def detect_parked(
-    entries: list[dict[str, Any]],
+    entries: list[PlateReadRow],
     records: Any,
     *,
     min_tracks: int = PARKED_MIN_TRACKS,
@@ -230,7 +242,7 @@ def detect_parked(
 
     # Candidate reads: preferred-pipeline, positioned, confident enough to
     # have been (or to become) an anchor. Group by normalised text.
-    by_text: dict[str, list[dict[str, Any]]] = {}
+    by_text: dict[str, list[PlateReadRow]] = {}
     for e in entries:
         if e.get("pipeline") not in (None, "preferred"):
             continue
@@ -247,13 +259,11 @@ def detect_parked(
     for text, reads in by_text.items():
         if len({_read_key(e) for e in reads}) < min_tracks:
             continue  # cheap prefilter: not enough reads to involve min_tracks hosts
-        widths = [e["det_bbox"][2] - e["det_bbox"][0] for e in reads]
+        widths = [box[2] - box[0] for box in map(_plate_box, reads)]
         eps = max(eps_min_px, eps_plate_widths * statistics.median(widths))
         for cluster in _cluster_by_place(reads, eps):
             tracks = cluster.passing_tracks(reads)
-            moving = {
-                t for t in tracks if (recs.get(t, {}).get("speed_px_s") or 0.0) >= moving_speed_min
-            }
+            moving = {t for t in tracks if _speed(recs.get(t)) >= moving_speed_min}
             if len(moving) < min_tracks:
                 continue
             # Beacon. Suppress reads on foreign moving hosts; the parked
@@ -326,19 +336,19 @@ def merge_episodes(
 
 
 def best_unsuppressed_read(
-    reads: list[dict[str, Any]],
+    reads: list[PlateReadRow],
     suppressed: set[tuple[int, int]],
     *,
     conf_threshold: float,
     canonical_only: bool = True,
-) -> dict[str, Any] | None:
+) -> BestRead | None:
     """Re-anchor one track: its highest-conf per-image read that is not
     beacon-suppressed or colour-suspect (and clears ``conf_threshold`` + the
     canonical-shape gate the rollup anchor had to). ``None`` when nothing
     genuine remains — the track is then treated as unread. The returned read
     carries ``n_agree`` (the track's other usable reads of the same string) so
     the combined plate gate can be applied to it."""
-    best: dict[str, Any] | None = None
+    best: PlateReadRow | None = None
     for e in reads:
         conf = e.get("ocr_conf") or 0.0
         if conf < conf_threshold or e.get("colour_suspect") or e.get("static_suspect"):
@@ -367,10 +377,10 @@ def best_unsuppressed_read(
         and normalize_plate(e.get("ocr_text")) == text
     )
     return {
-        "track_id": best.get("track_id"),
-        "snap_index": best.get("snap_index"),
-        "image": best.get("image"),
-        "ocr_text": best.get("ocr_text"),
+        "track_id": best["track_id"],
+        "snap_index": best["snap_index"],
+        "image": best["image"],
+        "ocr_text": best["ocr_text"] or "",
         "ocr_conf": best.get("ocr_conf"),
         "det_conf": best.get("det_conf"),
         "n_agree": n_agree,

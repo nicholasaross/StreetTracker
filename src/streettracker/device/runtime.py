@@ -52,7 +52,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import aiohttp
 
@@ -785,11 +785,9 @@ def write_session_outputs(ctx: SessionContext, *, no_html: bool, no_json: bool) 
     if not no_html:
         write_html(ctx)
     if not no_json:
-        records_widened = cast("list[TrackRecord | dict[str, Any]]", list(ctx.records))
-        ir_widened = cast("list[IRPeriod | dict[str, Any]]", list(ctx.ir_periods))
-        atomic_write_json(paths["hourly_json"], build_hourly_rollup(records_widened, ir_widened))
+        atomic_write_json(paths["hourly_json"], build_hourly_rollup(ctx.records, ctx.ir_periods))
         save_json(
-            records_widened,
+            ctx.records,
             build_session_meta(ctx),
             paths["data_json"],
             paths["meta_json"],

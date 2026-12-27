@@ -54,6 +54,8 @@ from streettracker.control.playbooks import (  # noqa: E402
 )
 from streettracker.control.progress import make_parser  # noqa: E402
 
+from ...record_shapes import assert_files_fit  # noqa: E402
+
 _BODY_TYPES = ("hatchback", "suv", "van")
 _COLOURS = ("white", "black", "red", "blue")
 _MAKES = ("AUDI", "BMW", "FORD")
@@ -900,6 +902,8 @@ def test_one_pass_writes_what_the_three_commands_write(tmp_path: Path, heads: li
     assert classify.main(_args(together)) == 0
     assert _files(together) == _files(apart)
     assert len(_files(apart)) == 2 + 6 + 2  # the session's own, the results, and the boxes
+    for tag, _head, _main in _HEADS:
+        assert_files_fit(together, tag, f"{tag}_by_track")
 
     # The scene tests something: each crop gives its own answer, and the van
     # is the crop of nobody who was only passing it.

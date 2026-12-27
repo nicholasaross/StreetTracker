@@ -24,6 +24,13 @@ from streettracker.analysis.makemodel.colour import colour_class_for
 from streettracker.analysis.track_results import load_by_track, load_dvsa_labels
 from streettracker.common.fileio import read_json
 from streettracker.common.filememo import FileMemo
+from streettracker.common.records import (
+    BodyTypeTrackRow,
+    ColourTrackRow,
+    PeopleFile,
+    PersonRow,
+    TrackRow,
+)
 from streettracker.common.schema import LEFT_TO_RIGHT, RIGHT_TO_LEFT
 from streettracker.common.session_files import SessionFiles
 
@@ -37,11 +44,11 @@ _FASTEST_MIN_DETECTIONS = 6
 _DIRECTION_KEY: dict[str | None, str] = {LEFT_TO_RIGHT: "l2r", RIGHT_TO_LEFT: "r2l"}
 
 
-def _walks_from_people_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _walks_from_people_rows(rows: list[PersonRow]) -> list[dict[str, Any]]:
     """Fold one session's ``people`` rows into per-walk dicts (walk_id
     groups the BotSORT-split fragments). Category is dog walk > cyclist >
     jogger > walker (dog wins: a jogging dog owner is a dog walk)."""
-    by_walk: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    by_walk: dict[int, list[PersonRow]] = defaultdict(list)
     for r in rows:
         wid_raw = r.get("walk_id") or r.get("track_id")
         if wid_raw is None:
@@ -140,7 +147,7 @@ class Tally:
     # (speed, session name, record) candidates for the fastest-cars board. A
     # session's tally keeps only its own top N_FASTEST: no other record of
     # that session can reach the overall top N_FASTEST.
-    fastest: list[tuple[float, str, dict[str, Any]]] = field(default_factory=list)
+    fastest: list[tuple[float, str, TrackRow]] = field(default_factory=list)
     # weekday -> (date, minute-of-day) of each R->L arrival / L->R departure,
     # for the class-schedule miner (infer_schedules).
     sched_arr: dict[int, list[tuple[str, int]]] = field(default_factory=dict)
@@ -282,15 +289,20 @@ def _read_dvsa_attributes(path: Path, tally: Tally, attrs: _TrackAttributes) -> 
                 attrs.make[int(tid)] = make.upper()
 
 
-def _add_predictions(path: Path, name: str, attributes: dict[int, str]) -> None:
-    """Give each track the register says nothing about the classifier's
-    ``name`` for it."""
-    for tid, row in load_by_track(path).items():
-        if row.get(name):
-            attributes.setdefault(tid, row[name])
+def _add_predictions(files: SessionFiles, attrs: _TrackAttributes) -> None:
+    """Give each track the register says nothing about the classifiers' body
+    type and colour for it."""
+    bodies: dict[int, BodyTypeTrackRow] = load_by_track(files.bodytype_by_track)
+    for tid, body in bodies.items():
+        if body_type := body.get("body_type"):
+            attrs.body.setdefault(tid, body_type)
+    colours: dict[int, ColourTrackRow] = load_by_track(files.colour_by_track)
+    for tid, seen in colours.items():
+        if colour := seen.get("colour"):
+            attrs.colour.setdefault(tid, colour)
 
 
-def _tally_person(tally: Tally, r: dict[str, Any], dt: datetime, dkey: str | None) -> None:
+def _tally_person(tally: Tally, r: TrackRow, dt: datetime, dkey: str | None) -> None:
     wd = dt.weekday()
     tally.p_total += 1
     tally.p_dates.add(dt.date().isoformat())
@@ -308,7 +320,7 @@ def _tally_person(tally: Tally, r: dict[str, Any], dt: datetime, dkey: str | Non
 def _tally_car(
     tally: Tally,
     session_name: str,
-    r: dict[str, Any],
+    r: TrackRow,
     dt: datetime,
     dkey: str | None,
     attrs: _TrackAttributes,
@@ -357,7 +369,7 @@ def _tally_car(
 
 
 def _tally_records(
-    tally: Tally, session_name: str, data: list[dict[str, Any]], attrs: _TrackAttributes
+    tally: Tally, session_name: str, data: list[TrackRow], attrs: _TrackAttributes
 ) -> None:
     for r in data:
         cls = r.get("class_name")
@@ -386,7 +398,7 @@ def _tally_records(
 def _tally_people_sidecar(tally: Tally, path: Path) -> None:
     """Fold a session's ``_people.json`` into the tally: the kind counts, the
     round-trip pairs and the points the pattern miner works from."""
-    pdoc = read_json(path, {})
+    pdoc: PeopleFile = read_json(path, {})
     psum = pdoc.get("summary", {})
     kinds = tally.p_kinds
     kinds["walkers"] += int(psum.get("walkers") or 0)
@@ -397,8 +409,9 @@ def _tally_people_sidecar(tally: Tally, path: Path) -> None:
     # Sidecars written before walk dedup lack "walks" -- count
     # their tracks 1:1 so the walks total stays comparable.
     kinds["walks"] += int(psum.get("walks") or psum.get("n_person_tracks") or 0)
-    if psum.get("round_trips_chance") is not None:
-        tally.p_rt_chance += int(psum["round_trips_chance"])
+    chance = psum.get("round_trips_chance")
+    if chance is not None:
+        tally.p_rt_chance += int(chance)
         tally.p_rt_chance_known = True
 
     # Per-walk rows feed round-trip pooling + the pattern miner.
@@ -448,8 +461,7 @@ def _tally_session(session_dir: Path) -> Tally:
     tally = Tally()
     attrs = _TrackAttributes()
     _read_dvsa_attributes(files.dvsa_labels, tally, attrs)
-    _add_predictions(files.bodytype_by_track, "body_type", attrs.body)
-    _add_predictions(files.colour_by_track, "colour", attrs.colour)
+    _add_predictions(files, attrs)
     _tally_records(tally, session_dir.name, read_json(files.data, []), attrs)
     _tally_people_sidecar(tally, files.people)
     # Stable, so equal speeds keep record order, as they would in one sort

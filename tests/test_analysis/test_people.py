@@ -25,6 +25,8 @@ from streettracker.analysis.people import (
 from streettracker.analysis.walks import DoorZone
 from streettracker.common.schema import TrackRecord
 
+from ..record_shapes import assert_files_fit
+
 _L2R = "left to right"
 _R2L = "right to left"
 _BASE = 1_780_000_000.0
@@ -480,6 +482,7 @@ def test_cli_writes_people_json(tmp_path: Path) -> None:
     assert out["summary"]["dog_walkers"] == 1
     assert out["people"][0]["track_id"] == 1
     assert out["people"][0]["dog_track_ids"] == [50]
+    assert_files_fit(session, "people")
 
 
 def test_cli_missing_dir(tmp_path: Path) -> None:

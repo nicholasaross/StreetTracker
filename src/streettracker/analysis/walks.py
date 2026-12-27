@@ -35,12 +35,12 @@ Deliberately NO identity: this says a trip started at *your* door, not
 
 from __future__ import annotations
 
-from typing import Any
+from streettracker.common.door_zone import DEFAULT_DOOR_ZONE_PATH, DoorZone
 
 # DoorZone lives in common/ because the live runtime needs it too (it
 # exempts door-touching tracks from the parked-track filter); re-exported
 # here so the analysis-side import path is unchanged.
-from streettracker.common.door_zone import DEFAULT_DOOR_ZONE_PATH, DoorZone
+from streettracker.common.records import TrackRow
 
 __all__ = [
     "DEFAULT_DOOR_ZONE_PATH",
@@ -87,7 +87,7 @@ def classify_walk_origin(
 
 
 def door_origin_for_records(
-    records: list[dict[str, Any]],
+    records: list[TrackRow],
     zone: DoorZone,
 ) -> dict[int, str]:
     """Classify every person track's door relationship.

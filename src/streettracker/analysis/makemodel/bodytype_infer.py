@@ -31,13 +31,14 @@ CLI::
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import cast
 
 from streettracker.analysis.makemodel.session_infer import (
     TopOneClassifier,
     TopOneInference,
     aggregate_top_one,
 )
+from streettracker.common.records import BodyTypeSnapRow, BodyTypeTrackRow
 
 DEFAULT_MODEL = Path(__file__).resolve().parent / "models" / "bodytype_b0.pt"
 
@@ -62,18 +63,19 @@ class BodyTypeClassifier(TopOneClassifier):
 
 
 def aggregate_by_track(
-    per_image_rows: list[dict[str, Any]], conf_threshold: float
-) -> list[dict[str, Any]]:
+    per_image_rows: list[BodyTypeSnapRow], conf_threshold: float
+) -> list[BodyTypeTrackRow]:
     """Confidence-weighted vote of each snap's top-1 into a per-track best.
 
     Sums per-body-type top-1 confidence across a track's snaps and takes
     the argmax. ``body_type`` is emitted only when the winner's best single
     read clears ``conf_threshold`` (else ``None``); ``conf`` is kept
     regardless for debugging."""
-    return aggregate_top_one(per_image_rows, conf_threshold, field="body_type")
+    tracks = aggregate_top_one(per_image_rows, conf_threshold, field="body_type")
+    return cast("list[BodyTypeTrackRow]", tracks)
 
 
-class BodyTypeInference(TopOneInference[BodyTypeClassifier]):
+class BodyTypeInference(TopOneInference[BodyTypeClassifier, BodyTypeSnapRow, BodyTypeTrackRow]):
     tag = "bodytype"
     classifier = BodyTypeClassifier
     train_command = "makemodel-train-uk ... --target body_type"

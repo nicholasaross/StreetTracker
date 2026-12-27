@@ -145,6 +145,8 @@ mypy_path = "src"
 # stays off: an ignore needed where a library is installed is unused where it
 # isn't.
 ignore_missing_imports = true
+# Checks the field names of session-file records in `.get()` as well.
+plugins = ["scripts/mypy_record_keys.py"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

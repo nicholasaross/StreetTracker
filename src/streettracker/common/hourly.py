@@ -11,12 +11,13 @@ import datetime
 from collections.abc import Sequence
 from typing import Any
 
+from streettracker.common.records import IRPeriodRow, TrackRow
 from streettracker.common.schema import IRPeriod, TrackRecord
 
 
 def build_hourly_rollup(
-    records: Sequence[TrackRecord | dict[str, Any]],
-    ir_periods: Sequence[IRPeriod | dict[str, Any]] | None = None,
+    records: Sequence[TrackRecord | TrackRow],
+    ir_periods: Sequence[IRPeriod | IRPeriodRow] | None = None,
 ) -> dict[str, Any]:
     """Bucket records by wall-clock hour; summarise counts per hour.
 
@@ -28,7 +29,7 @@ def build_hourly_rollup(
     by_hour: dict[str, dict[str, Any]] = {}
 
     for r in records:
-        d = r.to_json_dict() if isinstance(r, TrackRecord) else r
+        d: TrackRow = r.to_json_dict() if isinstance(r, TrackRecord) else r
         unix_ts = d.get("time_start_unix")
         if unix_ts is None:
             continue
@@ -54,10 +55,10 @@ def build_hourly_rollup(
             ("by_direction", "direction"),
             ("by_lane", "lane"),
         ):
-            val = d.get(record_key, "unknown")
+            val: Any = d.get(record_key, "unknown")
             bucket[field_key][val] = bucket[field_key].get(val, 0) + 1
 
-    ir_out: list[dict[str, Any]] = []
+    ir_out: list[IRPeriodRow] = []
     for p in ir_periods or []:
         ir_out.append(p.to_json_dict() if isinstance(p, IRPeriod) else p)
 

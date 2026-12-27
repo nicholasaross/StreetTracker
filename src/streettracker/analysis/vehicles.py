@@ -84,6 +84,14 @@ from streettracker.analysis.parked import (
 )
 from streettracker.analysis.track_results import load_by_track, load_dvsa_labels
 from streettracker.common.fileio import atomic_write_json, require_json
+from streettracker.common.records import (
+    BestRead,
+    DvsaRow,
+    MakeTrackRow,
+    PlateRollup,
+    TrackReads,
+    TrackRow,
+)
 from streettracker.common.recover import not_finalised_reason
 from streettracker.common.session_files import SessionFiles
 
@@ -229,7 +237,7 @@ def _majority_colour_group(colours: Counter) -> str | None:
 
 
 def make_distinct_vehicle_checker(
-    dvsa_rows: Mapping[str, Mapping[str, Any]],
+    dvsa_rows: Mapping[str, DvsaRow],
     colours_by_plate: Mapping[str, Counter],
 ) -> Callable[[str, str], bool]:
     """Build the fuzzy-merge veto: are two spellings provably DIFFERENT
@@ -355,7 +363,7 @@ def _cluster_plates_by_similarity(
     return canonical
 
 
-def _attach_dvsa_labels(vehicles: list[Vehicle], labels: dict[str, dict[str, Any]]) -> int:
+def _attach_dvsa_labels(vehicles: list[Vehicle], labels: dict[str, DvsaRow]) -> int:
     """Fill make/model/year on each plated vehicle from the DVSA harvest.
 
     Tries the canonical plate first, then any fuzzy ``plate_variants``
@@ -384,7 +392,7 @@ def _attach_dvsa_labels(vehicles: list[Vehicle], labels: dict[str, dict[str, Any
 
 def _attach_cnn_makes(
     vehicles: list[Vehicle],
-    by_tid: dict[int, dict[str, Any]],
+    by_tid: dict[int, MakeTrackRow],
     *,
     min_conf: float = CNN_MAKE_MIN_CONF,
 ) -> int:
@@ -401,7 +409,7 @@ def _attach_cnn_makes(
     for v in vehicles:
         if v.make is not None:
             continue
-        best: dict[str, Any] | None = None
+        best: MakeTrackRow | None = None
         for tid in v.track_ids:
             row = by_tid.get(tid)
             if not row or not row.get("make"):
@@ -445,8 +453,8 @@ class SessionCars:
     visits: list[VehicleVisit]  # one per car record, in record order; no best_image yet
     reads: list[PlateRead]
     parked: list[ParkedEpisode]
-    dvsa_rows: dict[str, dict[str, Any]]
-    cnn_makes: dict[int, dict[str, Any]]
+    dvsa_rows: dict[str, DvsaRow]
+    cnn_makes: dict[int, MakeTrackRow]
 
 
 def build_vehicles(
@@ -575,8 +583,10 @@ def read_cars(
     most of them.
     """
     files = SessionFiles(session_dir)
-    data = require_json(files.data)
-    rollup = require_json(files.alpr_by_track) if files.alpr_by_track.exists() else {}
+    data: list[TrackRow] = require_json(files.data)
+    rollup: PlateRollup | None = (
+        require_json(files.alpr_by_track) if files.alpr_by_track.exists() else None
+    )
 
     # Stationary-beacon detection over the per-image reads. Empty
     # detection (no _alpr.json, or suppression disabled) is a no-op.
@@ -590,13 +600,13 @@ def read_cars(
             )
 
     reads = []
-    for row in rollup.get("tracks", []):
+    for row in rollup.get("tracks", []) if rollup is not None else []:
         read = _anchor_read(row, gate, detection, canonical_only=canonical_only)
         if read is not None:
             reads.append(read)
 
     records = [rec for rec in data if rec.get("class_name") == "car"]
-    cnn_makes = load_by_track(files.makemodel_by_track) if cnn_make else {}
+    cnn_makes: dict[int, MakeTrackRow] = load_by_track(files.makemodel_by_track) if cnn_make else {}
     if not include_unread:
         nameable = {read.track_id for read in reads}
         records = [rec for rec in records if rec.get("track_id") in nameable]
@@ -613,7 +623,7 @@ def read_cars(
 
 
 def _anchor_read(
-    row: dict[str, Any],
+    row: TrackReads,
     gate: PlateGate,
     detection: ParkedDetection,
     *,
@@ -673,11 +683,17 @@ def _anchor_read(
         and consensus.get("ocr_text") == best.get("ocr_text")
         and (consensus.get("ocr_conf") or 0) > (best.get("ocr_conf") or 0)
     ):
-        return _plate_read(row, {"image": consensus.get("best_image"), **consensus}, needs)
+        return PlateRead(
+            track_id=row["track_id"],
+            plate=consensus["ocr_text"],
+            conf=consensus["ocr_conf"],
+            image=consensus.get("best_image"),
+            needs=needs,
+        )
     return _plate_read(row, best, needs)
 
 
-def _plate_read(row: dict[str, Any], read: dict[str, Any], needs: tuple[str, ...]) -> PlateRead:
+def _plate_read(row: TrackReads, read: BestRead, needs: tuple[str, ...]) -> PlateRead:
     return PlateRead(
         track_id=row["track_id"],
         plate=read["ocr_text"],
@@ -752,7 +768,7 @@ def _best_conf(items: list[_Sighting]) -> float:
 
 def _canonical_spellings(
     strict_groups: Mapping[str | None, list[_Sighting]],
-    dvsa_rows: Mapping[str, Mapping[str, Any]],
+    dvsa_rows: Mapping[str, DvsaRow],
     fuzzy_ratio: int | None,
 ) -> dict[str, str]:
     """``plate -> canonical plate`` for the plated groups: each strict plate's
@@ -887,7 +903,7 @@ def _make_grouped_vehicle(
     )
 
 
-def _make_visit(rec: dict[str, Any]) -> VehicleVisit:
+def _make_visit(rec: TrackRow) -> VehicleVisit:
     return VehicleVisit(
         track_id=rec["track_id"],
         time_start=rec["time_start"],

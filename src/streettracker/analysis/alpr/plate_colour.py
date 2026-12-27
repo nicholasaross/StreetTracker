@@ -22,11 +22,11 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 
 from streettracker.analysis.alpr.base import saved_plate_crop
+from streettracker.common.records import PlateReadRow
 from streettracker.common.schema import LEFT_TO_RIGHT, RIGHT_TO_LEFT
 
 # Provenance stamp written into ``<session>_static_plates.json`` once a
@@ -99,7 +99,7 @@ def colour_consistent(label: str, direction: str | None) -> bool | None:
 
 
 def mark_colour_suspects(
-    records: list[dict[str, Any]],
+    records: list[PlateReadRow],
     session_dir: Path,
     direction_by_track: dict[int, str],
 ) -> Counter[str]:

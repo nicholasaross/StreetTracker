@@ -3,7 +3,8 @@
 What the tracker and each enrichment command write for a session, and what the fields mean.
 [`CLAUDE.md`](../CLAUDE.md#session-files) keeps a one-line summary per file; this is the full
 reference. Paths come from `SessionFiles` (`src/streettracker/common/session_files.py`),
-record fields from `src/streettracker/common/schema.py`, and the files are read with the four
+record fields from `src/streettracker/common/schema.py`, the fields of every file's records, with
+their kinds, from `src/streettracker/common/records.py`, and the files are read with the four
 readers in `src/streettracker/common/fileio.py`
 ([which one to use](../CLAUDE.md#architecture)).
 

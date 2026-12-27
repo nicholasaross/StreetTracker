@@ -34,6 +34,7 @@ from typing import Any
 from streettracker.analysis.alpr import base
 from streettracker.common.fileio import read_json, require_json
 from streettracker.common.filememo import FileMemo, FileStamp, file_stamp
+from streettracker.common.records import BestRead, PlateRollup
 from streettracker.common.session_files import SessionFiles
 
 GATE_MODES = ("conf", "combined")
@@ -161,7 +162,7 @@ def _file_support(path: Path) -> Counter[str]:
     from streettracker.analysis.dvsa import is_canonical_uk_plate
 
     support: Counter[str] = Counter()
-    rollup = read_json(path)
+    rollup: PlateRollup | None = read_json(path)
     for t in rollup.get("tracks", []) if isinstance(rollup, dict) else []:
         best = t.get("best_preferred") if isinstance(t, dict) else None
         if not isinstance(best, dict):
@@ -197,14 +198,13 @@ def load_plate_support(output_root: Path) -> Counter[str]:
 
 def read_passes(
     gate: PlateGate,
-    read: Mapping[str, Any],
+    read: BestRead,
     support: Mapping[str, int] | None,
     *,
     n_agree: int | None = None,
 ) -> bool:
-    """Gate one read dict (a rollup best read or a per-image read).
-    ``n_agree`` defaults to the read's own ``n_agree`` field (rollups since
-    2026-10-04; absent = 0)."""
+    """Gate a track's best read. ``n_agree`` defaults to the read's own
+    ``n_agree`` field (rollups since 2026-10-04; absent = 0)."""
     agree = int(read.get("n_agree") or 0) if n_agree is None else n_agree
     return gate.passes(
         read.get("ocr_conf"),
@@ -213,7 +213,7 @@ def read_passes(
     )
 
 
-def _plate_of(read: Mapping[str, Any]) -> str:
+def _plate_of(read: BestRead) -> str:
     """The read's plate as the support counts are keyed."""
     return str(read.get("ocr_text") or "").replace(" ", "").upper()
 
@@ -223,7 +223,7 @@ def _plate_of(read: Mapping[str, Any]) -> str:
 # other sessions, and has to be asked again whenever one of them changes.
 
 
-def support_needed(gate: PlateGate, read: Mapping[str, Any]) -> tuple[str, ...] | None:
+def support_needed(gate: PlateGate, read: BestRead) -> tuple[str, ...] | None:
     """The plates that need support (:func:`plates_with_support`) for ``read``
     to pass ``gate``. Empty when it passes without; ``None`` when no support
     would let it."""

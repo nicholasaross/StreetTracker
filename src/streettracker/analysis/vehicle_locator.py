@@ -67,6 +67,7 @@ from streettracker.analysis.stationary import (
     taken_by,
 )
 from streettracker.common.fileio import atomic_write_json, atomic_write_text, read_json
+from streettracker.common.records import PlateReadRow
 from streettracker.common.session_files import SessionFiles
 
 if TYPE_CHECKING:
@@ -108,11 +109,12 @@ def plate_matches(read: str | None, plate: str) -> bool:
     return fuzz.ratio(read, plate) >= _PLATE_MATCH_RATIO
 
 
-def load_alpr_reads(session_dir: Path) -> dict[tuple[int, int], list[dict[str, Any]]]:
+def load_alpr_reads(session_dir: Path) -> dict[tuple[int, int], list[PlateReadRow]]:
     """``(track_id, snap_index) -> [alpr record, ...]`` from ``_alpr.json``
     (empty when the session hasn't been through ``alpr-run``)."""
-    out: dict[tuple[int, int], list[dict[str, Any]]] = defaultdict(list)
-    for r in read_json(SessionFiles(session_dir).alpr, []):
+    out: dict[tuple[int, int], list[PlateReadRow]] = defaultdict(list)
+    rows: list[PlateReadRow] = read_json(SessionFiles(session_dir).alpr, [])
+    for r in rows:
         tid, n = r.get("track_id"), r.get("snap_index")
         if tid is None or n is None:
             continue
@@ -120,27 +122,29 @@ def load_alpr_reads(session_dir: Path) -> dict[tuple[int, int], list[dict[str, A
     return out
 
 
-def anchor_plate_bbox(records: list[dict[str, Any]], plate: str | None) -> Box | None:
+def anchor_plate_bbox(records: list[PlateReadRow], plate: str | None) -> Box | None:
     """Plate bbox (full-image px) of the best usable read on one snap.
 
     With ``plate`` given, only reads of that plate (or a one-char OCR
     variant) count -- the training anchor. With ``plate=None``, any
     canonical-shape read does -- the inference anchor. Static-suspect
     reads (parked-car beacons) never anchor."""
-    best: dict[str, Any] | None = None
+    best: tuple[float, list[int]] | None = None  # confidence, plate box
     for r in records:
-        if r.get("static_suspect") or not r.get("det_bbox") or not r.get("ocr_text"):
+        box, text = r.get("det_bbox"), r.get("ocr_text")
+        if r.get("static_suspect") or not box or not text:
             continue
         if plate is not None:
-            if not plate_matches(r["ocr_text"], plate):
+            if not plate_matches(text, plate):
                 continue
         elif not r.get("canonical_uk_shape"):
             continue
-        if best is None or (r.get("ocr_conf") or 0.0) > (best.get("ocr_conf") or 0.0):
-            best = r
+        conf = r.get("ocr_conf") or 0.0
+        if best is None or conf > best[0]:
+            best = (conf, box)
     if best is None:
         return None
-    x1, y1, x2, y2 = (float(v) for v in best["det_bbox"])
+    x1, y1, x2, y2 = (float(v) for v in best[1])
     return (x1, y1, x2, y2)
 
 
