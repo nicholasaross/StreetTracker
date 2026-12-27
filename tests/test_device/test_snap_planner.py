@@ -270,7 +270,7 @@ def test_forgetting_a_track_clears_what_it_has_fired() -> None:
     assert drive_past()
     assert not drive_past()  # this track has had its one snap here
     p.forget(10)
-    assert p.track_pipeline_stats(10, wall_ms=0.0) is None
+    assert p.track_pipeline_stats(10) is None
     assert drive_past()
 
 
@@ -815,11 +815,18 @@ def test_pipeline_resets_in_band_span_on_exit() -> None:
         frame_idx=10,
         wall_ms=2000.0,
     )
-    # Stats at t=2300: accumulated 500ms (first span) + 300ms (open
-    # span closes against wall_ms) = 800ms. Re-entry was 1000ms after
-    # the first fire so the throttle window had cleared -- both fires
-    # counted.
-    stats = p.track_pipeline_stats(400, wall_ms=2300.0)
+    # Last seen, still in band, at t=2300.
+    p.consider_pipeline(
+        track_id=400,
+        bbox=_bbox_at(FW * 0.5, FH * 0.5),
+        frame_idx=13,
+        wall_ms=2300.0,
+    )
+    # Accumulated 500ms (first span) + 300ms (the open span ends where the
+    # track was last seen, whenever the question is asked) = 800ms.
+    # Re-entry was 1000ms after the first fire so the throttle window had
+    # cleared -- both fires counted.
+    stats = p.track_pipeline_stats(400)
     assert stats is not None
     assert abs(float(stats["time_in_band_ms"]) - 800.0) < 1e-6
     assert int(stats["pipeline_fires"]) == 2
@@ -827,7 +834,7 @@ def test_pipeline_resets_in_band_span_on_exit() -> None:
 
 def test_track_pipeline_stats_returns_none_for_unknown_track() -> None:
     p = _pipeline_planner(interval_ms=400)
-    assert p.track_pipeline_stats(999, wall_ms=1000.0) is None
+    assert p.track_pipeline_stats(999) is None
 
 
 # ----------------------------------------------------------------------

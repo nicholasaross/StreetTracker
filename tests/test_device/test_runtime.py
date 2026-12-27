@@ -27,18 +27,22 @@ These tests cover the *integratable* pieces:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import json
 import logging
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
+import aiohttp
 import numpy as np
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 
 from streettracker.common import output as output_mod
 from streettracker.common import summary as summary_mod
@@ -79,7 +83,7 @@ from streettracker.device.snap_planner import (
     SnapPlanner,
     SnapPlannerConfig,
 )
-from streettracker.device.snapshotter import SnapshotStats
+from streettracker.device.snapshotter import ReolinkSnapshotter, SnapshotStats
 from streettracker.device.track_buffer import BufferedTrack, MotionPoint, TrackBuffer
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -255,24 +259,20 @@ def test_finalize_renames_snaps_fired_under_old_class(tmp_path: Path) -> None:
     ctx.frame_h = _FRAME_H
     tr = _moving_track_with_id(4463, class_id=2)  # finalizes as vehicle
     # Simulate two successful snap fires from when the track was still
-    # classed as person, plus one in-flight (not yet saved).
+    # classed as person.
     tr.snap_fire_prefixes[1] = "person"
     tr.snap_fire_prefixes[2] = "person"
-    tr.snap_fire_prefixes[3] = "person"
-    tr.snap_saved_indexes.update({1, 2})  # 3 is still in flight
+    tr.snap_saved_indexes.update({1, 2})
     for n in (1, 2):
         (ctx.output_dir / f"person_4463_main_{n}.jpg").write_bytes(b"x")
 
     finalize_track(ctx, tr)
 
-    # Saved snaps are now under vehicle_*; in-flight one is untouched
-    # (the snap _on_done callback handles it when the write completes).
+    # Saved snaps are now under vehicle_*.
     assert (ctx.output_dir / "vehicle_4463_main_1.jpg").exists()
     assert (ctx.output_dir / "vehicle_4463_main_2.jpg").exists()
     assert not (ctx.output_dir / "person_4463_main_1.jpg").exists()
     assert not (ctx.output_dir / "person_4463_main_2.jpg").exists()
-    # Track has final_prefix locked so a late _on_done can self-rename.
-    assert tr.final_prefix == "vehicle"
     # Record reflects vehicle prefix -- aligns with the renamed files.
     assert len(ctx.records) == 1
     assert ctx.records[0].asset_prefix == "vehicle"
@@ -289,7 +289,7 @@ def test_finalize_skips_rename_when_no_class_flip(tmp_path: Path) -> None:
     finalize_track(ctx, tr)
 
     assert (ctx.output_dir / "vehicle_1_main_1.jpg").exists()
-    assert tr.final_prefix == "vehicle"
+    assert ctx.records[0].asset_prefix == "vehicle"
 
 
 def test_fire_snap_captures_bbox_from_last_motion_point(tmp_path: Path) -> None:
@@ -344,57 +344,6 @@ def test_fire_snap_skips_bbox_when_no_motion_points(tmp_path: Path) -> None:
     _fire_snap(ctx, tr, snap_index=1)
 
     assert tr.snap_fire_bboxes == {}
-
-
-def test_fire_snap_callback_renames_late_arrival(tmp_path: Path) -> None:
-    """An in-flight snap that completes after finalize must rename
-    itself when it lands (the synchronous sweep in finalize couldn't see
-    it because it wasn't in snap_saved_indexes yet)."""
-
-    class _StubTask:
-        def __init__(self, result: bool) -> None:
-            self._result = result
-            self._callbacks: list[Any] = []
-
-        def add_done_callback(self, cb: Any) -> None:
-            self._callbacks.append(cb)
-
-        def result(self) -> bool:
-            return self._result
-
-        def fire_done(self) -> None:
-            for cb in self._callbacks:
-                cb(self)
-
-    class _StubSnapshotter:
-        def __init__(self, task: _StubTask) -> None:
-            self._task = task
-
-        def submit(self, _path: Path) -> _StubTask:
-            return self._task
-
-    ctx = _build_ctx(tmp_path)
-    tr = BufferedTrack(id=99, class_id=0)  # firing while still classed as person
-    task = _StubTask(result=True)
-    ctx.snapshotter = cast("Any", _StubSnapshotter(task))
-
-    _fire_snap(ctx, tr, 1)
-    # Path was built with the (current) person prefix.
-    assert tr.snap_fire_prefixes[1] == "person"
-    fired_path = ctx.output_dir / "person_99_main_1.jpg"
-    fired_path.write_bytes(b"jpeg-bytes")  # snapshotter "writes" the file
-
-    # Finalize would have run while the snap was still in flight, so the
-    # synchronous sweep didn't touch it. The track's final_prefix is now
-    # locked to vehicle.
-    tr.final_prefix = "vehicle"
-
-    # Now the snap task completes -- the _on_done callback must rename.
-    task.fire_done()
-
-    assert not fired_path.exists()
-    assert (ctx.output_dir / "vehicle_99_main_1.jpg").exists()
-    assert 1 in tr.snap_saved_indexes
 
 
 # ----------------------------------------------------------------------
@@ -1981,52 +1930,112 @@ class _InstantCamera:
         return _Landed()
 
 
+class _SlowCamera:
+    """A snapshotter whose pictures land when the test says so."""
+
+    def __init__(self) -> None:
+        self.stats = SnapshotStats()
+        self.asked: list[str] = []
+        self._on_the_way: list[tuple[Path, asyncio.Future[bool]]] = []
+
+    def submit(self, path: Path) -> Any:
+        self.asked.append(path.name)
+        landing = asyncio.get_running_loop().create_future()
+        self._on_the_way.append((path, landing))
+        return landing
+
+    async def land(self, *, ok: bool = True) -> None:
+        """Everything on its way lands, or fails."""
+        for path, landing in self._on_the_way:
+            if ok:
+                path.write_bytes(b"jpeg")
+            landing.set_result(ok)
+        self._on_the_way.clear()
+        await asyncio.sleep(0)  # the callbacks run
+
+    async def drain(self, *, timeout: float = 10.0) -> int:
+        n = len(self._on_the_way)
+        await self.land()
+        return n
+
+
+class _Street:
+    """One road user moved along the street by the test, a frame every tenth
+    of a second, with the real planner deciding on the snaps.
+
+    The road is the lower left of the picture (x up to 448), with a trigger
+    halfway (x = 224) and a pipeline snap every 0.35 s: between two frames, so
+    that rounding can't decide it. The door is at the right edge (x > 486).
+    """
+
+    def __init__(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, camera: Any, *, class_id: int = 2
+    ) -> None:
+        self.ctx = ctx = _build_ctx(tmp_path)
+        ctx.is_file_source = True  # the frames carry the time
+        ctx.door_zone = _DOOR_ZONE
+        ctx.planner = SnapPlanner(
+            _FRAME_W,
+            _FRAME_H,
+            SnapPlannerConfig(
+                area_threshold_frac=0.0,
+                road_gate=RoadGateConfig(
+                    polygon_frac=[(0.0, 0.5), (0.7, 0.5), (0.7, 1.0), (0.0, 1.0)],
+                    trigger_t_prime=[0.5],
+                    pipeline_interval_ms=350,
+                ),
+            ),
+            door_zone=_DOOR_ZONE,
+        )
+        ctx.snapshotter = camera
+        self.yolo = ctx.yolo = _StubYolo()
+        self.class_id = class_id
+        self.frames = 0
+        self.now = 0.0
+        monkeypatch.setattr(
+            runtime_mod,
+            "time",
+            SimpleNamespace(
+                monotonic=lambda: 100.0 + self.now,
+                time=lambda: _T0_WALL + self.now,
+                perf_counter=time.perf_counter,
+            ),
+        )
+
+    async def frame(
+        self, x: float | None, *, class_id: int | None = None, score: float = 0.9
+    ) -> None:
+        """The next frame: the road user at ``x``, or out of sight."""
+        self.now = self.frames * 0.1
+        cls = self.class_id if class_id is None else class_id
+        self.yolo.returns = (
+            [] if x is None else [Detection(x - 20, 200.0, x + 20, 300.0, score, cls, track_id=5)]
+        )
+        await process_frame(self.ctx, QueuedFrame(self.frames, self.now, _colour_frame()))
+        self.frames += 1
+
+    async def out_of_sight(self, frames: int | None = None) -> None:
+        """Long enough for the track to close, unless told otherwise."""
+        for _ in range(self.ctx.buffer.max_misses + 1 if frames is None else frames):
+            await self.frame(None)
+
+
 async def test_no_snap_is_written_over_by_a_later_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Someone leaves the house and walks up the road, is out of sight for long
     enough that the track closes, and walks back to the door under the same id.
     Every picture taken is on disk at the end, listed by the track that took it."""
-    ctx = _build_ctx(tmp_path)
-    ctx.is_file_source = True  # the frames carry the time
-    ctx.door_zone = _DOOR_ZONE
-    ctx.planner = SnapPlanner(
-        _FRAME_W,
-        _FRAME_H,
-        SnapPlannerConfig(
-            area_threshold_frac=0.0,
-            road_gate=RoadGateConfig(
-                polygon_frac=[(0.0, 0.5), (0.7, 0.5), (0.7, 1.0), (0.0, 1.0)],
-                trigger_t_prime=[0.5],
-                pipeline_interval_ms=400,
-            ),
-        ),
-        door_zone=_DOOR_ZONE,
-    )
     camera = _InstantCamera()
-    ctx.snapshotter = cast("Any", camera)
-    yolo = _StubYolo()
-    ctx.yolo = yolo
-
-    at_the_door, up_the_road = [600.0] * 10, [float(x) for x in range(580, 80, -20)]
-    out_of_sight = [None] * (ctx.buffer.max_misses + 1)
-    walk = [*at_the_door, *up_the_road, *out_of_sight, *up_the_road[::-1], *out_of_sight]
-    now = 0.0
-    monkeypatch.setattr(
-        runtime_mod,
-        "time",
-        SimpleNamespace(
-            monotonic=lambda: 100.0 + now,
-            time=lambda: _T0_WALL + now,
-            perf_counter=time.perf_counter,
-        ),
-    )
-    for i, x in enumerate(walk):
-        now = i * 0.1
-        yolo.returns = (
-            [] if x is None else [Detection(x - 20, 200.0, x + 20, 300.0, 0.9, 0, track_id=5)]
-        )
-        await process_frame(ctx, QueuedFrame(i, now, _colour_frame()))
+    street = _Street(tmp_path, monkeypatch, camera, class_id=0)
+    ctx = street.ctx
+    up_the_road = [float(x) for x in range(580, 80, -20)]
+    for x in [*[600.0] * 10, *up_the_road]:
+        await street.frame(x)
+    await street.out_of_sight()
+    for x in up_the_road[::-1]:
+        await street.frame(x)
+    await street.out_of_sight()
 
     out, back = ctx.records
     assert (out.track_id, back.track_id) == (5, 5)
@@ -2039,6 +2048,179 @@ async def test_no_snap_is_written_over_by_a_later_one(
     # Both tracks took door and road pictures, or this would prove little.
     assert min(len(out.main_snaps), len(back.main_snaps)) >= 5
     assert ctx.door_fires_total >= 5 and ctx.pipeline_fires_total >= 8
+
+
+# A track the detector has lost stays open for ``max_misses`` frames. Until
+# 2026-12-27 it went on asking for 4K snaps in that time, as if it were still
+# there, and the last of them landed after its record had been written.
+
+
+async def test_only_a_track_seen_on_the_frame_is_considered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    planner = _RecordingPlanner()
+    ctx = _planning_ctx(tmp_path, planner, min_sharpness=50.0)
+    measured: list[Any] = []
+    monkeypatch.setattr(
+        runtime_mod, "_bbox_center_sharpness", lambda _frame, bbox: measured.append(bbox) or 100.0
+    )
+    await process_frame(ctx, QueuedFrame(0, 0.0, _frame()))
+    planner.calls.clear()
+    measured.clear()
+
+    cast("Any", ctx.yolo).returns = _TWO_CARS[1:]  # the first car is lost
+    await process_frame(ctx, QueuedFrame(1, 0.1, _frame()))
+
+    assert [tr.id for tr in ctx.buffer.active()] == [1, 2]  # still open
+    assert [c[:2] for c in planner.calls] == [("trigger", 2), ("pipeline", 2), ("door", 2)]
+    assert measured == [(300.0, 100.0, 400.0, 200.0)]
+
+
+@pytest.mark.parametrize(
+    ("class_id", "path"),
+    [(2, range(240, 460, 20)), (0, range(580, 480, -9))],
+    ids=["a car on the road", "someone at the door"],
+)
+async def test_a_track_out_of_sight_asks_for_no_pictures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, class_id: int, path: range
+) -> None:
+    """It is last seen where pictures are taken, so the clock alone would have
+    asked for more of them."""
+    camera = _InstantCamera()
+    street = _Street(tmp_path, monkeypatch, camera, class_id=class_id)
+    for x in path:
+        await street.frame(float(x))
+    taken_in_view = len(camera.taken)
+    assert taken_in_view >= 2
+
+    await street.out_of_sight()
+
+    assert len(camera.taken) == taken_in_view
+    [record] = street.ctx.records
+    assert record.main_snaps == list(range(1, taken_in_view + 1))
+
+
+async def test_a_track_lost_for_a_moment_is_photographed_once_seen_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    camera = _InstantCamera()
+    street = _Street(tmp_path, monkeypatch, camera)
+    await street.frame(240.0)
+    await street.frame(260.0)
+    assert len(camera.taken) == 1
+    await street.out_of_sight(frames=6)  # past the 0.35 s, so one is due
+    assert len(camera.taken) == 1
+    await street.frame(400.0)
+    assert len(camera.taken) == 2
+    assert len(street.ctx.buffer.active()) == 1  # one and the same track
+
+
+async def test_a_track_waits_for_its_last_picture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The camera sometimes takes longer than a lost track stays open. The
+    picture was then on disk but in no record, and nothing downstream knew
+    where in it to look."""
+    camera = _SlowCamera()
+    street = _Street(tmp_path, monkeypatch, camera)
+    ctx = street.ctx
+    for x in range(200, 440, 20):
+        await street.frame(float(x))
+    await camera.land()
+    await street.frame(440.0)  # 1.2 s in, when another one is due
+    assert ctx.buffer.active()[0].snaps_in_flight == 1
+
+    await street.out_of_sight(frames=ctx.buffer.max_misses + 8)
+    assert ctx.records == []
+    await camera.land()
+    landed = _T0_WALL + street.now
+    await street.frame(None)
+
+    [record] = ctx.records
+    assert record.main_snaps == list(range(1, len(camera.asked) + 1))
+    assert record.main_snap_done_unix is not None and record.main_snap_bboxes_done is not None
+    assert record.main_snap_done_unix[-1] == pytest.approx(landed)
+    assert record.main_snap_bboxes_done[-1] == [420, 200, 460, 300]  # where it was last seen
+    assert ctx.buffer.active() == []
+
+
+async def test_a_track_seen_again_while_it_waits_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tracker remembers a lost id for longer than the runtime does. The
+    id that comes back is the same car, and its track is still there."""
+    camera = _SlowCamera()
+    street = _Street(tmp_path, monkeypatch, camera)
+    for x in range(240, 360, 20):
+        await street.frame(float(x))
+    await street.out_of_sight(frames=street.ctx.buffer.max_misses + 5)
+    for x in range(360, 460, 20):
+        await street.frame(float(x))
+    await camera.land()
+    await street.out_of_sight()
+
+    [record] = street.ctx.records
+    assert record.num_detections == 11
+    assert record.main_snaps == list(range(1, len(camera.asked) + 1))
+
+
+async def test_a_track_does_not_wait_for_a_picture_that_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    camera = _SlowCamera()
+    street = _Street(tmp_path, monkeypatch, camera)
+    for x in range(240, 460, 20):
+        await street.frame(float(x))
+    await camera.land(ok=False)
+    await street.out_of_sight()
+
+    [record] = street.ctx.records
+    assert record.main_snaps == [] and len(camera.asked) >= 2
+
+
+async def test_a_picture_that_lands_late_gets_its_tracks_final_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Asked for while the track still looked like a person, it lands long
+    after the track turned out to be a car and went out of sight."""
+    camera = _SlowCamera()
+    street = _Street(tmp_path, monkeypatch, camera)
+    await street.frame(240.0, class_id=0, score=0.3)
+    assert camera.asked == ["person_5_main_1.jpg"]
+    for x in range(260, 460, 20):
+        await street.frame(float(x))
+    await street.out_of_sight(frames=street.ctx.buffer.max_misses + 5)
+    await camera.land()
+    await street.frame(None)
+
+    [record] = street.ctx.records
+    assert record.asset_prefix == "vehicle"
+    assert sorted(p.name for p in street.ctx.output_dir.glob("*_main_*.jpg")) == [
+        f"vehicle_5_main_{n}.jpg" for n in record.main_snaps
+    ]
+    assert record.main_snaps[0] == 1
+
+
+async def test_a_change_to_infrared_waits_for_the_last_pictures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No frame is inferred in infrared, so the tracks are cut off there and
+    then: with their last pictures, not without."""
+    camera = _SlowCamera()
+    street = _Street(tmp_path, monkeypatch, camera)
+    ctx = street.ctx
+    for x in range(240, 460, 20):
+        await street.frame(float(x))
+    assert ctx.buffer.active()[0].snaps_in_flight >= 2
+
+    grey = _frame(80)
+    while not ctx.ir.in_ir_mode:
+        street.yolo.returns = [Detection(420.0, 200.0, 460.0, 300.0, 0.9, 2, track_id=5)]
+        await process_frame(ctx, QueuedFrame(street.frames, street.now, grey))
+        street.frames += 1
+
+    [record] = ctx.records
+    assert record.main_snaps == list(range(1, len(camera.asked) + 1))
 
 
 # ----------------------------------------------------------------------
@@ -2059,6 +2241,15 @@ def _ctx_with_active_tracks(tmp_path: Path, track_ids: list[int]) -> SessionCont
     return ctx
 
 
+@contextlib.asynccontextmanager
+async def _camera(answer: Any) -> AsyncIterator[ReolinkSnapshotter]:
+    """The real snapshotter, with ``answer`` standing in for the camera."""
+    app = web.Application()
+    app.router.add_get("/snap", answer)
+    async with TestServer(app) as server, aiohttp.ClientSession() as session:
+        yield ReolinkSnapshotter(url=str(server.make_url("/snap")), session=session)
+
+
 async def test_drain_finalises_on_the_event_loops_thread(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2076,6 +2267,44 @@ async def test_drain_finalises_on_the_event_loops_thread(
     assert threads == [threading.get_ident()] * 2
     assert [r.track_id for r in ctx.records] == [7, 8]
     assert ctx.buffer.active() == []
+
+
+async def test_drain_waits_for_the_last_pictures(tmp_path: Path) -> None:
+    """The pictures asked for just before a stop are in the records too."""
+
+    async def slow_camera(_request: web.Request) -> web.Response:
+        await asyncio.sleep(0.2)
+        return web.Response(body=b"\xff\xd8\xff" + bytes(200))
+
+    ctx = _ctx_with_active_tracks(tmp_path, [7, 8])
+    async with _camera(slow_camera) as ctx.snapshotter:
+        for tr in ctx.buffer.active():
+            _fire_snap(ctx, tr, 1)
+        await _drain_active(ctx, grace_s=5.0)
+
+    assert [(r.track_id, r.main_snaps) for r in ctx.records] == [(7, [1]), (8, [1])]
+    assert (ctx.output_dir / "vehicle_7_main_1.jpg").exists()
+
+
+async def test_drain_does_not_wait_for_ever_for_a_picture(tmp_path: Path) -> None:
+    """A camera that has stopped answering may cost half the time there is, not
+    the tracks."""
+    stop = asyncio.Event()
+
+    async def dead_camera(_request: web.Request) -> web.Response:
+        await stop.wait()
+        return web.Response(status=503)
+
+    ctx = _ctx_with_active_tracks(tmp_path, [7, 8])
+    async with _camera(dead_camera) as ctx.snapshotter:
+        _fire_snap(ctx, ctx.buffer.active()[0], 1)
+        started = time.monotonic()
+        await _drain_active(ctx, grace_s=0.6)
+        took = time.monotonic() - started
+        stop.set()
+
+    assert [(r.track_id, r.main_snaps) for r in ctx.records] == [(7, []), (8, [])]
+    assert 0.25 < took < 0.55
 
 
 async def test_drain_survives_a_track_that_fails_to_finalise(

@@ -327,6 +327,22 @@ def test_buffer_resets_misses_when_track_reappears() -> None:
     assert len(buf.active()) == 1
 
 
+def test_buffer_keeps_a_track_while_a_snap_of_it_is_on_its_way() -> None:
+    buf = TrackBuffer(max_misses=3)
+    buf.ingest([_det(7), _det(8)], frame_idx=0, t=0.0, frame=_frame())
+    waiting = buf.active()[0]
+    waiting.snaps_in_flight = 1
+    expired = [
+        tr.id for i in range(1, 8) for tr in buf.ingest([], frame_idx=i, t=i * 0.1, frame=_frame())
+    ]
+    assert expired == [8]  # nothing holds this one
+    assert buf.active() == [waiting]
+
+    waiting.snaps_in_flight = 0
+    assert buf.ingest([], frame_idx=8, t=0.8, frame=_frame()) == [waiting]
+    assert buf.active() == []
+
+
 def test_buffer_flush_returns_all_active_and_empties() -> None:
     buf = TrackBuffer()
     buf.ingest([_det(7), _det(8)], frame_idx=0, t=0.0, frame=_frame())
