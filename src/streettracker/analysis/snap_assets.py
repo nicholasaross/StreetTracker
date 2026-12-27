@@ -21,8 +21,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from streettracker.analysis.alpr.base import parse_snap_filename
-from streettracker.common.fileio import read_json
-from streettracker.common.records import MetaRow, TrackRow
 from streettracker.common.session_files import SessionFiles
 
 if TYPE_CHECKING:
@@ -114,7 +112,7 @@ def took_no_vehicle_snaps(session_dir: Path) -> bool:
     A session of a minute can end before a car has passed, and then having no
     vehicle snaps is right. If the records name some, the pictures are gone
     or were never pulled. Without readable records the answer is no."""
-    records: list[TrackRow] | None = read_json(SessionFiles(session_dir).data)
+    records = SessionFiles(session_dir).data.read()
     if not isinstance(records, list):
         return False
     return not any(r.get("main_snaps") for r in records if r.get("asset_prefix") != "person")
@@ -137,8 +135,7 @@ def load_bbox_index(
     files = SessionFiles(session_dir)
 
     bbox_index: dict[tuple[int, int], tuple[int, int, int, int]] = {}
-    records: list[TrackRow] = read_json(files.data, [])
-    for r in records:
+    for r in files.data.read([]):
         tid = r.get("track_id")
         snaps = r.get("main_snaps") or []
         bboxes = r.get("main_snap_bboxes")
@@ -157,8 +154,8 @@ def load_bbox_index(
             bbox_index[(int(tid), int(n))] = (x1, y1, x2, y2)
 
     sub_size: tuple[int, int] | None = None
-    meta: MetaRow = read_json(files.meta, {})
-    fs = meta.get("frame_size")
+    meta = files.meta.read()
+    fs = meta.get("frame_size") if meta else None
     if isinstance(fs, list) and len(fs) == 2:
         try:
             sub_size = (int(fs[0]), int(fs[1]))
@@ -176,8 +173,7 @@ def load_done_bbox_index(
     actually landed). Empty for sessions recorded before the field
     existed -- callers fall back to fire-time windows."""
     out: dict[tuple[int, int], tuple[int, int, int, int]] = {}
-    records: list[TrackRow] = read_json(SessionFiles(session_dir).data, [])
-    for r in records:
+    for r in SessionFiles(session_dir).data.read([]):
         tid = r.get("track_id")
         snaps = r.get("main_snaps") or []
         bboxes = r.get("main_snap_bboxes_done")
@@ -201,8 +197,7 @@ def load_snap_times(session_dir: Path) -> dict[tuple[int, int], float]:
     within the few seconds a track lasts. Snaps of tracks with no record
     are left out."""
     out: dict[tuple[int, int], float] = {}
-    records: list[TrackRow] = read_json(SessionFiles(session_dir).data, [])
-    for r in records:
+    for r in SessionFiles(session_dir).data.read([]):
         tid = r.get("track_id")
         snaps = r.get("main_snaps") or []
         if tid is None or not snaps:

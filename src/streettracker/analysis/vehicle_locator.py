@@ -36,7 +36,6 @@ three inference commands.
 
 from __future__ import annotations
 
-import json
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -66,7 +65,6 @@ from streettracker.analysis.stationary import (
     sits_on,
     taken_by,
 )
-from streettracker.common.fileio import atomic_write_json, atomic_write_text, read_json
 from streettracker.common.records import PlateReadRow
 from streettracker.common.session_files import SessionFiles
 
@@ -113,8 +111,7 @@ def load_alpr_reads(session_dir: Path) -> dict[tuple[int, int], list[PlateReadRo
     """``(track_id, snap_index) -> [alpr record, ...]`` from ``_alpr.json``
     (empty when the session hasn't been through ``alpr-run``)."""
     out: dict[tuple[int, int], list[PlateReadRow]] = defaultdict(list)
-    rows: list[PlateReadRow] = read_json(SessionFiles(session_dir).alpr, [])
-    for r in rows:
+    for r in SessionFiles(session_dir).alpr.read([]):
         tid, n = r.get("track_id"), r.get("snap_index")
         if tid is None or n is None:
             continue
@@ -218,8 +215,8 @@ class VehicleBoxCache:
         self._dirty = 0
         self.n_hits = 0
         self.n_detected = 0
-        saved = read_json(self.path, {})
-        if saved.get("params") == self._params:
+        saved = self.path.read()
+        if saved and saved.get("params") == self._params:
             self._boxes = saved.get("boxes", {})
 
     def boxes(self, image_name: str, image: np.ndarray) -> list[Box]:
@@ -249,7 +246,7 @@ class VehicleBoxCache:
     def save(self) -> None:
         if not self._dirty:
             return
-        atomic_write_text(self.path, json.dumps({"params": self._params, "boxes": self._boxes}))
+        self.path.write({"params": self._params, "boxes": self._boxes}, indent=None)
         self._dirty = 0
 
 
@@ -527,15 +524,14 @@ class SnapVehicleLocator:
             }
             for group in group_refused(refused)
         ]
-        atomic_write_json(
-            SessionFiles(self._session_dir).stationary_vehicles,
+        SessionFiles(self._session_dir).stationary_vehicles.write(
             {
                 "rule": guard_rule(),
                 "n_snaps": len(self._located),
                 "n_crops_refused": self.n_refused,
                 "n_left_without_crop": self.n_left_without,
                 "vehicles": vehicles,
-            },
+            }
         )
 
     def _count(

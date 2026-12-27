@@ -1,5 +1,5 @@
-"""The record types: the same fields as the dataclasses they mirror, and mypy
-refusing a field name that a record hasn't got.
+"""The record types: the same fields as the dataclasses they mirror, and the
+type checkers refusing a field that a record hasn't got, or can lack.
 
 That the files the commands write fit the types is checked beside each
 command's own tests, with ``tests/record_shapes.py``."""
@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import dataclasses
 import re
+import subprocess
+import sys
 import typing
 from pathlib import Path
 from typing import Any
@@ -109,8 +111,12 @@ def test_the_checker_wants_the_files_it_is_asked_about(tmp_path: Path) -> None:
 # What mypy says, with the plugin that pyproject.toml switches on.
 
 _CODE = """
+from pathlib import Path
 from typing import Any, Final, TypeVar
-from streettracker.common.records import BestRead, PlateReadRow, TrackRow
+from streettracker.common import fileio
+from streettracker.common.fileio import JsonFile, atomic_write_json, read_json
+from streettracker.common.records import BestRead, DvsaLabels, PeopleFile, PlateReadRow, TrackRow
+from streettracker.common.session_files import SessionFiles, existing_file
 
 NAME: Final = "ocr_txet"
 R = TypeVar("R", bound=PlateReadRow)
@@ -146,6 +152,35 @@ def types(r: PlateReadRow, plain: dict[str, Any]) -> None:
     suspect: bool = r.get("static_suspect", False)
     plain.get("anything")
     "anything" in plain
+
+
+def files(f: SessionFiles, row: PlateReadRow, plain: Path) -> None:
+    for r in f.alpr.read([]):
+        r["ocr_txet"]  # wrong
+        r["ocr_text"]
+    f.alpr.read().append(row)  # wrong: None without a default
+    f.alpr.read({})  # wrong: a list is due
+    f.alpr.require().get("ocr_text")  # wrong: a list has no fields
+    names: list[TrackRow] = f.alpr.read([])  # wrong: other rows
+    track: TrackRow = next(f.events.rows())
+    if (found := existing_file(f.data)) is not None:
+        found.require()[0]["trakc_id"]  # wrong
+    f.alpr.write([row])
+    f.alpr.write([track])  # wrong: other rows
+    f.dvsa_labels.write({"labels": {}, "unknwon": []})  # wrong
+    f.events.write([row])  # wrong: other rows
+    read_json(f.alpr, [])  # wrong: past its type
+    fileio.require_json(f.events)  # wrong: past its type
+    atomic_write_json(f.alpr, "anything")  # wrong: past its type
+    atomic_write_json(path=f.alpr, obj="anything")  # wrong: past its type
+    fileio.atomic_write_text(f.data, "anything")  # wrong: past its type
+    read_json(plain, {})
+    atomic_write_json(plain, "anything")
+
+
+def one_or_the_other(path: JsonFile[DvsaLabels] | JsonFile[PeopleFile]) -> None:
+    read_json(path)  # wrong: past its type
+    path.read()
 """
 
 
@@ -161,5 +196,54 @@ def test_mypy_refuses_a_name_that_no_such_record_has(
     )
     assert err == ""
     found = {int(n) for n in re.findall(r"snippet\.py:(\d+): error:", out)}
-    lines = _CODE.splitlines()
-    assert found == {n for n, line in enumerate(lines, 1) if "# wrong" in line}, out
+    assert found == _marked_wrong(_CODE), out
+
+
+def _marked_wrong(code: str) -> set[int]:
+    return {n for n, line in enumerate(code.splitlines(), 1) if "# wrong" in line}
+
+
+# ----------------------------------------------------------------------
+# What mypy lets pass, and basedpyright (also in pyproject.toml) doesn't: a
+# field that a file can lack, read as if it were always there.
+
+_CAN_LACK = """
+from streettracker.common.records import MetaRow, TrackRow
+from streettracker.common.session_files import SessionFiles
+
+
+def reads(r: TrackRow, meta: MetaRow | None) -> None:
+    r["main_snap_bboxes_done"]  # wrong
+    r["main_snaps"]
+    r.get("main_snap_bboxes_done")
+    if "main_snap_bboxes_done" in r:
+        r["main_snap_bboxes_done"]
+    if r.get("class_suspect"):
+        r["class_suspect"]  # wrong: only `in` counts as asking first
+    if meta and meta["frames_dropped"]:  # wrong
+        pass
+    r["class_suspect"] = True
+
+
+def files(f: SessionFiles) -> None:
+    for read in f.alpr.read([]):
+        read["static_suspect"]  # wrong
+        read["ocr_text"]
+    [t["entry_point_frac"] for t in f.data.require()]  # wrong
+"""
+
+
+def test_a_field_that_a_file_can_lack_is_not_read_as_if_it_were_there(tmp_path: Path) -> None:
+    pytest.importorskip("basedpyright")
+    snippet = tmp_path / "snippet.py"
+    snippet.write_text(_CAN_LACK, encoding="utf-8")
+    checked = subprocess.run(
+        [sys.executable, "-m", "basedpyright", str(snippet)],
+        cwd=_REPO,  # where pyproject.toml is
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    said = checked.stdout + checked.stderr
+    found = {int(n) for n in re.findall(r"snippet\.py:(\d+):\d+ - error:", said)}
+    assert found == _marked_wrong(_CAN_LACK), said

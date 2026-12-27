@@ -15,7 +15,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from streettracker.common.fileio import atomic_write_json
-from streettracker.common.records import MetaRow, TrackRow, TrajectoryRow
+from streettracker.common.records import IREventRow, MetaRow, TrackRow, TrajectoryRow
 from streettracker.common.schema import SessionMeta, TrackRecord
 
 
@@ -125,11 +125,8 @@ class IREventLog:
         self.count = 0
 
     def _append(self, event: str, unix_ts: float) -> None:
-        line = json.dumps(
-            {"event": event, "unix": unix_ts, "iso": format_wall(unix_ts)},
-            separators=(",", ":"),
-        )
-        self._fh.write(line + "\n")
+        row: IREventRow = {"event": event, "unix": unix_ts, "iso": format_wall(unix_ts)}
+        self._fh.write(json.dumps(row, separators=(",", ":")) + "\n")
         self._fh.flush()
         with contextlib.suppress(OSError):
             os.fsync(self._fh.fileno())

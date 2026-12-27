@@ -23,7 +23,6 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, cast
 
 from streettracker.analysis.alpr.base import OCR_CONF_METHOD
 from streettracker.analysis.alpr.plate_colour import PLATE_COLOUR_METHOD, mark_colour_suspects
@@ -40,14 +39,13 @@ from streettracker.analysis.snap_assets import (
     snap_rate,
     took_no_vehicle_snaps,
 )
-from streettracker.common.fileio import atomic_write_text, read_json, require_json
+from streettracker.common.fileio import require_json
 from streettracker.common.records import (
     BestRead,
     PlateReadRow,
     PlateRollup,
     PlateStamps,
     TrackReads,
-    TrackRow,
 )
 from streettracker.common.recover import needs_recovery, not_finalised_reason
 from streettracker.common.session_files import SessionFiles
@@ -257,9 +255,9 @@ def main(argv: list[str] | None = None) -> int:
     if not args.no_colour_check:
         _mark_other_cars_plates(reads, session_dir)
 
-    atomic_write_text(files.alpr, json.dumps(reads, indent=2))
+    files.alpr.write(reads)
     print(f"[alpr] wrote {files.alpr}")
-    atomic_write_text(files.alpr_by_track, json.dumps(_rollup_by_track(reads), indent=2))
+    files.alpr_by_track.write(_rollup_by_track(reads))
     print(f"[alpr] wrote {files.alpr_by_track}")
     _report_unreadable(reads)
     return 0
@@ -374,22 +372,18 @@ def _mark_static_plates(
         reads, {**boxes.asked, **boxes.landed}, boxes.sub_size, _first_snap_size(snaps)
     )
     n_suspect = mark_static_suspects(reads, spots, consistent)
-    atomic_write_text(
-        files.static_plates,
-        json.dumps(
-            {
-                # Provenance stamp: which crop path produced this
-                # session's ALPR results. The control panel reads it
-                # to badge sessions as re-enriched (fullframe) vs
-                # needing a re-run -- see control.local_sessions.session_info.
-                "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                "crop_mode": crop_mode,
-                "ocr_conf": OCR_CONF_METHOD,
-                "spots": spots,
-                "n_suspect_reads": n_suspect,
-            },
-            indent=2,
-        ),
+    files.static_plates.write(
+        {
+            # Provenance stamp: which crop path produced this
+            # session's ALPR results. The control panel reads it
+            # to badge sessions as re-enriched (fullframe) vs
+            # needing a re-run -- see control.local_sessions.session_info.
+            "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "crop_mode": crop_mode,
+            "ocr_conf": OCR_CONF_METHOD,
+            "spots": spots,
+            "n_suspect_reads": n_suspect,
+        }
     )
     print(
         f"[alpr] static-plate filter: {len(spots)} static spot(s), "
@@ -551,9 +545,8 @@ def _build_pipeline(args: argparse.Namespace) -> PipelineRunner:
 def _direction_by_track(session_dir: Path) -> dict[int, str]:
     """``track_id -> direction`` from the session's ``data.json`` (empty
     when it's missing, which leaves every read unflagged)."""
-    records: list[TrackRow] | None = read_json(SessionFiles(session_dir).data)
     out: dict[int, str] = {}
-    for r in records if isinstance(records, list) else []:
+    for r in SessionFiles(session_dir).data.read([]):
         try:
             out[int(r["track_id"])] = str(r.get("direction") or "")
         except (AttributeError, KeyError, TypeError, ValueError):  # AttributeError: not an object
@@ -564,84 +557,60 @@ def _direction_by_track(session_dir: Path) -> dict[int, str]:
 def _stamp(session_dir: Path, stamps: PlateStamps) -> None:
     """Merge provenance stamps into ``<session>_static_plates.json``."""
     path = SessionFiles(session_dir).static_plates
-    data: PlateStamps | None = read_json(path)
-    data = {**(data if isinstance(data, dict) else {}), **stamps}
-    atomic_write_text(path, json.dumps(data, indent=2))
+    path.write({**path.read({}), **stamps})
 
 
 def _rollup_by_track(records: list[PlateReadRow]) -> PlateRollup:
-    """Per-track best-of-N + consensus rollup.
+    """Each track's reads summed up, for the tracks that have a usable one.
 
-    For each ``(pipeline, track_id)``:
-    * ``best_<pipeline>``: the single read with the highest
-      ``ocr_conf`` (legacy behaviour, kept for backward compat).
-    * ``consensus_<pipeline>``: the confidence-weighted character-vote
-      consensus across all of the track's reads above
-      :data:`consensus.MIN_INPUT_CONF`. Often outperforms the best-of-N
-      pick when individual reads are low-conf but agree -- see
-      :func:`streettracker.analysis.alpr.consensus.consensus_plate`.
+    ``best_preferred`` is the most confident read. ``consensus_preferred`` is
+    what the reads spell when they vote on each character
+    (:func:`~streettracker.analysis.alpr.consensus.consensus_plate`), if any is
+    sure enough to vote. ``vehicles`` uses it only to confirm the best read.
 
-    Both fields land in the per-track rollup so downstream consumers
-    can pick whichever is appropriate for their use case.
+    A read of what may be another car's plate is left out: a plate that stands
+    still in the scene (``static_suspect``), or one whose colour contradicts
+    the way the track went (``colour_suspect``).
     """
     from streettracker.analysis.alpr.consensus import consensus_plate
 
-    by_pipe_track: dict[str, dict[int, BestRead]] = defaultdict(dict)
-    by_pipe_track_all: dict[str, dict[int, list[PlateReadRow]]] = defaultdict(
-        lambda: defaultdict(list)
-    )
+    by_track: dict[int, list[PlateReadRow]] = defaultdict(list)
     for r in records:
-        p = r["pipeline"]
-        tid = r["track_id"]
-        text = r.get("ocr_text")
-        if not text:
-            continue
-        if r.get("static_suspect") or r.get("colour_suspect"):
-            # Static-plate reads (parked cars / fixed scene objects
-            # swept into the crop window) and reads whose plate colour
-            # contradicts the track's direction (another car's plate:
-            # analysis.alpr.plate_colour) must not become a track's
-            # best read or vote in its consensus -- that's exactly the
-            # mis-attribution these filters exist to stop.
-            continue
-        cur_best = by_pipe_track[p].get(tid)
-        if cur_best is None or (r.get("ocr_conf") or 0) > (cur_best.get("ocr_conf") or 0):
-            by_pipe_track[p][tid] = {
-                "track_id": tid,
-                "snap_index": r["snap_index"],
-                "image": r["image"],
-                "ocr_text": text,
-                "ocr_conf": r.get("ocr_conf"),
-                "ocr_char_probs": r.get("ocr_char_probs"),
-                "det_conf": r.get("det_conf"),
-                # Persist the canonical-UK-plate annotation through to the
-                # best-per-track rollup so downstream aggregators
-                # (vehicles.py, dvsa-label) can filter without re-running
-                # the regex.
-                "canonical_uk_shape": r.get("canonical_uk_shape"),
-            }
-        by_pipe_track_all[p][tid].append(r)
+        if r["pipeline"] != "preferred" or not r.get("ocr_text"):
+            continue  # an old file can hold the reads of a second reader, since removed
+        if not (r.get("static_suspect") or r.get("colour_suspect")):
+            by_track[r["track_id"]].append(r)
 
-    # The names of a row's other fields hold the pipeline's.
-    tracks: dict[int, dict[str, Any]] = {}
-    for pipe, by_tid in by_pipe_track.items():
-        for tid, best in by_tid.items():
-            # Other snaps of the track that read exactly the same string:
-            # corroboration for the combined plate gate (analysis.alpr.gate).
-            best["n_agree"] = sum(
-                1
-                for r in by_pipe_track_all[pipe].get(tid, [])
-                if r.get("ocr_text") == best["ocr_text"] and r["snap_index"] != best["snap_index"]
-            )
-            tracks.setdefault(tid, {"track_id": tid})[f"best_{pipe}"] = best
-    for pipe, by_tid_reads in by_pipe_track_all.items():
-        for tid, reads in by_tid_reads.items():
-            c = consensus_plate(reads)
-            if c is not None:
-                tracks.setdefault(tid, {"track_id": tid})[f"consensus_{pipe}"] = c
+    tracks: list[TrackReads] = []
+    for tid, reads in sorted(by_track.items()):
+        row: TrackReads = {"track_id": tid, "best_preferred": _best_read(reads)}
+        consensus = consensus_plate(reads)
+        if consensus is not None:
+            row["consensus_preferred"] = consensus
+        tracks.append(row)
+    return {"tracks": tracks}
 
-    rows = sorted(tracks.values(), key=lambda r: r["track_id"])
-    return {"tracks": cast("list[TrackReads]", rows)}
+
+def _best_read(reads: list[PlateReadRow]) -> BestRead:
+    """The most confident of a track's usable reads: the first, among equals."""
+    best = max(reads, key=lambda r: r.get("ocr_conf") or 0)
+    text = best["ocr_text"]
+    assert text is not None
+    return {
+        "track_id": best["track_id"],
+        "snap_index": best["snap_index"],
+        "image": best["image"],
+        "ocr_text": text,
+        "ocr_conf": best.get("ocr_conf"),
+        "ocr_char_probs": best.get("ocr_char_probs"),
+        "det_conf": best.get("det_conf"),
+        "canonical_uk_shape": best.get("canonical_uk_shape"),
+        # Other snaps of the track that read exactly the same string:
+        # corroboration for the combined plate gate (analysis.alpr.gate).
+        "n_agree": sum(
+            1 for r in reads if r["ocr_text"] == text and r["snap_index"] != best["snap_index"]
+        ),
+    }
 
 
 if __name__ == "__main__":

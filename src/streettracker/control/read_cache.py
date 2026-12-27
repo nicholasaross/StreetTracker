@@ -12,9 +12,11 @@ import json
 import threading
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from streettracker.common.fileio import atomic_write_json, read_json
+
+T = TypeVar("T")
 
 _CACHE: dict[tuple[str, str, int], Any] = {}
 _CACHE_CAP = 4096
@@ -28,7 +30,7 @@ _CACHE_DIRTY = False
 _CACHE_LOCK = threading.Lock()
 
 
-def by_mtime(path: Path, tag: str, loader: Callable[[], Any]) -> Any:
+def by_mtime(path: Path, tag: str, loader: Callable[[], T]) -> T | None:
     """Memoise ``loader()`` against ``path``'s mtime under ``tag``.
 
     A closed session's files never change, so this turns a per-poll re-parse

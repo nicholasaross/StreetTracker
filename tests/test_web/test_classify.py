@@ -365,7 +365,7 @@ def test_the_evidence_in_the_order_the_page_lists_it() -> None:
         ("round_trips_in_first", 5),
         ("round_trips_out_first", 0),
         ("median_dwell_min", 544.9),
-        ("arrival_weekday_frac", 1.0),
+        ("weekday_frac", 1.0),
         ("median_arrival", "08:05"),
         ("arrival_std_min", 0.0),
         ("net_out_round_trips", -4),
@@ -374,6 +374,12 @@ def test_the_evidence_in_the_order_the_page_lists_it() -> None:
     # One pass is not enough to say more than how often it was seen.
     c = classify_vehicle(trips[:1], parked_episodes=[{"first_seen": "x"}])
     assert c.evidence == {"n_sightings": 1, "parked_episodes": 1}
+
+
+def test_the_weekday_share_is_of_every_pass() -> None:
+    trips = [_trip(day, "08:30", _OUT) for day in _WEEK[:3]]
+    trips.append(_trip("2026-06-06", "17:45", _IN))  # a Saturday, and its only arrival
+    assert classify_vehicle(trips).evidence["weekday_frac"] == 0.75
 
 
 def test_a_pass_with_an_unreadable_time_counts_but_on_no_day() -> None:
@@ -386,5 +392,5 @@ def test_a_pass_with_an_unreadable_time_counts_but_on_no_day() -> None:
     # Without a single readable time there is no weekday to speak of.
     nameless = [(s, e, d, "") for s, e, d, _ in trips]
     c = classify_vehicle(nameless)
-    assert (c.evidence["n_days"], c.evidence["arrival_weekday_frac"]) == (0, 0.0)
+    assert (c.evidence["n_days"], c.evidence["weekday_frac"]) == (0, 0.0)
     assert c.bucket == VISITOR

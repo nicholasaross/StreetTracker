@@ -8,14 +8,11 @@ genuinely moving reads (and the parked car's own slow track) alone.
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
 from streettracker.analysis.parked import (
     best_unsuppressed_read,
     detect_parked,
-    load_alpr_entries,
     merge_episodes,
 )
 
@@ -138,7 +135,7 @@ def test_an_episode_without_times_has_no_length() -> None:
     entries, records = _beacon_scene()
     for r in records:
         del r["time_start"], r["time_start_unix"]
-    (ep,) = detect_parked(entries, {r["track_id"]: r for r in records}).episodes
+    (ep,) = detect_parked(entries, records).episodes
     assert (ep.first_seen, ep.last_seen, ep.duration_minutes) == ("", "", 0.0)
 
 
@@ -228,12 +225,6 @@ def test_best_unsuppressed_read_non_canonical_allowed_when_disabled() -> None:
     best = best_unsuppressed_read(reads, set(), conf_threshold=0.9, canonical_only=False)
     assert best is not None
     assert best["ocr_text"] == "123456"
-
-
-def test_load_alpr_entries_absent_file(tmp_path: Path) -> None:
-    session = tmp_path / "session_test"
-    session.mkdir()
-    assert load_alpr_entries(session) == []
 
 
 def test_best_unsuppressed_read_skips_colour_suspects_and_counts_agreement() -> None:

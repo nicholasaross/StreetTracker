@@ -125,6 +125,7 @@ def test_recover_session_falls_back_to_a_label_meta(
     tmp_path: Path, sample_track: TrackRecord
 ) -> None:
     d = _session(tmp_path, [sample_track], summary=False)
+    (d / f"{LABEL}_ir_events.jsonl").unlink()  # nor an infrared log
     result = recover_session(d)
     meta = json.loads((d / f"{LABEL}_meta.json").read_text(encoding="utf-8"))
     assert result.meta_source == "label"

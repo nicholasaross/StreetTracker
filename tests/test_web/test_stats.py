@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator
-from dataclasses import asdict, replace
+from dataclasses import asdict, fields, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -22,7 +22,7 @@ from streettracker.web.server import build_app
 from streettracker.web.stats import build_stats
 from streettracker.web.stats_patterns import infer_schedules
 from streettracker.web.stats_speeds import MPH_PER_M_S, speed_ranking
-from streettracker.web.stats_tally import DOW
+from streettracker.web.stats_tally import DOW, Tally, session_tally
 
 _FAKE_JPEG = b"\xff\xd8\xff\xe0X\xff\xd9"
 
@@ -105,6 +105,88 @@ def _alpr(*reads: tuple[int, str, float]) -> dict:
             for tid, plate, conf in reads
         ]
     }
+
+
+# ----------------------------------------------------------------------
+# The numbers at the top of the page
+
+
+def test_the_headline_numbers(tmp_path: Path) -> None:
+    """Worked out by hand, over two sessions and three days. Each session has
+    a part in every number, so none is right without the other's."""
+    l2r, r2l = "left to right", "right to left"
+    _mk_session(
+        tmp_path,
+        "session_20260526_090000",
+        [
+            _track(1, date="2026-05-26", hhmmss="09:05:00", direction=l2r, speed=30.0),
+            _track(2, date="2026-05-26", hhmmss="09:20:00", direction=r2l, speed=60.0),
+            _track(3, date="2026-05-26", hhmmss="09:25:00", direction=l2r, speed=80.0),
+            _track(4, date="2026-05-26", hhmmss="17:10:00", direction=l2r, speed=20.0),
+        ],
+    )
+    _mk_session(
+        tmp_path,
+        "session_20260528_090000",
+        [
+            _track(1, date="2026-05-28", hhmmss="09:16:00", direction=r2l, speed=100.0),
+            _track(2, date="2026-05-28", hhmmss="09:50:00", direction=r2l, speed=12.0),
+            _track(3, date="2026-05-29", hhmmss="17:12:00", direction=r2l, speed=120.0),
+            # Nobody knows which way this one went. It is a car all the same,
+            # but no part of the shares and quarters, which go by direction.
+            _track(4, date="2026-05-29", hhmmss="17:50:00", direction="stationary", speed=44.0),
+        ],
+    )
+    s = build_stats(tmp_path)
+    assert s.overall == {
+        "total_journeys": 8,
+        "n_sessions": 2,
+        "n_days": 3,
+        "date_from": "2026-05-26",
+        "date_to": "2026-05-29",
+        "pct_l2r": 43,  # 3 of the 7 with a direction
+        "pct_r2l": 57,
+        "busiest_date": {"date": "2026-05-26", "total": 4},
+        "busiest_hour": {"hour": 9, "total": 5},
+        "peak_quarter": {"start": "09:15", "total": 3},  # 09:16, 09:20, 09:25
+        "per_day_mean": 2.7,
+    }
+    assert (s.speed["avg_all"], s.speed["avg_l2r"], s.speed["avg_r2l"]) == (58, 43, 73)
+    assert [(b["lo"], b["hi"], b["n"]) for b in s.speed["hist"]] == [
+        (0.0, 25.0, 2),
+        (25.0, 50.0, 2),
+        (50.0, 75.0, 1),
+        (75.0, 100.0, 1),
+        (100.0, 125.0, 2),
+    ]
+
+
+def test_the_arrival_waves_come_from_every_session(tmp_path: Path) -> None:
+    """Five cars arrive (right to left) at 09:00 on four Mondays and leave an
+    hour later. Two Mondays are in each session, and two are too few."""
+    mondays = ["2026-06-01", "2026-06-08", "2026-06-15", "2026-06-22"]
+    for part in (mondays[:2], mondays[2:]):
+        tracks = [
+            _track(len(part) * 10 * i + j, date=date, hhmmss=at, direction=direction)
+            for i, date in enumerate(part)
+            for j, (at, direction) in enumerate(
+                [("09:00:00", "right to left"), ("10:00:00", "left to right")] * 5, 1
+            )
+        ]
+        _mk_session(tmp_path, f"session_{part[0].replace('-', '')}_080000", tracks, images=False)
+    assert build_stats(tmp_path).schedules == [
+        {
+            "wd": 0,
+            "weekday": "Mon",
+            "arrive": "09:00",
+            "stay_min": 60,
+            "leave": "10:00",
+            "cars_per_time": 5.0,
+            "days_seen": 4,
+            "days_covered": 4,
+            "confidence": "high",
+        }
+    ]
 
 
 # ----------------------------------------------------------------------
@@ -1178,6 +1260,48 @@ def _random_records(seed: int, n: int) -> list[TrackRecord]:
             )
         )
     return records
+
+
+def test_merging_leaves_no_field_out(tmp_path: Path) -> None:
+    """The next test compares one merged page with another, so it can't see a
+    field that ``merge`` forgets: it is missing from both. Here the session
+    has something for every field, and an empty tally takes all of it."""
+    d = _mk_session(
+        tmp_path,
+        "session_20260701_080000",
+        [
+            _track(1, date="2026-07-01", hhmmss="08:10:00", direction="left to right"),
+            _track(2, date="2026-07-01", hhmmss="09:20:00", direction="right to left"),
+            _track(3, date="2026-07-01", hhmmss="08:00:00", cls="person"),
+            _track(4, date="2026-07-01", hhmmss="08:12:00", cls="person"),
+        ],
+        dvsa={
+            "labels": {
+                "AB12CDE": {
+                    "make": "FORD",
+                    "model": "FOCUS",
+                    "year": 2012,
+                    "primary_colour": "Blue",
+                    "track_ids": [1],
+                }
+            }
+        },
+        images=False,
+    )
+    walk = {"dog": True, "rt": 3}  # out and back with a dog
+    people = _people_json(2, 0, 0, 2)
+    people["summary"]["round_trips_chance"] = 1
+    people["people"] = [
+        _person_row(3, "2026-07-01", "08:00", start_unix=1000.0, **walk),
+        _person_row(4, "2026-07-01", "08:12", direction="right to left", start_unix=1720.0, **walk),
+    ]
+    (d / f"{d.name}_people.json").write_text(json.dumps(people))
+
+    tally, empty, merged = session_tally(d), Tally(), Tally()
+    merged.merge(tally)
+    for name in (f.name for f in fields(Tally)):
+        assert getattr(tally, name) != getattr(empty, name), f"nothing to merge in {name}"
+        assert getattr(merged, name) == getattr(tally, name), name
 
 
 @pytest.mark.parametrize("seed", range(6))

@@ -12,6 +12,8 @@ from streettracker.analysis import vehicles as vehicles_module
 from streettracker.cli import main as cli_main
 from streettracker.common.schema import TrackRecord
 
+from ..record_shapes import assert_files_fit
+
 
 def test_top_level_help_lists_vehicles() -> None:
     from streettracker.cli import _HELP
@@ -66,6 +68,7 @@ def test_vehicles_cli_dispatch_writes_output_json(
     assert len(data) == 1
     assert data[0]["plate"] == "AB12CDE"
     assert data[0]["n_visits"] == 1
+    assert_files_fit(session, "vehicles")
 
 
 def test_vehicles_explains_an_unfinished_session(

@@ -4,9 +4,8 @@ What the tracker and each enrichment command write for a session, and what the f
 [`CLAUDE.md`](../CLAUDE.md#session-files) keeps a one-line summary per file; this is the full
 reference. Paths come from `SessionFiles` (`src/streettracker/common/session_files.py`),
 record fields from `src/streettracker/common/schema.py`, the fields of every file's records, with
-their kinds, from `src/streettracker/common/records.py`, and the files are read with the four
-readers in `src/streettracker/common/fileio.py`
-([which one to use](../CLAUDE.md#architecture)).
+their kinds, from `src/streettracker/common/records.py`. Each path reads and writes its own file
+([which method to use](../CLAUDE.md#architecture)).
 
 Moved from `CLAUDE.md` on 2026-11-11 with the text unchanged, so it still carries dated notes
 on when each field arrived.
@@ -62,7 +61,7 @@ Session files:
   was too slow for the camera. With
   `TrackRecord.main_snap_fire_unix` / `main_snap_done_unix` it lets analysis
   fit when each 4K snap was exposed (review E1.5(c); sessions recorded from
-  the 2026-10 deploy on; read it with `iter_jsonl(SessionFiles(d).trajectories)`)
+  the 2026-10 deploy on; read it with `SessionFiles(d).trajectories.rows()`)
 - `{session}_data.json` — array of records, written at session end
 - `{session}_meta.json` — session-level metadata + IR periods + snap_stats.
   From the 2026-12 code on it also says how the tracker kept up:

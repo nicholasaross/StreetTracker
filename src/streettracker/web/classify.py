@@ -213,7 +213,7 @@ class _Habits:
     pairs: list[_Pair]  # its round trips
     chance: int | None  # how many of them coincidence alone would give
     median_dwell: float | None  # minutes
-    weekday_frac: float
+    weekday_frac: float  # of its passes, either way
     median_arrival: str | None  # "HH:MM"
     arrival_std: float | None  # minutes
 
@@ -232,7 +232,8 @@ class _Habits:
         return self.n_out_first - (self.chance or 0)
 
     def evidence(self) -> dict[str, Any]:
-        """The figures the car's page lists, in its order."""
+        """The figures behind the answer, for ``/api/cars``. The car's page
+        gives the answer and the reason."""
         ev: dict[str, Any] = {
             "in_passes": self.n_in,
             "out_passes": self.n_out,
@@ -246,7 +247,7 @@ class _Habits:
             "median_dwell_min": (
                 round(self.median_dwell, 1) if self.median_dwell is not None else None
             ),
-            "arrival_weekday_frac": round(self.weekday_frac, 2),
+            "weekday_frac": round(self.weekday_frac, 2),
         }
         if self.median_arrival is not None:
             ev["median_arrival"] = self.median_arrival
@@ -270,7 +271,10 @@ def _habits(ts: list[_Trip]) -> _Habits:
     pairs = _pair_trips(ts)
     stays = [p for p in pairs if p.polarity == "in_first"] or pairs
 
-    # Arrival regularity (IN legs) for the staff rota signal.
+    # How regular it is, for the staff rota signal: the time it arrives, and
+    # how much of its traffic is on weekdays. That share is of every pass, not
+    # just the arrivals: often only one or two of those were read, and then one
+    # weekday would make it 100 %.
     in_minutes = [m for t in ts if t.direction == _IN and (m := _minute_of_day(t.iso)) is not None]
     weekdays = [wd for t in ts if (wd := _weekday(t.iso)) is not None]
     arrival = int(statistics.median(in_minutes)) if in_minutes else None

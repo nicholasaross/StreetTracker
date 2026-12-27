@@ -28,7 +28,6 @@ reach the labels (the control panel's "rescore" playbook does all of it).
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -44,8 +43,7 @@ from streettracker.analysis.alpr.base import (
     saved_plate_crop,
 )
 from streettracker.cli.alpr_run import _rollup_by_track
-from streettracker.common.fileio import atomic_write_text, read_json, require_json
-from streettracker.common.records import PlateReadRow, PlateRollup, PlateStamps
+from streettracker.common.records import PlateReadRow, PlateRollup
 from streettracker.common.session_files import SessionFiles
 
 if TYPE_CHECKING:
@@ -200,15 +198,14 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    saved_stamp: PlateStamps | None = read_json(files.static_plates)
-    stamp: PlateStamps | None = saved_stamp if isinstance(saved_stamp, dict) else None
-    if stamp and stamp.get("ocr_conf") == OCR_CONF_METHOD and not args.force:
+    stamp = files.static_plates.read({})
+    if stamp.get("ocr_conf") == OCR_CONF_METHOD and not args.force:
         print(
             f"[alpr-rescore] {label}: already re-scored (ocr_conf={OCR_CONF_METHOD}); nothing to do"
         )
         return 0
 
-    records: list[PlateReadRow] = require_json(files.alpr)
+    records = files.alpr.require()
     rescorable = [r for r in records if is_rescorable(r)]
     missing = [r for r in rescorable if saved_plate_crop(r, session_dir) is None]
     print(f"[alpr-rescore] {label}: {len(rescorable)} fast-plate-ocr reads with saved plate crops")
@@ -264,12 +261,12 @@ def main(argv: list[str] | None = None) -> int:
         print("[alpr-rescore] dry run: nothing written")
         return 0
 
-    atomic_write_text(files.alpr, json.dumps(records, indent=2))
-    atomic_write_text(files.alpr_by_track, json.dumps(new_rollup, indent=2))
-    if stamp is not None:
+    files.alpr.write(records)
+    files.alpr_by_track.write(new_rollup)
+    if stamp:
         stamp["ocr_conf"] = OCR_CONF_METHOD
         stamp["ocr_rescored_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        atomic_write_text(files.static_plates, json.dumps(stamp, indent=2))
+        files.static_plates.write(stamp)
     else:
         print(
             f"[alpr-rescore] note: no provenance stamp ({files.static_plates.name}), so this "

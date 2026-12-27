@@ -30,7 +30,6 @@ CLI::
 from __future__ import annotations
 
 from pathlib import Path
-from typing import cast
 
 from streettracker.analysis.makemodel.session_infer import (
     TopOneClassifier,
@@ -68,13 +67,12 @@ def aggregate_by_track(
     Sums per-colour top-1 confidence across a track's snaps and takes the
     argmax. ``colour`` is emitted only when the winner's best single read
     clears ``conf_threshold`` (else ``None``); ``conf`` is kept regardless."""
-    tracks = aggregate_top_one(
+    return aggregate_top_one(
         per_image_rows, conf_threshold, field="colour", source_field="colour_source"
     )
-    return cast("list[ColourTrackRow]", tracks)
 
 
-class ColourInference(TopOneInference[ColourClassifier, ColourSnapRow, ColourTrackRow]):
+class ColourInference(TopOneInference):
     tag = "colour"
     classifier = ColourClassifier
     source_field = "colour_source"

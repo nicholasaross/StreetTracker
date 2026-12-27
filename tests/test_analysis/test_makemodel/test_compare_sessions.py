@@ -6,10 +6,12 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from streettracker.analysis.makemodel.compare import (
+    HeldOutCar,
     _production_corpus,
     excluded_cars,
     session_cars,
@@ -27,6 +29,12 @@ def _row(make: str, track_ids: list[int], **extra: str) -> dict:
     return {"make": make, "track_ids": track_ids, **extra}
 
 
+def _cars(output_root: Path, *sessions: str, **asked: Any) -> list[HeldOutCar]:
+    """``session_cars``, with every car and track unless ``asked`` says less."""
+    every = {"exclude_cars": set(), "target": "make", "max_tracks_per_car": 0, "max_cars": 0}
+    return session_cars(output_root, list(sessions), seed=0, **{**every, **asked})
+
+
 def test_session_cars_skip_trained_and_unlabelled_cars(tmp_path: Path) -> None:
     _labels(
         tmp_path,
@@ -38,7 +46,7 @@ def test_session_cars_skip_trained_and_unlabelled_cars(tmp_path: Path) -> None:
             "NOMAKE1": _row("", [4]),
         },
     )
-    cars = session_cars(tmp_path, ["session_a"], exclude_cars={"TRAINED1"})
+    cars = _cars(tmp_path, "session_a", exclude_cars={"TRAINED1"})
     assert [(c.car, c.label, c.tracks) for c in cars] == [
         ("AB12CDE", "FORD", [("session_a", 1), ("session_a", 2)])
     ]
@@ -47,17 +55,17 @@ def test_session_cars_skip_trained_and_unlabelled_cars(tmp_path: Path) -> None:
 def test_session_cars_merge_sessions_and_cap_tracks(tmp_path: Path) -> None:
     _labels(tmp_path, "session_a", {"AB12CDE": _row("FORD", [1, 2])})
     _labels(tmp_path, "session_b", {"AB12CDE": _row("FORD", [7, 8])})
-    cars = session_cars(tmp_path, ["session_a", "session_b"], max_tracks_per_car=0)
+    cars = _cars(tmp_path, "session_a", "session_b")
     assert cars[0].tracks == [
         ("session_a", 1),
         ("session_a", 2),
         ("session_b", 7),
         ("session_b", 8),
     ]
-    capped = session_cars(tmp_path, ["session_a", "session_b"], max_tracks_per_car=3)
+    capped = _cars(tmp_path, "session_a", "session_b", max_tracks_per_car=3)
     assert len(capped[0].tracks) == 3
     # Seeded: every model compared on these cars gets the same tracks.
-    again = session_cars(tmp_path, ["session_a", "session_b"], max_tracks_per_car=3)
+    again = _cars(tmp_path, "session_a", "session_b", max_tracks_per_car=3)
     assert again[0].tracks == capped[0].tracks
 
 
@@ -69,7 +77,7 @@ def test_session_cars_label_each_target_like_the_corpus_builder(tmp_path: Path) 
     )
     row = {"make": "FORD", "model": "FIESTA", "primary_colour": "Silver"}
     for target in ("make", "colour", "body_type"):
-        cars = session_cars(tmp_path, ["session_a"], target=target)
+        cars = _cars(tmp_path, "session_a", target=target)
         assert cars[0].label == target_label(row, target) != ""
 
 
@@ -80,7 +88,7 @@ def test_session_cars_unreadable_labels_is_an_error(tmp_path: Path, left: bytes 
     if left is not None:
         path.write_bytes(left)
     with pytest.raises(ValueError, match="no readable DVSA labels") as exc:
-        session_cars(tmp_path, ["session_a"])
+        _cars(tmp_path, "session_a")
     # It names the file and says what is wrong with it.
     assert str(exc.value).startswith(f"{path}: no readable DVSA labels (")
     assert str(exc.value.__cause__) in str(exc.value)

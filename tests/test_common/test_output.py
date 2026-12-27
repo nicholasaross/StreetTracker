@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from streettracker.common import output as output_mod
-from streettracker.common.fileio import iter_jsonl
+from streettracker.common.fileio import JsonLines
 from streettracker.common.output import (
     EventLog,
     IREventLog,
@@ -151,7 +151,7 @@ def test_a_torn_event_log_still_gives_every_whole_record(
     with open(p, "a", encoding="utf-8") as f:
         f.write('{"track_id": 99, "class_name":')
     with caplog.at_level(logging.WARNING, logger="streettracker.common.fileio"):
-        back = [TrackRecord.from_json_dict(row) for row in iter_jsonl(p)]
+        back = [TrackRecord.from_json_dict(row) for row in JsonLines(p).rows()]
     # Two intact records preserved; the torn tail did not abort the read.
     assert len(back) == 2
     assert back[0] == sample_track
@@ -166,7 +166,7 @@ def test_ir_event_log_round_trip(tmp_path: Path) -> None:
     with IREventLog(p) as log:
         log.append_start(1747488725.0)
         log.append_end(1747490725.0)
-    events = list(iter_jsonl(p))
+    events = list(JsonLines(p).rows())
     assert len(events) == 2
     assert events[0]["event"] == "start"
     assert events[0]["unix"] == 1747488725.0
@@ -186,6 +186,6 @@ def test_ir_event_log_records_unfinished_period_for_crash_recovery(
     log.append_start(1747488725.0)
     # Simulate SIGKILL: no close() call. The IR -> day "end" never lands.
     del log
-    events = list(iter_jsonl(p))
+    events = list(JsonLines(p).rows())
     assert len(events) == 1
     assert events[0]["event"] == "start"

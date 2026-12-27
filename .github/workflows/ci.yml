@@ -40,7 +40,7 @@ jobs:
         run: >
           bash scripts/ci_install.sh
           numpy pillow jinja2 opencv-python-headless aiohttp rapidfuzz requests
-          pytest pytest-asyncio ruff mypy
+          pytest pytest-asyncio ruff mypy basedpyright
 
       - name: Lint
         run: uv run --no-sync ruff check src/ tests/
@@ -59,6 +59,11 @@ jobs:
         # Config is [tool.mypy] in pyproject.toml. Modules this job doesn't
         # install (torch, ultralytics, the alpr extra) are treated as Any.
         run: uv run --no-sync mypy
+
+      - name: Type-check (fields that older sessions lack)
+        # The one mistake that mypy can't be taught to see: [tool.basedpyright]
+        # in pyproject.toml.
+        run: uv run --no-sync basedpyright
 
       - name: Test (common layer)
         run: uv run --no-sync pytest -m "not device" -v tests/

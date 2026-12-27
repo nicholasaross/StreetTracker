@@ -1508,7 +1508,8 @@ that aren't session records: pages, reports, counters, corpus rows. `_vehicles.j
 `_stationary_vehicles.json` have no type, because no code reads their fields. The types do nothing when the code runs.
 
 **mypy alone wasn't enough.** It refuses a wrong name in `row["x"]` but lets `row.get("x")` through, which is how most
-fields are read. `scripts/mypy_record_keys.py`, a plugin of some 20 lines, closes that. It can't close three gaps: `"x"
+fields are read. `scripts/mypy_record_keys.py`, a plugin of some 20 lines, closes that (it is
+`scripts/mypy_session_files.py` since the change below). It can't close three gaps: `"x"
 in row`, a name known only at run time, and `.get` on a type variable. It uses mypy's internals, so a new mypy can break
 it; `tests/test_common/test_records.py` then fails.
 
@@ -1523,3 +1524,40 @@ camera slots were busy. One misspelt name was planted in each of 30 files, eight
 240, and the rest showed three places in `recover.py`, `hourly.py` and `session_infer.py` where session records were
 still read untyped. Those are fixed. The others weren't names in a typed record: counters, settings, corpus rows, or a
 file whose shape the code was still checking.
+
+## Session files whose paths know their type (2026-12-27)
+
+A review of items 12 and 13, made once both were live, had eight findings and a few small ones. This settles them all.
+
+**A type could be left out.** `read_json` can return anything, so each reader had to name the type of what it read. It
+could forget to, or name the wrong one. `_people.json`, `_static_plates.json` and the infrared log were written without
+any. Now the path carries the type: `SessionFiles(d).alpr` is a `JsonFile[list[PlateReadRow]]`, a path like any other
+that also reads and writes its own file (a log is a `JsonLines`). mypy refuses to write anything else to it, and its
+plugin, renamed `scripts/mypy_session_files.py`, refuses the plain functions on such a path.
+
+**mypy lets `row["x"]` pass when older sessions lack `x`**, and gives a plugin no way to step in. `basedpyright` has a
+rule for exactly this, so CI runs it for that one rule. It found 20 such places at first. It is a development tool: the
+Orin doesn't get it.
+
+**Some files were never checked against their types.** Now the test of every command that writes a session file does so.
+
+**The tests hardly looked at the top of `/stats`.** Of nine wrong numbers planted there (the days, the dates, the
+busiest hour, the mean speed and so on) they noticed one, and six lines that merge the sessions' tallies could go wrong
+unseen. Now two sessions are worked out by hand, and the tests notice all 41 planted faults.
+
+**Some code was more general than its use.** `session_infer.py` has one type variable in place of three, and no casts.
+The plate rollup allowed for several plate readers, but there is only one, and all 550,462 saved reads are its own.
+`makemodel-compare` passed its settings on in an untyped dictionary. Now it names each one, and the two functions that
+choose the cars have no defaults of their own that could hide a forgotten one.
+
+**One comment was wrong.** The weekday share that helps to tell staff from visitors is of all a car's passes. The comment
+and the name in `/api/cars` said it was of the arrivals. Counting only those would be worse: 15 of 4,700 cars would
+change, 11 of them from visitor to staff on one to five arrivals. So the count stays as it was, and `/api/cars` now calls
+it `weekday_frac`.
+
+**How it was checked.** All 78 sessions on the disk fit the types. The old and the new code gave the same results for
+the enrich commands on nine sessions, a corpus build and a head-to-head, 400 pulls from a stand-in device, the showcase
+on all sessions (but for the renamed figure), the panel's pages, the snap planner on recorded and made-up tracks, and a
+live session replayed on recorded traffic. One read had a probability of 0.9611 in one run and 0.961 in the other. It
+lies on the edge between the two, and the same code gives both. Of 68 faults planted in the new code, the tests missed
+26 at first. They now miss four: one that mypy refuses, and three that change nothing.

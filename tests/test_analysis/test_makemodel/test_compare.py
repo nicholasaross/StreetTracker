@@ -95,14 +95,20 @@ def _stub_detector(image: np.ndarray) -> list[tuple[float, float, float, float, 
 # Held-out set + scoring (pure).
 
 
+def _held_out(corpus: Path, **asked: Any) -> list[HeldOutCar]:
+    """``held_out_cars`` for half the cars, with every track of theirs."""
+    every = {"exclude_cars": set(), "target": "make", "max_tracks_per_car": 0, "max_cars": 0}
+    return held_out_cars(corpus, val_frac=0.5, seed=0, **{**every, **asked})
+
+
 def test_held_out_cars_match_trainer_split_and_exclusions(tmp_path: Path) -> None:
     corpus = _corpus(tmp_path)
     samples = json.loads((corpus / "manifest.json").read_text())["samples"]
     val = split_val_cars(samples, val_frac=0.5)
-    cars = held_out_cars(corpus, val_frac=0.5)
+    cars = _held_out(corpus)
     assert {c.car for c in cars} == val  # exactly the trainer's val cars
     excluded = sorted(val)[0]
-    cars2 = held_out_cars(corpus, val_frac=0.5, exclude_cars={excluded})
+    cars2 = _held_out(corpus, exclude_cars={excluded})
     assert {c.car for c in cars2} == val - {excluded}
     assert all(c.tracks == [(SESS, int(c.car[-1]) + (1 if c.label == "FORD" else 5))] for c in cars)
 
@@ -288,7 +294,7 @@ def test_main_finds_production_and_its_cars_by_itself(
     monkeypatch.setattr(cmp, "default_production", {"make": prod}.__getitem__)
     (tmp_path / "run").mkdir()
     cand = _ckpt(tmp_path / "run" / "best.pt", ["AUDI", "FORD"], crop_mode="plate")
-    held_out = sorted(c.car for c in held_out_cars(corpus, val_frac=0.5))
+    held_out = sorted(c.car for c in _held_out(corpus))
     (tmp_path / "seen").mkdir()
     seen = tmp_path / "seen" / "manifest.json"
     seen.write_text(json.dumps({"samples": [{"car": held_out[0]}]}))
@@ -444,14 +450,14 @@ def test_held_out_cars_by_colour_use_the_colour_split(tmp_path: Path) -> None:
     corpus = _corpus(tmp_path)
     samples = json.loads((corpus / "manifest.json").read_text())["samples"]
     val = split_val_cars(samples, label_field="colour", val_frac=0.5)
-    cars = held_out_cars(corpus, val_frac=0.5, target="colour")
+    cars = _held_out(corpus, target="colour")
     assert {c.car for c in cars} == val  # the colour trainer's val cars
     assert {c.label for c in cars} <= set(_COLOURS)
 
 
 def test_held_out_cars_drop_cars_without_the_target_label(tmp_path: Path) -> None:
     corpus = _corpus(tmp_path)
-    cars = held_out_cars(corpus, val_frac=0.5, target="body_type")
+    cars = _held_out(corpus, target="body_type")
     assert "AU3" not in {c.car for c in cars}  # no body-type mapping
     assert {c.label for c in cars} <= {"hatchback", "suv"}
 

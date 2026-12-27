@@ -12,6 +12,8 @@ from streettracker.cli.alpr_colour import main
 from streettracker.cli.alpr_run import _rollup_by_track
 from streettracker.control.progress import make_parser
 
+from ..record_shapes import assert_files_fit
+
 YELLOW = (40, 200, 235)
 WHITE = (235, 215, 200)
 
@@ -45,13 +47,21 @@ def _session(tmp_path: Path) -> Path:
         cv2.imwrite(str(crops / name), _plate(colour))
         records.append(
             {
-                "pipeline": "preferred",
+                "image": name,
+                "image_path": f"/orig/{name}",
                 "track_id": 1,
                 "snap_index": snap,
-                "image": name,
+                "class_name": "vehicle",
+                "pipeline": "preferred",
+                "det_bbox": [1, 2, 3, 4],
+                "det_conf": 0.9,
                 "ocr_text": text,
+                "ocr_raw": text,
                 "ocr_conf": conf,
                 "canonical_uk_shape": True,
+                "crop_path": f"/orig/crops/{name}",
+                "pipeline_ms": 1.0,
+                "error": None,
             }
         )
     (d / f"{d.name}_alpr.json").write_text(json.dumps(records))
@@ -82,6 +92,7 @@ def test_alpr_colour_rewrites_the_rollup_and_stamps(tmp_path: Path) -> None:
     assert [r["plate_colour"] for r in records] == ["white", "yellow", "yellow"]
     stamp = json.loads((d / f"{d.name}_static_plates.json").read_text())
     assert stamp["plate_colour"] == "hsv_v1"
+    assert_files_fit(d, "alpr", "alpr_by_track", "static_plates")
 
 
 def test_alpr_colour_output_gives_the_panel_its_summary(tmp_path: Path, capsys) -> None:  # noqa: ANN001

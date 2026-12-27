@@ -78,17 +78,14 @@ from streettracker.analysis.parked import (
     ParkedEpisode,
     best_unsuppressed_read,
     detect_parked,
-    load_alpr_entries,
     merge_episodes,
     normalize_plate,
 )
 from streettracker.analysis.track_results import load_by_track, load_dvsa_labels
-from streettracker.common.fileio import atomic_write_json, require_json
 from streettracker.common.records import (
     BestRead,
     DvsaRow,
     MakeTrackRow,
-    PlateRollup,
     TrackReads,
     TrackRow,
 )
@@ -466,7 +463,6 @@ def build_vehicles(
     include_unread: bool = True,
     fuzzy_ratio: int | None = FUZZY_RATIO_DEFAULT,
     canonical_only: bool = True,
-    dvsa_labels_path: Path | None = None,
     suppress_parked: bool = True,
     cnn_make: bool = True,
 ) -> list[Vehicle]:
@@ -502,11 +498,9 @@ def build_vehicles(
     score cannot itself reject; this filter prevents that garbage
     from spawning ghost vehicles or contaminating fuzzy clusters.
 
-    ``dvsa_labels_path`` overrides where the DVSA MOT label harvest is
-    read from (default ``<session>_dvsa_labels.json``). When present,
-    each plated vehicle's ``make``/``model``/``year`` are filled from
-    the plate-keyed labels (``make_model_source="dvsa"``); an absent
-    file leaves them ``None``.
+    Each plated vehicle's ``make``/``model``/``year`` are filled from
+    the DVSA MOT label harvest (``make_model_source="dvsa"``). Without a
+    ``<session>_dvsa_labels.json`` they stay ``None``.
 
     ``suppress_parked`` (default ``True``) runs the stationary-beacon
     detector (:mod:`streettracker.analysis.parked`) over the session's
@@ -541,7 +535,6 @@ def build_vehicles(
         gate,
         include_unread=include_unread,
         canonical_only=canonical_only,
-        dvsa_labels_path=dvsa_labels_path,
         suppress_parked=suppress_parked,
         cnn_make=cnn_make,
     )
@@ -571,7 +564,6 @@ def read_cars(
     *,
     include_unread: bool = True,
     canonical_only: bool = True,
-    dvsa_labels_path: Path | None = None,
     suppress_parked: bool = True,
     cnn_make: bool = True,
 ) -> SessionCars:
@@ -583,16 +575,14 @@ def read_cars(
     most of them.
     """
     files = SessionFiles(session_dir)
-    data: list[TrackRow] = require_json(files.data)
-    rollup: PlateRollup | None = (
-        require_json(files.alpr_by_track) if files.alpr_by_track.exists() else None
-    )
+    data = files.data.require()
+    rollup = files.alpr_by_track.require() if files.alpr_by_track.exists() else None
 
     # Stationary-beacon detection over the per-image reads. Empty
     # detection (no _alpr.json, or suppression disabled) is a no-op.
     detection = ParkedDetection()
     if suppress_parked:
-        entries = load_alpr_entries(session_dir)
+        entries = files.alpr.read([])
         if entries:
             # Every read that could anchor an identity must be clusterable.
             detection = detect_parked(
@@ -606,7 +596,7 @@ def read_cars(
             reads.append(read)
 
     records = [rec for rec in data if rec.get("class_name") == "car"]
-    cnn_makes: dict[int, MakeTrackRow] = load_by_track(files.makemodel_by_track) if cnn_make else {}
+    cnn_makes = load_by_track(files.makemodel_by_track) if cnn_make else {}
     if not include_unread:
         nameable = {read.track_id for read in reads}
         records = [rec for rec in records if rec.get("track_id") in nameable]
@@ -615,9 +605,7 @@ def read_cars(
         visits=[_make_visit(rec) for rec in records],
         reads=reads,
         parked=detection.episodes,
-        dvsa_rows=load_dvsa_labels(
-            dvsa_labels_path if dvsa_labels_path is not None else files.dvsa_labels
-        ),
+        dvsa_rows=load_dvsa_labels(files.dvsa_labels),
         cnn_makes=cnn_makes,
     )
 
@@ -1032,7 +1020,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     out_path = SessionFiles(session_dir).vehicles
-    atomic_write_json(out_path, [v.to_json_dict() for v in vehicles])
+    out_path.write([v.to_json_dict() for v in vehicles])
     print(f"[vehicles] wrote {out_path}  ({len(vehicles)} vehicles)")
 
     # Headline numbers.

@@ -22,15 +22,9 @@ from typing import Any, TypeVar
 from streettracker.analysis.makemodel.bodytype import body_type_for
 from streettracker.analysis.makemodel.colour import colour_class_for
 from streettracker.analysis.track_results import load_by_track, load_dvsa_labels
-from streettracker.common.fileio import read_json
+from streettracker.common.fileio import JsonFile
 from streettracker.common.filememo import FileMemo
-from streettracker.common.records import (
-    BodyTypeTrackRow,
-    ColourTrackRow,
-    PeopleFile,
-    PersonRow,
-    TrackRow,
-)
+from streettracker.common.records import DvsaLabels, PeopleFile, PersonRow, TrackRow
 from streettracker.common.schema import LEFT_TO_RIGHT, RIGHT_TO_LEFT
 from streettracker.common.session_files import SessionFiles
 
@@ -266,7 +260,9 @@ class _TrackAttributes:
     make: dict[int, str] = field(default_factory=dict)
 
 
-def _read_dvsa_attributes(path: Path, tally: Tally, attrs: _TrackAttributes) -> None:
+def _read_dvsa_attributes(
+    path: JsonFile[DvsaLabels], tally: Tally, attrs: _TrackAttributes
+) -> None:
     """Fold a session's DVSA labels into ``attrs`` and the tally's makes."""
     for plate, row in load_dvsa_labels(path).items():
         make = (row.get("make") or "").strip()
@@ -292,12 +288,10 @@ def _read_dvsa_attributes(path: Path, tally: Tally, attrs: _TrackAttributes) -> 
 def _add_predictions(files: SessionFiles, attrs: _TrackAttributes) -> None:
     """Give each track the register says nothing about the classifiers' body
     type and colour for it."""
-    bodies: dict[int, BodyTypeTrackRow] = load_by_track(files.bodytype_by_track)
-    for tid, body in bodies.items():
+    for tid, body in load_by_track(files.bodytype_by_track).items():
         if body_type := body.get("body_type"):
             attrs.body.setdefault(tid, body_type)
-    colours: dict[int, ColourTrackRow] = load_by_track(files.colour_by_track)
-    for tid, seen in colours.items():
+    for tid, seen in load_by_track(files.colour_by_track).items():
         if colour := seen.get("colour"):
             attrs.colour.setdefault(tid, colour)
 
@@ -395,10 +389,12 @@ def _tally_records(
             _tally_car(tally, session_name, r, dt, dkey, attrs)
 
 
-def _tally_people_sidecar(tally: Tally, path: Path) -> None:
+def _tally_people_sidecar(tally: Tally, path: JsonFile[PeopleFile]) -> None:
     """Fold a session's ``_people.json`` into the tally: the kind counts, the
     round-trip pairs and the points the pattern miner works from."""
-    pdoc: PeopleFile = read_json(path, {})
+    pdoc = path.read()
+    if not pdoc:
+        return
     psum = pdoc.get("summary", {})
     kinds = tally.p_kinds
     kinds["walkers"] += int(psum.get("walkers") or 0)
@@ -462,7 +458,7 @@ def _tally_session(session_dir: Path) -> Tally:
     attrs = _TrackAttributes()
     _read_dvsa_attributes(files.dvsa_labels, tally, attrs)
     _add_predictions(files, attrs)
-    _tally_records(tally, session_dir.name, read_json(files.data, []), attrs)
+    _tally_records(tally, session_dir.name, files.data.read([]), attrs)
     _tally_people_sidecar(tally, files.people)
     # Stable, so equal speeds keep record order, as they would in one sort
     # over every session's records.

@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from streettracker.common.fileio import iter_jsonl, read_json
+from streettracker.analysis.track_results import load_dvsa_labels
 from streettracker.common.records import MetaRow, TrackRow
 from streettracker.common.session_files import SessionFiles
 from streettracker.control.orin import parse_session_start
@@ -104,8 +104,7 @@ def _track_counts(files: SessionFiles) -> dict[str, Any]:
     if data_path.is_file():
 
         def _do() -> dict[str, Any]:
-            raw = read_json(data_path)
-            return _from_records(raw if isinstance(raw, list) else [])
+            return _from_records(data_path.read([]))
 
         return by_mtime(data_path, "trackcounts", _do) or _empty_counts()
 
@@ -113,7 +112,7 @@ def _track_counts(files: SessionFiles) -> dict[str, Any]:
 
         def _do_ev() -> dict[str, Any]:
             try:
-                recs = list(iter_jsonl(events_path, on_torn=lambda _line_number, _exc: None))
+                recs = list(events_path.rows(on_torn=lambda _line_number, _exc: None))
             except OSError:
                 recs = []
             return _from_records(recs)
@@ -129,15 +128,7 @@ def _empty_counts() -> dict[str, Any]:
 
 def _dvsa_label_count(files: SessionFiles) -> int:
     path = files.dvsa_labels
-    if not path.is_file():
-        return 0
-
-    def _do() -> int:
-        data = read_json(path)
-        labels = data.get("labels") if isinstance(data, dict) else None
-        return len(labels) if isinstance(labels, dict) else 0
-
-    return by_mtime(path, "dvsacount", _do) or 0
+    return by_mtime(path, "dvsacount", lambda: len(load_dvsa_labels(path))) or 0
 
 
 def alpr_stamp(session_dir: Path, key: str) -> str | None:
@@ -154,8 +145,7 @@ def alpr_stamp(session_dir: Path, key: str) -> str | None:
         return None
 
     def _do() -> str | None:
-        data = read_json(path)
-        value = data.get(key) if isinstance(data, dict) else None
+        value = path.read({}).get(key)
         return value if isinstance(value, str) else None
 
     return by_mtime(path, f"stamp_{key}", _do)
@@ -192,8 +182,7 @@ def guard_stamp(by_track_path: Path) -> dict[str, Any] | None:
             return None
         return value if isinstance(value, dict) else None
 
-    stamp: dict[str, Any] | None = by_mtime(by_track_path, "guard_stamp", _do)
-    return stamp
+    return by_mtime(by_track_path, "guard_stamp", _do)
 
 
 # A session that missed this share of the camera's frames ran slow. Going by
@@ -223,7 +212,7 @@ def ran_slow(meta: MetaRow | None) -> bool:
     """Whether a session's ``_meta.json`` says that the tracker fell behind the
     camera, which the panel warns about."""
     share = missed_share(meta)
-    if meta is None or share is None or (meta["frames_dropped"] or 0) <= START_COSTS_FRAMES:
+    if meta is None or share is None or (meta.get("frames_dropped") or 0) <= START_COSTS_FRAMES:
         return False
     return share >= SLOW_MISSED_SHARE
 
@@ -237,8 +226,7 @@ def session_info(session_dir: Path) -> SessionInfo:
     end = counts["end_unix"]
     # Prefer the meta's recorded session start (the true t0) over the first
     # finalised track; fall back to the label timestamp.
-    meta_path = files.meta
-    meta: MetaRow | None = by_mtime(meta_path, "metastart", lambda: read_json(meta_path))
+    meta = by_mtime(files.meta, "metastart", files.meta.read)
     if isinstance(meta, dict) and meta.get("session_start_unix") is not None:
         start = float(meta["session_start_unix"])
     if start is None:

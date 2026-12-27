@@ -24,13 +24,13 @@ source are left alone.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict
 
-from streettracker.common.fileio import atomic_write_text, require_json, require_jsonl
-from streettracker.common.records import DvsaLabels, TrackRow
+from streettracker.common.records import DvsaLabels
 from streettracker.common.session_files import SessionFiles, existing_file
 
 
@@ -82,12 +82,10 @@ def apply_dvsa_labels(session_dir: Path) -> ApplyStats:
     """
     files = SessionFiles(session_dir)
     labels_path = existing_file(files.dvsa_labels)
-    payload: DvsaLabels | None = None
+    payload = None
     if labels_path is not None:
-        try:
-            payload = require_json(labels_path)
-        except json.JSONDecodeError:
-            payload = None
+        with contextlib.suppress(json.JSONDecodeError):
+            payload = labels_path.require()
     if not isinstance(payload, dict):
         return ApplyStats()
     tmap = _track_label_map(payload)
@@ -99,7 +97,7 @@ def apply_dvsa_labels(session_dir: Path) -> ApplyStats:
         raise FileNotFoundError(f"No *_events.jsonl in {session_dir}")
     data_path = existing_file(files.data)
 
-    records: list[TrackRow] = require_jsonl(jsonl_path)
+    records = jsonl_path.require()
     stats = ApplyStats(records_total=len(records), track_ids_available=len(tmap))
     for r in records:
         if r.get("class_name") != "car":
@@ -118,10 +116,9 @@ def apply_dvsa_labels(session_dir: Path) -> ApplyStats:
         r["make_model_source"] = "dvsa"
         stats.cars_labelled += 1
 
-    lines = [json.dumps(r, separators=(",", ":")) for r in records]
-    atomic_write_text(jsonl_path, "\n".join(lines) + ("\n" if lines else ""))
+    jsonl_path.write(records)
     if data_path is not None:
-        atomic_write_text(data_path, json.dumps(records, indent=2))
+        data_path.write(records)
     return stats
 
 

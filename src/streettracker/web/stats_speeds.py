@@ -15,9 +15,9 @@ from typing import Any
 
 from streettracker.analysis.alpr.gate import PlateGate, load_plate_support, read_passes
 from streettracker.analysis.dvsa import is_canonical_uk_plate
-from streettracker.analysis.track_results import load_by_track
+from streettracker.analysis.track_results import best_reads_by_track
 from streettracker.common.filememo import FileMemo
-from streettracker.common.records import BestRead, TrackReads, TrackRow
+from streettracker.common.records import BestRead, TrackRow
 from streettracker.common.session_files import SessionFiles
 from streettracker.web.aggregate import resolve_image_urls
 from streettracker.web.stats_tally import N_FASTEST
@@ -127,13 +127,6 @@ def _track_snap(
     return None
 
 
-def _best_reads_by_track(path: Path) -> dict[int, BestRead]:
-    """``track_id -> best preferred read`` from one ``_alpr_by_track.json``
-    (empty when the file is missing or unreadable)."""
-    rows: dict[int, TrackReads] = load_by_track(path)
-    return {tid: best for tid, row in rows.items() if (best := row.get("best_preferred"))}
-
-
 # A session's best reads, remembered until its rollup changes. Only the
 # sessions that hold one of the fastest tracks are ever loaded.
 _BEST_READS: FileMemo[dict[int, BestRead]] = FileMemo(max_entries=64)
@@ -168,7 +161,7 @@ def fastest_cars(
     best_reads: dict[str, dict[int, BestRead]] = {}
     for sess in {s for _sp, s, _r in top}:
         path = SessionFiles(output_root / sess).alpr_by_track
-        best_reads[sess] = _BEST_READS.get(str(path), [path], partial(_best_reads_by_track, path))
+        best_reads[sess] = _BEST_READS.get(str(path), [path], partial(best_reads_by_track, path))
 
     out: list[dict[str, Any]] = []
     for sp, sess, r in top:
