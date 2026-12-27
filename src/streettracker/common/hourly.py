@@ -8,7 +8,7 @@ working.
 from __future__ import annotations
 
 import datetime
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from typing import Any
 
 from streettracker.common.records import IRPeriodRow, TrackRow
@@ -29,7 +29,7 @@ def build_hourly_rollup(
     by_hour: dict[str, dict[str, Any]] = {}
 
     for r in records:
-        d: Mapping[str, Any] = r.to_json_dict() if isinstance(r, TrackRecord) else r
+        d: TrackRow = r.to_json_dict() if isinstance(r, TrackRecord) else r
         unix_ts = d.get("time_start_unix")
         if unix_ts is None:
             continue
@@ -55,7 +55,7 @@ def build_hourly_rollup(
             ("by_direction", "direction"),
             ("by_lane", "lane"),
         ):
-            val = d.get(record_key, "unknown")
+            val: Any = d.get(record_key, "unknown")
             bucket[field_key][val] = bucket[field_key].get(val, 0) + 1
 
     ir_out: list[IRPeriodRow] = []

@@ -109,10 +109,11 @@ def test_the_checker_wants_the_files_it_is_asked_about(tmp_path: Path) -> None:
 # What mypy says, with the plugin that pyproject.toml switches on.
 
 _CODE = """
-from typing import Any, Final
+from typing import Any, Final, TypeVar
 from streettracker.common.records import BestRead, PlateReadRow, TrackRow
 
 NAME: Final = "ocr_txet"
+R = TypeVar("R", bound=PlateReadRow)
 
 
 def reads(r: PlateReadRow, both: PlateReadRow | BestRead, maybe: TrackRow | None, k: str) -> None:
@@ -130,6 +131,14 @@ def reads(r: PlateReadRow, both: PlateReadRow | BestRead, maybe: TrackRow | None
     "ocr_txet" in r  # not checked: see the plugin
     both.get("ocr_text")
     r.get(k)
+
+
+def generic(r: R, maybe: R | None) -> R:
+    r.get("ocr_txet")  # wrong
+    if maybe is not None:
+        maybe.get("ocr_txet")  # wrong
+    r.get("ocr_text")
+    return r
 
 
 def types(r: PlateReadRow, plain: dict[str, Any]) -> None:

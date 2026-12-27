@@ -128,6 +128,7 @@ def test_recover_session_falls_back_to_a_label_meta(
     result = recover_session(d)
     meta = json.loads((d / f"{LABEL}_meta.json").read_text(encoding="utf-8"))
     assert result.meta_source == "label"
+    assert_files_fit(d, "data", "meta")
     assert meta["frame_size"] is None
     assert meta["session_start_unix"] > 0
     assert "no frame size" in result.describe()

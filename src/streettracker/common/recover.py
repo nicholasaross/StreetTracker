@@ -29,12 +29,12 @@ import html
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from streettracker.common.fileio import atomic_write_json, iter_jsonl
 from streettracker.common.hourly import build_hourly_rollup
 from streettracker.common.output import format_wall
-from streettracker.common.records import IRPeriodRow, TrackRow
+from streettracker.common.records import IRPeriodRow, MetaRow, TrackRow
 from streettracker.common.session_files import SessionFiles
 
 __all__ = [
@@ -102,7 +102,7 @@ def not_finalised_reason(session_dir: Path) -> str | None:
     )
 
 
-def meta_from_summary_html(text: str) -> dict[str, Any] | None:
+def meta_from_summary_html(text: str) -> MetaRow | None:
     """Parse the session meta that ``generate_html`` embeds in the summary.
 
     Returns ``None`` when the div is missing or lacks the required keys.
@@ -125,7 +125,7 @@ def meta_from_summary_html(text: str) -> dict[str, Any] | None:
         meta.get("session_start_unix"), (int, float)
     ):
         return None
-    return meta
+    return cast("MetaRow", meta)
 
 
 def ir_periods_from_events(
@@ -211,6 +211,7 @@ def recover_session(session_dir: Path) -> RecoveryResult:
         if files.summary_html.is_file()
         else None
     )
+    meta: MetaRow
     if summary_meta is not None and summary_meta.get("session_label") == label:
         meta = summary_meta
         meta_source = "summary"
