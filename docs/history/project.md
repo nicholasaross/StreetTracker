@@ -1235,3 +1235,67 @@ someone in 97, 97 and 77 %.
 
 **Not on the Orin yet.** It needs a `git pull` there and a roll. `camera.json` stays as it is, and nothing on
 the PC runs this code.
+
+## The PC's scheduled tasks and CI's versions, kept in the repo (2026-12-27)
+
+Item 11 of the December review. StreetTracker depended on two things that the repo didn't hold.
+
+**The two scheduled tasks** that start the showcase and the control panel at logon were only in the PC's Task
+Scheduler, and the scripts they ran only in its `.claude/` folder, which git ignores. Now `streettracker
+autostart` creates both tasks from `control/autostart.py`, or brings them up to date, and `--check` says what
+differs. [Rebuilding the PC](../deployment.md#rebuilding-the-pc-step-by-step) lists the other steps. The
+tasks keep the settings they had. What they start is new, for two reasons:
+
+- The old scripts were VBScript, which Microsoft is taking out of Windows. It will be
+  [off by default](https://techcommunity.microsoft.com/blog/windows-itpro-blog/vbscript-deprecation-frequently-asked-questions/4581478)
+  from Windows 11's 2027 feature update on. Both sites would then have stopped starting.
+- Stopping a task left its site running, because Task Scheduler ends only the process that it started itself.
+  Each restart needed the site's other processes ended by hand.
+
+`control/run_site.py` takes their place. The two compared, on a copy of the repo with other ports:
+
+| | Old | New |
+| --- | --- | --- |
+| Windows that open at the start | none | none |
+| The site's log while it runs | empty | what the site has printed |
+| The log of the run before | overwritten | kept beside it |
+| Left when only the task's own process is ended | 6 of 7 processes, and the port taken | nothing after 0.1 s |
+
+**CI** installed the newest version of every package, on the newest machine image, with the newest uv. A
+release could turn it red with no change here, and it tested versions that the PC doesn't have. By its last
+run before this:
+
+| Package | PC and `uv.lock` | CI |
+| --- | --- | --- |
+| opencv-python-headless | 4.13.0.92 | 5.1.0.95 |
+| torch | 2.12.0 | 2.14.1 |
+| ruff, mypy | 0.15.13, 2.1.0 | 0.17.8, 2.5.0 |
+| pytest, pytest-asyncio | 9.0.3, 1.3.0 | 9.2.0, 1.5.0 |
+
+Now `scripts/ci_install.sh` installs each package at its version in `uv.lock`. It fails if a job names a
+package that the lock doesn't have, or if the lock no longer matches `pyproject.toml`. `ci.yml` fixes the
+machine image, the two actions and uv. The new versions of the actions also end GitHub's warning that the old
+ones were made for Node 20. What stays open: GitHub updates the programs on the image, such as the Chrome that
+the gallery's tests use.
+
+**How it was checked:**
+
+| What ran | Result |
+| --- | --- |
+| both launchers, started by a Windows service as the tasks are, and then only their first process ended | the table above. A console program started the same way without the new launcher's flag did open a window, so a window would have been seen |
+| the new launcher inside another job object, as it is under Task Scheduler | ends all it started, and nothing else. uv's own launcher makes such a job too, and warns in the site's log when Windows refuses it. The logs of the running tasks have no such warning |
+| the definition of both tasks, given to Windows for validation only | accepted |
+| `autostart`'s comparison with the PC's present tasks | they differ in what they start, their description and one working folder |
+| CI's two package lists, resolved for its Linux machine | every version is the lock's |
+| the tests, with the code broken in 29 ways | each one caught |
+
+**Not on the PC yet.** The old launchers still run there. The change needs the panel to be idle:
+
+1. Export both tasks with `schtasks /Query /TN <name> /XML`, to have a way back.
+2. Stop them, and end each site's `cmd.exe` with everything under it (`taskkill /PID <id> /T /F`). This is the
+   last time that a stopped task leaves its site running.
+3. `git pull`, `uv run --no-sync streettracker autostart`, and start both tasks.
+4. Check that both sites answer, that `autostart --check` finds nothing, and that stopping a task frees its port.
+
+To go back, register the exported files with `schtasks /Create /TN <name> /XML <file> /F`. The old scripts are
+still in `.claude/`.

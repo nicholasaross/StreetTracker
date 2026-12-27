@@ -6,8 +6,21 @@ the rules that matter in every session; this is the full reference.
 
 Moved from `CLAUDE.md` on 2026-11-11 with the text unchanged, so the control-panel section
 still reads as a build log ("Phase 1 shipped", "Phase 2 in progress"). Both phases are
-complete, and the dashboard's recommendation cards name the playbook to run. Both apps now start at logon as the scheduled tasks `StreetTrackerShowcase` and
-`StreetTrackerControlPanel`.
+complete, and the dashboard's recommendation cards name the playbook to run.
+
+**How they start (2026-12-27).** Windows starts both apps at logon, as the scheduled tasks
+`StreetTrackerShowcase` and `StreetTrackerControlPanel`. `streettracker autostart` creates the two
+tasks, or brings them up to date. To change one, change its definition in `control/autostart.py` and
+run the command again. With `--check` it only says what differs.
+
+A task runs `control/run_site.py`. That serves the site without a window and writes what it prints to
+`.claude/showcase_detached.log` or `.claude/control_detached.log`, with the log of the run before beside
+it (`.previous.log`). Stopping the task ends the site and everything the site started, the panel's
+running jobs included. To restart one, in PowerShell:
+
+```powershell
+Stop-ScheduledTask StreetTrackerShowcase; Start-ScheduledTask StreetTrackerShowcase
+```
 
 **Fast cores (2026-12-25).** Windows 11 runs whatever a service starts on the processor's
 efficiency cores. That covers both apps, which Task Scheduler starts, and the panel's jobs.
@@ -130,12 +143,11 @@ session folders may be asked for.
 
 ```bash
 uv run streettracker control --output-root output   # http://localhost:8095/
-pwsh -NoProfile -File scripts/control_panel.ps1      # detached launcher (opens browser)
+pwsh -NoProfile -File scripts/control_panel.ps1      # the same in a window of its own, and opens the browser
 ```
 
-- **Hosting = on-demand.** `scripts/control_panel.ps1` starts the panel detached
-  (outlives the launching terminal, runs outside any Claude helper tree). Ends at
-  logout/reboot or when you close it.
+- **Hosting.** The scheduled task starts it at logon (see the top of this page). The two
+  commands above are for a PC without that task: only one panel can have the port.
 - **Access split.** Binds `0.0.0.0` so dashboards are LAN-viewable (phone / wall
   screen), but every control action is **localhost-only**, enforced server-side
   (`server._require_local`) — a LAN viewer can watch but can't restart the camera

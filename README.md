@@ -97,7 +97,7 @@ gives its options.
 | Plates (`--extra alpr`) | `alpr-run` · `alpr-rescore` · `alpr-colour` |
 | Labels and records | `dvsa-label` (needs `configs/dvsa.json`) · `dvsa-apply` · `vehicles` · `people` |
 | Classifiers | `classify` (make, body type and colour in one pass) · `makemodel` · `bodytype` · `colour` (one each; all four take `--only-changed`) · `makemodel-build-uk` · `makemodel-train-uk` · `makemodel-compare` · `model-release` |
-| Web | `showcase` (http://127.0.0.1:8090/) · `control` (http://localhost:8095/) |
+| Web | `showcase` (http://127.0.0.1:8090/) · `control` (http://localhost:8095/) · `autostart` (have Windows start both at logon) |
 
 ## Web interfaces
 
@@ -123,11 +123,10 @@ gives its options.
   (enrich, build-train, roll, promote, reinfer, guard, rescore, relabel,
   platecheck) with progress bars and a live training curve. A failed step
   offers a ready-made help prompt. The pages are viewable on the LAN; every
-  action is localhost-only. Detached launcher:
+  action is localhost-only.
 
-  ```powershell
-  pwsh -NoProfile -File scripts/control_panel.ps1
-  ```
+`uv run streettracker autostart` makes a Windows scheduled task for the showcase
+and one for the panel, so both start at logon.
 
 Full reference: [`docs/sites.md`](docs/sites.md).
 
