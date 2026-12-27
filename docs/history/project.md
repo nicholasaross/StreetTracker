@@ -1494,3 +1494,32 @@ vehicle snaps exactly where there are such pictures; only the two short ones hav
 through enrich, reinfer, platecheck and relabel. With the old code, every enrich and the reinfer stopped at the first
 step. The showcase lists the same cars before and after. On 150 pictures of an ordinary session, the old and the new code
 gave the same plates and the same predictions. The tests noticed each of 23 planted faults.
+
+## Types for the session files' records (2026-12-27)
+
+A session's files are JSON, and the code passed their records around as plain dictionaries of anything (`dict[str,
+Any]`, 305 times). A misspelt field name was found only by running the code, and often not even then:
+`row.get("ocr_txet")` gives nothing, just like a field that an older session lacks. Item 13 of the December review.
+
+**What there is now.** `common/records.py` names the fields of the records of every session file that the code reads. It
+was written from the code and from all 78 sessions on the disk. A field that some files lack is marked as one that can
+be absent. The code names the type where it reads a file. 182 uses of `dict[str, Any]` are left, nearly all for things
+that aren't session records: pages, reports, counters, corpus rows. `_vehicles.json`, `_hourly.json` and
+`_stationary_vehicles.json` have no type, because no code reads their fields. The types do nothing when the code runs.
+
+**mypy alone wasn't enough.** It refuses a wrong name in `row["x"]` but lets `row.get("x")` through, which is how most
+fields are read. `scripts/mypy_record_keys.py`, a plugin of some 20 lines, closes that. It can't close three gaps: `"x"
+in row`, a name known only at run time, and `.get` on a type variable. It uses mypy's internals, so a new mypy can break
+it; `tests/test_common/test_records.py` then fails.
+
+**The types can't drift from the files.** The tests that run a command for real check what it wrote against the types,
+and those of the track, meta and people records are compared with their dataclasses.
+
+**How it was checked.** All 1,121 files of the 78 sessions fit the types exactly. The old and the new code gave the same
+results for the enrich commands, a corpus build and a head-to-head, the showcase on all sessions, the panel's pages, the
+recovery of 20 sessions, the hourly counts of all 303,957 records, and the audit pools and plate anchors of every
+session. A live session replayed on recorded traffic differed only by timing: another picture was dropped while both
+camera slots were busy. One misspelt name was planted in each of 30 files, eight times over. mypy reported 213 of the
+240, and the rest showed three places in `recover.py`, `hourly.py` and `session_infer.py` where session records were
+still read untyped. Those are fixed. The others weren't names in a typed record: counters, settings, corpus rows, or a
+file whose shape the code was still checking.

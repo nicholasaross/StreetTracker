@@ -7,9 +7,15 @@ this file" for ever. With this plugin mypy reports both. It is switched on in
 ``[tool.mypy]`` in ``pyproject.toml``. The types are in
 ``src/streettracker/common/records.py``.
 
-Two things stay unchecked: a name that is only known when the code runs
-(``row.get(name)``; a constant's value is known), and ``"trakc_id" in row``,
-because mypy throws away what a plugin reports while it works out an ``in``.
+Three things stay unchecked:
+
+- a name that is only known when the code runs, ``row.get(name)`` (a constant's
+  value is known);
+- ``"trakc_id" in row``: mypy throws away what a plugin reports while it works
+  out an ``in``;
+- ``.get()`` on a type variable, in code for any kind of record, because mypy
+  doesn't ask a plugin there. Give the row its bound first, as
+  ``SessionInference._unchanged`` does: ``row: SnapRow = saved``.
 """
 
 from __future__ import annotations
@@ -19,13 +25,11 @@ from collections.abc import Callable
 from mypy.plugin import MethodContext, Plugin
 from mypy.plugins.default import typed_dict_get_callback
 from mypy.typeops import try_getting_str_literals_from_type
-from mypy.types import Type, TypedDictType, TypeVarType, get_proper_type
+from mypy.types import Type, TypedDictType, get_proper_type
 
 
 def _get(ctx: MethodContext) -> Type:
     record = get_proper_type(ctx.type)
-    if isinstance(record, TypeVarType):  # code for any kind of record
-        record = get_proper_type(record.upper_bound)
     if isinstance(record, TypedDictType) and ctx.arg_types and ctx.arg_types[0]:
         for name in try_getting_str_literals_from_type(ctx.arg_types[0][0]) or []:
             if name not in record.items:

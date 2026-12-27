@@ -256,8 +256,10 @@ publishes `makemodel-<run>`.
    (same day: [what went, and how to get it back](docs/history/project.md#old-tools-retired-2026-12-26)),
    a lighter gallery with a refresh that reads only what changed (same day), no 4K snaps of
    a track that is out of sight (2026-12-27), the PC's scheduled tasks and CI's versions kept
-   in the repo (same day), and the longest functions split
-   (same day: [what is where now](docs/history/project.md#the-longest-functions-split-2026-12-27)).
+   in the repo (same day), the longest functions split
+   (same day: [what is where now](docs/history/project.md#the-longest-functions-split-2026-12-27)),
+   and types for the session files' records
+   (same day: [what they catch](docs/history/project.md#types-for-the-session-files-records-2026-12-27)).
    The rest are unapproved proposals; ask before starting one.
 4. **JetPack 7.** Blocked until `scripts/check_jp7_wheel.ps1` exits 0. Stay on JetPack 6; the
    plan is in [`docs/deployment.md`](docs/deployment.md#jetpack-7-upgrade-plan).
@@ -343,6 +345,7 @@ pull` _will_ rebuild at the new pin and is fatal if torch won't
 src/streettracker/
 ├── common/                 # shared across runtime + analysis
 │   ├── schema.py           # TrackRecord, SessionMeta @dataclass, the direction names
+│   ├── records.py          # the fields of each session file's records, for mypy
 │   ├── color.py            # COLOR_RANGES + vote_color()
 │   ├── config.py           # frozen-dataclass strict JSON loader
 │   ├── summary.py          # HTML dashboard generation
@@ -396,6 +399,14 @@ half-written file does, so choose by that:
 `existing_file(SessionFiles(d).<name>)` also finds the file when the folder was renamed.
 What each command makes of a damaged file is pinned in
 `tests/test_damaged_session_files.py`: a new reader gets a test there.
+
+**Name the type of what you read (2026-12-27).** `common/records.py` lists the fields of each
+session file's records, and `read_json` returns `Any`, so write
+`reads: list[PlateReadRow] = read_json(files.alpr, [])`. mypy then refuses a misspelt field in
+`row["x"]` and, through `scripts/mypy_record_keys.py`, in `row.get("x")`. It can't check
+`"x" in row`, a name known only at run time, or `.get` on a type variable. A new field goes into
+the type's second part (`total=False`), because older files lack it. The types do nothing at run
+time. `tests/record_shapes.py` checks a written file against them; the tests of each command use it.
 
 ### Device runtime notes (Orin Nano 8GB Super)
 
@@ -557,7 +568,7 @@ sees them. Either run from PowerShell / cmd, or prefix with
 
 ## Tests and CI
 
-Tests at HEAD (2026-12-27): **about 2,450 passing on the dev box, on Python 3.10.**
+Tests at HEAD (2026-12-27): **about 2,480 passing on the dev box, on Python 3.10.**
 CI runs them in two jobs: `test` (no torch; the 9 torch-gated classifier modules
 skip there) and `test-torch` (the `test_makemodel` directory, which holds those 9
 modules among its 231 tests, on CPU wheels). CI also

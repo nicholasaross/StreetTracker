@@ -133,11 +133,10 @@ def reads(r: PlateReadRow, both: PlateReadRow | BestRead, maybe: TrackRow | None
     r.get(k)
 
 
-def generic(r: R, maybe: R | None) -> R:
-    r.get("ocr_txet")  # wrong
-    if maybe is not None:
-        maybe.get("ocr_txet")  # wrong
-    r.get("ocr_text")
+def generic(r: R) -> R:
+    r.get("ocr_txet")  # not checked: see the plugin
+    row: PlateReadRow = r
+    row.get("ocr_txet")  # wrong
     return r
 
 

@@ -460,22 +460,23 @@ class SessionInference(abc.ABC, Generic[C, R, V]):
         crop now (read from the cached vehicle boxes), else ``None``."""
         if saved is None:
             return None
+        row: SnapRow = saved  # mypy checks no .get() on an R
         size = image_size(path)
         now = locator.locate_cached(path, track_id, snap_index, size) if size else None
         if now is None:
             return None
-        if "box" in saved:
-            was = (_as_box(saved["box"]), saved.get("crop_source"))
+        if "box" in row:
+            was = (_as_box(row["box"]), row.get("crop_source"))
         else:
             # Written before rows named their crop, so without the guard.
             # The row's own crop source says whether that choice is still
             # the one it was made from.
             was = locator.unguarded(track_id, snap_index)
-            if (saved.get("crop_source"), saved.get("has_bbox")) != (was[1], was[0] is not None):
+            if (row.get("crop_source"), row.get("has_bbox")) != (was[1], was[0] is not None):
                 return None
         if was != now:
             return None
-        prediction = {k: v for k, v in saved.items() if k not in _ROW_HEAD}
+        prediction = {k: v for k, v in row.items() if k not in _ROW_HEAD}
         return self._whole_row(_row_head(path, track_id, snap_index, *now), prediction)
 
     def _spot_check(

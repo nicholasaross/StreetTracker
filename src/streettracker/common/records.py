@@ -4,7 +4,8 @@ A session's files are JSON, so in the code a record is a plain dictionary. The
 types here name its fields. They change nothing when the code runs, but
 ``mypy`` then refuses a field name that no such record has, in ``row["x"]``
 and, through ``scripts/mypy_record_keys.py``, in ``row.get("x")``. It doesn't
-look at ``"x" in row``: use ``.get`` unless ``None`` and absent differ.
+look at ``"x" in row``: use ``.get`` unless ``None`` and absent differ. The
+plugin's docstring lists what else it can't see.
 
 A type has up to two parts. The fields of the first are in every file. Those of
 the second part (``total=False``) came with a later version, or are written
