@@ -44,14 +44,19 @@ def read_image(path: Path | str) -> np.ndarray | None:
     2026-12 which of the two a command got depended on what it had loaded.
 
     Every failure is ``None``: a missing file, an empty one (the Orin's
-    2026-10-23 power cut left some, and decoding those raises), and one cut
-    short, of which ``cv2.imread`` would return the part that is there.
+    2026-10-23 power cut left some, and decoding those raises), and one that
+    a broken pull left cut short or half empty, of which ``cv2.imread`` would
+    return the part that is there. ``pull`` fetches such a file again, and
+    what was found in the part (its vehicles, say) must not outlive that.
     """
     import cv2
     import numpy as np
 
     try:
-        return cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
+        data = np.fromfile(path, np.uint8)
+        if data[:2].tobytes() == b"\xff\xd8" and data[-2:].tobytes() != b"\xff\xd9":
+            return None  # a JPEG without its end: pull's own test
+        return cv2.imdecode(data, cv2.IMREAD_COLOR)
     except Exception:
         return None
 

@@ -250,11 +250,11 @@ def main(argv: list[str] | None = None) -> int:
             snaps,
             boxes,
             session_dir / "alpr_crops" / runner.name,
-            vehicles,
             lookahead=args.hint_lookahead,
             ghost_rects=ghost_rects,
             ghost_source_size=ghost_src,
         )
+        _keep_vehicles(vehicles)
     files = SessionFiles(session_dir)
     if not args.no_static_filter:
         _mark_static_plates(reads, snaps, boxes, files, crop_mode=args.crop_mode)
@@ -324,15 +324,13 @@ def _read_plates(
     snaps: list[_Snap],
     boxes: _CarBoxes,
     crop_dir: Path,
-    vehicles: VehicleBoxCache | None,
     *,
     lookahead: int,
     ghost_rects: list[_Box],
     ghost_source_size: tuple[int, int] | None,
 ) -> list[PlateReadRow]:
     """Every snap's result, as the row it becomes in ``_alpr.json``. The panel
-    reads its progress from the ``N/total done`` lines. The ``vehicles`` that
-    the runner found on the way are saved."""
+    reads its progress from the ``N/total done`` lines."""
     print(f"[alpr] running pipeline: {runner.name}")
     reads: list[PlateReadRow] = []
     start = time.perf_counter()
@@ -360,12 +358,6 @@ def _read_plates(
         elif result.error:
             print(f"  [{runner.name}] {image_path.name}: ERROR {result.error}")
     print(f"[alpr] {runner.name}: {snap_rate(len(snaps), time.perf_counter() - start)}")
-    if vehicles is not None:
-        vehicles.save()
-        print(
-            f"[alpr] vehicles: looked for in {vehicles.n_detected} snaps, known from an "
-            f"earlier command in {vehicles.n_hits}"
-        )
     return reads
 
 
@@ -526,6 +518,17 @@ def _vehicles_in_snaps(args: argparse.Namespace) -> VehicleBoxCache | None:
     if args.crop_mode != "fullframe":
         return None
     return VehicleBoxCache(args.session_dir, model=args.vehicle_model or DEFAULT_VEHICLE_MODEL)
+
+
+def _keep_vehicles(vehicles: VehicleBoxCache | None) -> None:
+    """Save the vehicles found on the way, and say how many snaps were searched."""
+    if vehicles is None:
+        return
+    vehicles.save()
+    print(
+        f"[alpr] vehicles: looked for in {vehicles.n_detected} snaps, known from an "
+        f"earlier command in {vehicles.n_hits}"
+    )
 
 
 def _build_pipeline(args: argparse.Namespace, vehicles: VehicleBoxCache | None) -> PipelineRunner:
