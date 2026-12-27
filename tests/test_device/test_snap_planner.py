@@ -18,6 +18,7 @@ from streettracker.device.snap_planner import (
     SnapDecision,
     SnapPlanner,
     SnapPlannerConfig,
+    _motion,
     _pick_pipeline_interval,
     compute_quality_score,
 )
@@ -692,36 +693,33 @@ def test_pipeline_throttles_by_interval() -> None:
     assert d_fires.snap_index == 2
 
 
-def test_pick_pipeline_interval_falls_back_on_first_frame() -> None:
-    """First in-band frame has no previous t' to infer direction from
-    -- must fall back to the base interval even when overrides exist."""
+def test_motion_is_the_way_the_position_changes() -> None:
+    assert _motion(0.20, 0.25) == "forward"
+    assert _motion(0.45, 0.30) == "reverse"
+    assert _motion(0.30, 0.30) is None  # stands still
+    assert _motion(None, 0.30) is None  # its first frame
+
+
+def test_pick_pipeline_interval_falls_back_while_the_direction_is_unknown() -> None:
+    """Even when both directions have an interval of their own."""
     cfg = RoadGateConfig(
         polygon_frac=ROAD_POLY,
         trigger_t_prime=ROAD_TRIGGERS,
         pipeline_interval_ms=400,
         pipeline_interval_ms_by_direction={"forward": 200, "reverse": 600},
     )
-    assert _pick_pipeline_interval(cfg, prev_tp=None, cur_tp=0.3) == 400
+    assert _pick_pipeline_interval(cfg, None) == 400
 
 
-def test_pick_pipeline_interval_picks_forward_when_tp_increasing() -> None:
+def test_pick_pipeline_interval_takes_the_directions_own() -> None:
     cfg = RoadGateConfig(
         polygon_frac=ROAD_POLY,
         trigger_t_prime=ROAD_TRIGGERS,
         pipeline_interval_ms=400,
         pipeline_interval_ms_by_direction={"forward": 200, "reverse": 600},
     )
-    assert _pick_pipeline_interval(cfg, prev_tp=0.20, cur_tp=0.25) == 200
-
-
-def test_pick_pipeline_interval_picks_reverse_when_tp_decreasing() -> None:
-    cfg = RoadGateConfig(
-        polygon_frac=ROAD_POLY,
-        trigger_t_prime=ROAD_TRIGGERS,
-        pipeline_interval_ms=400,
-        pipeline_interval_ms_by_direction={"forward": 200, "reverse": 600},
-    )
-    assert _pick_pipeline_interval(cfg, prev_tp=0.45, cur_tp=0.30) == 600
+    assert _pick_pipeline_interval(cfg, "forward") == 200
+    assert _pick_pipeline_interval(cfg, "reverse") == 600
 
 
 def test_pick_pipeline_interval_falls_back_when_direction_absent() -> None:
@@ -732,7 +730,7 @@ def test_pick_pipeline_interval_falls_back_when_direction_absent() -> None:
         pipeline_interval_ms=400,
         pipeline_interval_ms_by_direction={"forward": 200},
     )
-    assert _pick_pipeline_interval(cfg, prev_tp=0.45, cur_tp=0.30) == 400
+    assert _pick_pipeline_interval(cfg, "reverse") == 400
 
 
 def test_pick_pipeline_interval_falls_back_when_override_nonpositive() -> None:
@@ -746,7 +744,7 @@ def test_pick_pipeline_interval_falls_back_when_override_nonpositive() -> None:
         pipeline_interval_ms=400,
         pipeline_interval_ms_by_direction={"forward": 0, "reverse": 600},
     )
-    assert _pick_pipeline_interval(cfg, prev_tp=0.20, cur_tp=0.25) == 400
+    assert _pick_pipeline_interval(cfg, "forward") == 400
 
 
 def test_pipeline_per_direction_throttle_fires_earlier_in_forward() -> None:

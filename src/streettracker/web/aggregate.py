@@ -35,7 +35,7 @@ from collections.abc import Collection, Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from streettracker.analysis.alpr.gate import (
     PlateGate,
@@ -535,21 +535,17 @@ def _showcase_car(plate: str, rec: dict[str, Any], dvsa_rows: Mapping[str, DvsaR
     n_visits = len(images)
     n_dates = len(rec["dates"])
     kind = "different-day" if n_dates >= 2 else "same-day" if n_visits >= 2 else "one-off"
-    # DVSA extras: the canonical plate's row wins, else the first matching
-    # raw plate among the folded-in strings (checked canonical-first).
-    extras = cast("DvsaRow", {})  # none of the fields, unless a plate has a row
-    for cand in (plate, *sorted(rec["plates"])):
-        if cand in dvsa_rows:
-            extras = dvsa_rows[cand]
-            break
+    # The register's row for the canonical plate, else for the first of the raw
+    # plates folded into it that has one.
+    row = next((dvsa_rows[p] for p in (plate, *sorted(rec["plates"])) if p in dvsa_rows), None)
     # Make/model/year: prefer the DVSA row of the canonical plate -- the same
-    # source `extras` uses for colour, so make and colour agree and a misread
+    # row the colour comes from, so make and colour agree and a misread
     # variant's DVSA row (a different registered car) can't supply the make
     # (e.g. KV64FYH is a RENAULT CAPTUR, but a variant RV64FYH is a real VW
     # GOLF). Fall back to the pooled value (e.g. a CNN prediction) only when
     # no DVSA row backs this card.
-    if extras.get("make"):
-        make, model, year = extras.get("make"), extras.get("model"), extras.get("year")
+    if row and row.get("make"):
+        make, model, year = row.get("make"), row.get("model"), row.get("year")
         make_source: str | None = "dvsa"
     else:
         make, model, year = rec["make"], rec["model"], rec["year"]
@@ -561,9 +557,9 @@ def _showcase_car(plate: str, rec: dict[str, Any], dvsa_rows: Mapping[str, DvsaR
         model=model,
         year=year,
         make_model_source=make_source,
-        primary_colour=extras.get("primary_colour") or None,
-        fuel_type=extras.get("fuel_type") or None,
-        engine_size_cc=extras.get("engine_size_cc"),
+        primary_colour=(row.get("primary_colour") or None) if row else None,
+        fuel_type=(row.get("fuel_type") or None) if row else None,
+        engine_size_cc=row.get("engine_size_cc") if row else None,
         n_visits=n_visits,
         n_sessions=len(rec["sessions"]),
         n_dates=n_dates,

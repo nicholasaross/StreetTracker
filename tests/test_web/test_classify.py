@@ -365,7 +365,7 @@ def test_the_evidence_in_the_order_the_page_lists_it() -> None:
         ("round_trips_in_first", 5),
         ("round_trips_out_first", 0),
         ("median_dwell_min", 544.9),
-        ("arrival_weekday_frac", 1.0),
+        ("weekday_frac", 1.0),
         ("median_arrival", "08:05"),
         ("arrival_std_min", 0.0),
         ("net_out_round_trips", -4),
@@ -386,5 +386,5 @@ def test_a_pass_with_an_unreadable_time_counts_but_on_no_day() -> None:
     # Without a single readable time there is no weekday to speak of.
     nameless = [(s, e, d, "") for s, e, d, _ in trips]
     c = classify_vehicle(nameless)
-    assert (c.evidence["n_days"], c.evidence["arrival_weekday_frac"]) == (0, 0.0)
+    assert (c.evidence["n_days"], c.evidence["weekday_frac"]) == (0, 0.0)
     assert c.bucket == VISITOR

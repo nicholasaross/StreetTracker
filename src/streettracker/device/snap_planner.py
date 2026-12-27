@@ -325,20 +325,11 @@ def _motion(prev_t: float | None, cur_t: float) -> TriggerDirection | None:
     return None
 
 
-def _pick_pipeline_interval(
-    gate_cfg: RoadGateConfig,
-    prev_tp: float | None,
-    cur_tp: float,
-) -> int:
-    """Return the pipeline-fire interval for the current frame.
-
-    Reads ``pipeline_interval_ms_by_direction`` when it's set and we
-    have a previous in-band t' value to infer motion direction from.
-    Otherwise (first in-band frame, no override configured, or the
-    chosen direction's override is missing / non-positive) returns
-    the base ``pipeline_interval_ms``.
-    """
-    direction = _motion(prev_tp, cur_tp)
+def _pick_pipeline_interval(gate_cfg: RoadGateConfig, direction: TriggerDirection | None) -> int:
+    """The time between two pipeline fires of a track that moves in
+    ``direction``: that direction's own in ``pipeline_interval_ms_by_direction``,
+    or the base ``pipeline_interval_ms`` where it has none (or one that isn't
+    positive), and while the direction isn't known yet."""
     overrides = gate_cfg.pipeline_interval_ms_by_direction
     if not overrides or direction is None:
         return gate_cfg.pipeline_interval_ms
@@ -901,11 +892,13 @@ class SnapPlanner:
         prev_tn = st.prev_pipeline_tp
         st.prev_pipeline_tp = cur_tn
 
+        direction = _motion(prev_tn, cur_tn)
+
         # Per-direction pipeline band (absolute t_norm). Unknown
         # direction or no override -> the base usable band, which keeps
         # the pre-feature behaviour byte-identical for configs without
         # ``pipeline_t_usable_by_direction``.
-        band_lo, band_hi = gate.pipeline_band(_motion(prev_tn, cur_tn))
+        band_lo, band_hi = gate.pipeline_band(direction)
         if not band_lo <= cur_tn <= band_hi:
             self._close_in_band_span(st, wall_ms)
             return SnapDecision(False, "out_of_gate", 0.0)
@@ -913,13 +906,7 @@ class SnapPlanner:
         if st.in_band_since_wall_ms is None:
             st.in_band_since_wall_ms = wall_ms
 
-        # Direction-aware throttle: pick the per-direction interval if
-        # configured and we have two consecutive samples to compute
-        # motion sign from. First frame, or any frame without a
-        # registered per-direction override, falls back to the base
-        # ``pipeline_interval_ms``.
-        interval = _pick_pipeline_interval(gate_cfg, prev_tn, cur_tn)
-
+        interval = _pick_pipeline_interval(gate_cfg, direction)
         if (
             st.last_pipeline_submit_wall_ms > 0.0
             and (wall_ms - st.last_pipeline_submit_wall_ms) < interval

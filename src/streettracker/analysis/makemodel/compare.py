@@ -558,17 +558,26 @@ def compare(
         eval_sessions=eval_sessions,
         include_trained_cars=include_trained_cars,
     )
-    choice: dict[str, Any] = {
-        "exclude_cars": exclude,
-        "target": target,
-        "seed": seed,
-        "max_tracks_per_car": max_tracks_per_car,
-        "max_cars": max_cars,
-    }
     if eval_sessions:
-        cars = session_cars(output_root, eval_sessions, **choice)
+        cars = session_cars(
+            output_root,
+            eval_sessions,
+            exclude_cars=exclude,
+            target=target,
+            seed=seed,
+            max_tracks_per_car=max_tracks_per_car,
+            max_cars=max_cars,
+        )
     else:
-        cars = held_out_cars(corpus_dir, val_frac=val_frac, **choice)
+        cars = held_out_cars(
+            corpus_dir,
+            val_frac=val_frac,
+            exclude_cars=exclude,
+            target=target,
+            seed=seed,
+            max_tracks_per_car=max_tracks_per_car,
+            max_cars=max_cars,
+        )
     n_tracks = sum(len(c.tracks) for c in cars)
     contenders = _load_contenders(target, candidate, production, device=device)
     snaps = _snaps_of(cars, output_root)
