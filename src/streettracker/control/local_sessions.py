@@ -200,6 +200,10 @@ def guard_stamp(by_track_path: Path) -> dict[str, Any] | None:
 # Orin's clocks missed about 1 % or less, and 45 of the 46 since missed 4-12 %
 # (the other was mostly in IR mode, where nothing is inferred).
 SLOW_MISSED_SHARE = 0.03
+# Unless it missed no more frames than a start can cost: 30 to 59 in the ten
+# sessions that counted them by 2026-12-27, because the camera sends them while
+# the tracker still loads its model. In a session of a minute that is over 3 %.
+START_COSTS_FRAMES = 100
 
 
 def missed_share(meta: Any) -> float | None:
@@ -212,6 +216,15 @@ def missed_share(meta: Any) -> float | None:
         return None
     sent = meta.get("frames_processed", 0) + dropped
     return dropped / sent if sent else None
+
+
+def ran_slow(meta: Any) -> bool:
+    """Whether a session's ``_meta.json`` says that the tracker fell behind the
+    camera, which the panel warns about."""
+    share = missed_share(meta)
+    if share is None or meta["frames_dropped"] <= START_COSTS_FRAMES:
+        return False
+    return share >= SLOW_MISSED_SHARE
 
 
 def session_info(session_dir: Path) -> SessionInfo:
@@ -227,7 +240,6 @@ def session_info(session_dir: Path) -> SessionInfo:
     meta = by_mtime(meta_path, "metastart", lambda: read_json(meta_path))
     if isinstance(meta, dict) and meta.get("session_start_unix") is not None:
         start = float(meta["session_start_unix"])
-    missed = missed_share(meta)
     if start is None:
         start = parse_session_start(label)
 
@@ -244,8 +256,8 @@ def session_info(session_dir: Path) -> SessionInfo:
         n_vehicle_snaps=_count_snaps(session_dir, "vehicle"),
         n_person_snaps=_count_snaps(session_dir, "person"),
         finalised=files.data.is_file(),
-        missed_share=missed,
-        slow=missed is not None and missed >= SLOW_MISSED_SHARE,
+        missed_share=missed_share(meta),
+        slow=ran_slow(meta),
         has_alpr=files.alpr_by_track.is_file(),
         alpr_crop_mode=alpr_stamp(session_dir, "crop_mode"),
         alpr_ocr_conf=alpr_stamp(session_dir, "ocr_conf"),

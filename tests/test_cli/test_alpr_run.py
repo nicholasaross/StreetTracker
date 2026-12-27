@@ -522,16 +522,52 @@ def test_run_refuses_a_path_that_is_not_a_directory(
     assert "not a directory" in capsys.readouterr().err
 
 
-def test_run_refuses_a_session_with_no_vehicle_snaps(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
+@pytest.fixture
+def no_models(monkeypatch: pytest.MonkeyPatch) -> None:
     def must_not_build(args: Any) -> PipelineRunner:
         raise AssertionError("models were loaded for a session with nothing to read")
 
     monkeypatch.setattr(alpr_run, "_build_pipeline", must_not_build)
+
+
+def test_run_refuses_a_session_with_no_vehicle_snaps(
+    tmp_path: Path, no_models: None, capsys: pytest.CaptureFixture[str]
+) -> None:
     (tmp_path / "person_1_main_1.jpg").write_bytes(b"x")
     assert alpr_run.main([str(tmp_path)]) == 1
     assert "no vehicle_*_main_*.jpg snaps" in capsys.readouterr().err
+
+
+def test_run_refuses_a_session_whose_vehicle_snaps_are_gone(
+    session: Path, no_models: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Its records name them. The reads made while they were there stay."""
+    for snap in session.glob("vehicle_*_main_*.jpg"):
+        snap.unlink()
+    reads = session / "session_scene_alpr.json"
+    reads.write_text('[{"ocr_text": "AB12CDE"}]', encoding="utf-8")
+    assert alpr_run.main([str(session)]) == 1
+    assert "no vehicle_*_main_*.jpg snaps" in capsys.readouterr().err
+    assert _load(session, "alpr") == [{"ocr_text": "AB12CDE"}]
+
+
+def test_run_on_a_session_that_photographed_no_vehicle(
+    tmp_path: Path, no_models: None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Nothing to read is no error here: it would stop the session's enrich."""
+    session = tmp_path / "session_scene"
+    session.mkdir()
+    (session / "person_2_main_1.jpg").write_bytes(b"x")
+    walker = {"track_id": 2, "asset_prefix": "person", "main_snaps": [1]}
+    (session / "session_scene_data.json").write_text(json.dumps([walker]), encoding="utf-8")
+
+    assert alpr_run.main([str(session), "--pre-crop"]) == 0
+    assert "[alpr] 0 vehicle snaps\n" in capsys.readouterr().out
+    assert _load(session, "alpr") == []
+    assert _load(session, "alpr_by_track") == {"tracks": []}
+    done = _load(session, "static_plates")  # what the panel knows a finished step by
+    assert (done["crop_mode"], done["ocr_conf"], done["spots"]) == ("fullframe", "min_char", [])
+    assert "plate_colour" in done
 
 
 # ----------------------------------------------------------------------

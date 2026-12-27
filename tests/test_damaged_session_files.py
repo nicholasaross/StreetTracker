@@ -504,6 +504,22 @@ def test_dvsa_apply_makes_no_data_file_of_its_own(session: Path) -> None:
 
 
 # ----------------------------------------------------------------------
+# alpr-run: a session that photographed no vehicle ends with no reads. Records
+# that can't be read don't say so, and the reads there are have to stay.
+
+
+@damaged
+def test_alpr_run_keeps_the_reads_of_a_session_it_finds_no_snaps_in(
+    session: Path, left: bytes | None
+) -> None:
+    files = SessionFiles(session)
+    before = _contents(files.alpr, files.alpr_by_track)
+    _leave(files.data, left)
+    assert alpr_run.main([str(session)]) in (1, 2)
+    assert _contents(files.alpr, files.alpr_by_track) == before
+
+
+# ----------------------------------------------------------------------
 # alpr-colour: the plate reads are its whole input.
 
 

@@ -107,6 +107,18 @@ def discover_vehicle_snaps(session_dir: Path) -> list[tuple[Path, int, int, str]
     return out
 
 
+def took_no_vehicle_snaps(session_dir: Path) -> bool:
+    """Whether the session's records say that no vehicle was photographed.
+
+    A session of a minute can end before a car has passed, and then having no
+    vehicle snaps is right. If the records name some, the pictures are gone
+    or were never pulled. Without readable records the answer is no."""
+    records = read_json(SessionFiles(session_dir).data)
+    if not isinstance(records, list):
+        return False
+    return not any(r.get("main_snaps") for r in records if r.get("asset_prefix") != "person")
+
+
 def snap_rate(n: int, seconds: float) -> str:
     """How fast a command got through its snaps: ``"9347 snaps in 412 s (22.7
     a second)"``. The image commands print it as they finish, so a run that was
