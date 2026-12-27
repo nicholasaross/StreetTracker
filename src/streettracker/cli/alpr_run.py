@@ -369,7 +369,7 @@ def _mark_static_plates(
                 # Provenance stamp: which crop path produced this
                 # session's ALPR results. The control panel reads it
                 # to badge sessions as re-enriched (fullframe) vs
-                # needing a re-run -- see introspect.session_info.
+                # needing a re-run -- see control.local_sessions.session_info.
                 "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "crop_mode": crop_mode,
                 "ocr_conf": OCR_CONF_METHOD,

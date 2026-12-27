@@ -462,7 +462,7 @@ bullets(s, [
     "Retrain when corpus grows ≥15 % cars  OR  ≥3 new makes  OR  ≥5 k new crops since the model's training fingerprint",
     "Promote when any candidate run beats production make@1 by ≥0.5 pp",
     "Panel shows the raw evidence numbers, e.g. 'corpus is +18 % cars (4,859 vs 4,100 training) → RETRAIN'",
-    "Thresholds are configurable in introspect.py",
+    "Thresholds are configurable in recommend.py",
 ], Inches(6.6), Inches(4.72), Inches(6.2), Inches(2.05), size=Pt(12))
 
 # ---------------------------------------------------------------------------

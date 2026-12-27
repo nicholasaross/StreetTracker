@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from streettracker.common.fileio import require_json
-from streettracker.control.introspect import model_sidecar_path, production_model_path
+from streettracker.control.training import model_sidecar_path, production_model_path
 
 # A current-format UK plate (AB12CDE), with or without the space. Checked on
 # every string in the checkpoint's non-tensor contents and in the sidecar.

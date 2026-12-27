@@ -60,7 +60,7 @@ import aiohttp
 from streettracker.common.fileio import atomic_write_json
 from streettracker.common.recover import not_finalised_reason
 from streettracker.common.session_files import SessionFiles
-from streettracker.control import history, introspect, orin, prompts
+from streettracker.control import history, local_sessions, orin, prompts, recommend, training
 from streettracker.control.jobs import JobRunner, JobSpec
 
 logger = logging.getLogger(__name__)
@@ -489,13 +489,13 @@ def promote_model(
     ctx: PlaybookContext,
     run_name: str | None = None,
     *,
-    reader: Callable[[Path], introspect.ModelInfo | None] = introspect.model_info,
+    reader: Callable[[Path], training.ModelInfo | None] = training.model_info,
     now: datetime | None = None,
 ) -> StepResult:
     """Promote a training run's ``best.pt`` to the production model: back the
     current model up, copy the candidate in, and write the metadata sidecar +
     corpus fingerprint. Blocking (file IO) — call via ``asyncio.to_thread``."""
-    runs = introspect.training_runs(ctx.runs_dir)
+    runs = training.training_runs(ctx.runs_dir)
     if run_name:
         run = next((r for r in runs if r.name == run_name), None)
         if run is None:
@@ -505,7 +505,7 @@ def promote_model(
         # (head-to-head win, or a same-crop val gain) -- never a model whose
         # score isn't comparable with production's. A named run stays the
         # operator's explicit, confirm-gated call.
-        run, why = introspect.promote_candidate(reader(ctx.model_path), runs)
+        run, why = recommend.promote_candidate(reader(ctx.model_path), runs)
         if run is None:
             return StepResult(False, f"nothing to promote: {why}")
     cand = Path(run.path) / "best.pt"
@@ -550,7 +550,7 @@ def promote_model(
             else None
         ),
     }
-    atomic_write_json(introspect.model_sidecar_path(model_path), sidecar)
+    atomic_write_json(training.model_sidecar_path(model_path), sidecar)
     acc = f"{meta.val_make_top1:.3f}" if meta.val_make_top1 is not None else "?"
     msg = f"Promoted {run.name} (make@1 {acc}) -> {model_path.name}"
     if backup_name:
@@ -558,7 +558,7 @@ def promote_model(
     return StepResult(True, msg)
 
 
-def _run_corpus(run: introspect.TrainingRunInfo, runs_dir: Path) -> introspect.CorpusInfo | None:
+def _run_corpus(run: training.TrainingRunInfo, runs_dir: Path) -> training.CorpusInfo | None:
     """The corpus ``run`` trained on (its history.json names it), else the
     newest corpus for runs from before the trainer recorded one. Recording
     the newest unconditionally wrote the wrong corpus on 2026-10-01: a
@@ -567,10 +567,10 @@ def _run_corpus(run: introspect.TrainingRunInfo, runs_dir: Path) -> introspect.C
     if run.corpus:
         recorded = Path(run.corpus.replace("\\", "/"))  # recorded on Windows
         for d in (recorded, runs_dir / recorded.name):
-            info = introspect.corpus_info(d)
+            info = training.corpus_info(d)
             if info is not None:
                 return info
-    return introspect.latest_corpus(runs_dir)
+    return training.latest_corpus(runs_dir)
 
 
 def promote_steps(ctx: PlaybookContext, run_name: str | None = None) -> list[Step]:
@@ -636,7 +636,7 @@ def reinfer_steps(ctx: PlaybookContext) -> list[Step]:
     """Re-run the make/model classifier on every local session, then refresh the
     showcase so it reflects the new predictions. One GPU job per session
     (sequential), so this is a long, background-style playbook."""
-    sessions = introspect.discover_session_dirs(ctx.output_root)
+    sessions = local_sessions.discover_session_dirs(ctx.output_root)
     steps: list[Step] = [
         Step(f"Make/model: {d.name}", job=JobSpec("makemodel", [str(d)])) for d in sessions
     ]
@@ -663,7 +663,7 @@ def sessions_needing_guard(output_root: Path) -> list[tuple[Path, list[str]]]:
 
     rule = guard_rule()
     out: list[tuple[Path, list[str]]] = []
-    for d in introspect.discover_session_dirs(output_root):
+    for d in local_sessions.discover_session_dirs(output_root):
         files = SessionFiles(d)
         paths = {
             "makemodel": files.makemodel_by_track,
@@ -673,7 +673,7 @@ def sessions_needing_guard(output_root: Path) -> list[tuple[Path, list[str]]]:
         commands = [
             tag
             for tag in GUARDED_COMMANDS
-            if paths[tag].is_file() and introspect.guard_stamp(paths[tag]) != rule
+            if paths[tag].is_file() and local_sessions.guard_stamp(paths[tag]) != rule
         ]
         if commands:
             out.append((d, commands))
@@ -721,7 +721,7 @@ def sessions_with_alpr(output_root: Path) -> list[Path]:
     and a failed step skips every session after it."""
     return [
         d
-        for d in introspect.discover_session_dirs(output_root)
+        for d in local_sessions.discover_session_dirs(output_root)
         if SessionFiles(d).alpr.is_file() and not_finalised_reason(d) is None
     ]
 
@@ -747,7 +747,7 @@ def sessions_needing_rescore(output_root: Path) -> list[Path]:
     return [
         d
         for d in sessions_with_alpr(output_root)
-        if introspect.alpr_stamp(d, "ocr_conf") != OCR_CONF_METHOD
+        if local_sessions.alpr_stamp(d, "ocr_conf") != OCR_CONF_METHOD
     ]
 
 
@@ -782,7 +782,7 @@ def sessions_rescored(output_root: Path) -> list[Path]:
     return [
         d
         for d in sessions_with_alpr(output_root)
-        if introspect.alpr_stamp(d, "ocr_conf") == OCR_CONF_METHOD
+        if local_sessions.alpr_stamp(d, "ocr_conf") == OCR_CONF_METHOD
     ]
 
 
