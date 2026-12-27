@@ -32,8 +32,10 @@ and append the dated account (numbers, method, what it replaced) to the matching
 
 ### Live on the Orin
 
-- **Code `2967dbc`**, pulled 2026-12-27 and started by a panel roll at 08:48 GMT. Rollback:
-  `git checkout f888e37` + restart. JetPack 6, Python 3.10.
+- **Code `3e00bbd`**, started by a panel roll at 10:35 GMT on 2026-12-27 with five updated network packages
+  ([detail](docs/history/project.md#security-updates-of-five-network-packages-the-big-ones-wait-2026-12-27)).
+  The tracker's own code is still that of `2967dbc`. Rollback: `git checkout f888e37` + restart (the packages
+  suit both). JetPack 6, Python 3.10.
 - **`session_20261110_171836`** is the first session recorded with the summary-page stall fix
   (see [Device runtime notes](#device-runtime-notes-orin-nano-8gb-super)). The fix is confirmed
   on it (2026-11-13): tracks ending at a rebuild are at chance level, 29 against 21 expected.
@@ -42,8 +44,8 @@ and append the dated account (numbers, method, what it replaced) to the matching
   end-of-session JSON). Its roll on 2026-11-14 was the first shutdown on that code and went as
   designed: `_hourly.json`, `_meta.json` and `_data.json` landed in that order, with every one of
   its 1,276 finalised tracks in `_data.json`.
-- **The live session is `session_20261227_084838`**, the first in which a track that is out of sight
-  asks for no 4K snaps, and every snap of a kept track is in its record (see
+- **The live session is `session_20261227_103537`.** `session_20261227_084838`, two hours long, is the first in
+  which a track that is out of sight asks for no 4K snaps, and every snap of a kept track is in its record (see
   [Device runtime notes](#device-runtime-notes-orin-nano-8gb-super)). `session_20261226_194635` is the
   first in which no 4K snap can be written over by a later one (see [People side](#people-side)). Every
   session before that one has been pulled and enriched. `session_20261226_110944` is the first without
@@ -702,7 +704,8 @@ The panel's **roll** playbook does the restart and pulls the closed session. Aft
 - **Don't run a bare `uv sync` on the Orin** without checking the Jetson wheel index first (see
   [Compatibility rules](#compatibility-rules)). If `.venv` was rebuilt, the system-TensorRT
   symlinks are gone and the service restart-loops on `No module named 'tensorrt'`: run
-  `scripts/setup_orin.sh --symlinks-only`, then restart.
+  `scripts/setup_orin.sh --symlinks-only`, then restart. Single packages go on by name
+  ([how](docs/deployment.md#updating-single-packages-on-the-orin)).
 - **Back up `configs/camera.json` on the device** (`camera.json.bak.<UTC timestamp>`) before
   changing it. It holds the camera credentials, the traced polygon and the tuned snap gate, and
   it is not in the repo.

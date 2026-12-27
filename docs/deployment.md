@@ -153,6 +153,27 @@ No sudo/apt/network needed — `--symlinks-only` runs the symlink step in
 isolation. Hit this on 2026-05-25 during the 3.10 → 3.11 → 3.10 pin
 churn, hence the dedicated flag.
 
+### Updating single packages on the Orin
+
+Install them by name, at the lock's versions, and never with a bare `uv sync`
+([why](../CLAUDE.md#compatibility-rules)). As done for aiohttp and four others on 2026-12-27:
+
+1. On the PC, move the lock on and merge it. `uv export --frozen --no-emit-project --all-extras` then lists every
+   package with its checksums. Copy the blocks of the packages to install into a file, `packages.txt`, and copy that
+   to the Orin.
+2. On the Orin, keep a list of what is installed, for the way back:
+   `uv pip freeze --python .venv/bin/python > ~/packages_before.txt`.
+3. Try the new versions beside the running tracker, from a folder of their own:
+   `uv pip install --target ~/trial --python .venv/bin/python --no-deps --require-hashes -r packages.txt`. With
+   `PYTHONPATH=~/trial`, load the tracker and run what uses the packages. For aiohttp that is a picture from the camera
+   (`device/snapshotter.py`) and the page (`device/dashboard.py`).
+4. `git pull`, then `uv pip install --python .venv/bin/python --no-deps --require-hashes -r packages.txt`, first with
+   `--dry-run`. `uv pip check --python .venv/bin/python` says whether everything still fits together. The running
+   tracker keeps its old files open and isn't disturbed.
+5. Roll from the panel. The page then names the aiohttp in use: `curl -sI http://orin:8080/`.
+
+To go back, install the versions in `~/packages_before.txt` by name in the same way, and restart.
+
 ### Per-deploy files
 
 ```bash
