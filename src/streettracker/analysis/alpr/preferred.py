@@ -20,6 +20,8 @@ from streettracker.analysis.alpr.base import (
 if TYPE_CHECKING:
     import numpy as np
 
+    from streettracker.analysis.alpr.fullframe import Box
+
 
 def _gpu_first_providers() -> list[str]:
     """ONNX execution providers, CUDA-first, with TensorRT excluded.
@@ -64,11 +66,12 @@ class OpenImageModelsDetector:
         image: np.ndarray,
         *,
         bbox_hint: tuple[int, int, int, int] | None = None,
+        vehicles: list[Box] | None = None,
     ) -> PlateDetection | None:
-        # Accept ``bbox_hint`` for protocol compliance with the
-        # PreCrop-aware Detector interface; this detector ignores it
-        # (the wrapper consults it).
-        del bbox_hint
+        # Accept both for protocol compliance with the crop-aware
+        # Detector interface; this detector ignores them (the
+        # wrappers consult them).
+        del bbox_hint, vehicles
         detections = self._detector.predict(image)
         if not detections:
             return None

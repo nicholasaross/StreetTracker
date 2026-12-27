@@ -38,17 +38,15 @@ from pathlib import Path
 
 from rapidfuzz import fuzz
 
-from streettracker.analysis.alpr.fullframe import (
-    DEFAULT_MIN_VEHICLE_H_PX,
-    DEFAULT_VEHICLE_IMGSZ,
-)
+from streettracker.analysis.alpr.fullframe import DEFAULT_MIN_VEHICLE_H_PX
 from streettracker.analysis.snap_assets import load_bbox_index, resolve_bbox_hint
+from streettracker.analysis.vehicle_locator import DEFAULT_VEHICLE_IMGSZ
 from streettracker.common.geometry import point_in_polygon
 
 _NAME_RE = re.compile(
     r"^(?P<car>.+)_(?P<session>session_\d{8}_\d{6})_(?P<tid>\d+)_(?P<n>\d+)\.jpg$"
 )
-_VEHICLE_CLASSES = [2, 5, 7]  # car, bus, truck (fullframe.py's set)
+_VEHICLE_CLASSES = [2, 5, 7]  # car, bus, truck (alpr-run's own set at the time)
 
 
 def _crop_box(hint, pad_frac, w, h):

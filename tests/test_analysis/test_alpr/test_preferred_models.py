@@ -169,11 +169,14 @@ def test_detector_returns_none_when_nothing_is_found(oim: type[_FakeLicensePlate
     assert detector.detect(_IMAGE) is None
 
 
-def test_detector_accepts_and_ignores_a_bbox_hint(oim: type[_FakeLicensePlateDetector]) -> None:
-    # The crop-targeting wrappers use the hint; this detector must take the
-    # argument (the Detector protocol) and search the whole image it is given.
+def test_detector_accepts_and_ignores_what_the_wrappers_use(
+    oim: type[_FakeLicensePlateDetector],
+) -> None:
+    # The crop-targeting wrappers use the hint and the vehicles; this detector
+    # must take both (the Detector protocol) and search the whole image it is
+    # given.
     detector, library = _detector(oim, [_hit(0.8, (1, 2, 3, 4))])
-    found = detector.detect(_IMAGE, bbox_hint=(0, 0, 10, 10))
+    found = detector.detect(_IMAGE, bbox_hint=(0, 0, 10, 10), vehicles=[(0.0, 0.0, 9.0, 9.0)])
     assert found is not None and found.bbox == (1, 2, 3, 4)
     assert library.seen[0] is _IMAGE
 

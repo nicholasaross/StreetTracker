@@ -36,9 +36,10 @@ dropped), which isn't UK-shaped, so it still doesn't pass the gate.
 
 This script measures it on one enriched session:
 
-1. from the cached ``_vehicle_boxes.json`` (the same YOLOv8m@1920 conf 0.2
-   the crop path runs, plus motorcycles), pick the snaps that had no plate
-   detection, have a hint, and have a bottom-only candidate to retry;
+1. from the cached ``_vehicle_boxes.json`` (since 2026-12-27 the crop path's
+   own boxes; before that it ran the same YOLOv8m@1920 conf 0.2 without
+   motorcycles), pick the snaps that had no plate detection, have a hint,
+   and have a bottom-only candidate to retry;
 2. re-run the real preferred pipeline (``alpr-run`` defaults: fullframe
    crop, yolo-v9-t-640 plates, ghost mask, motion-window hint) on them with
    the current code;
@@ -83,6 +84,7 @@ from streettracker.analysis.snap_assets import (
     load_done_bbox_index,
     resolve_bbox_hint_window,
 )
+from streettracker.analysis.vehicle_locator import VehicleBoxCache
 from streettracker.common.geometry import iou
 
 SNAP_W, SNAP_H = 4512, 2512
@@ -230,6 +232,7 @@ def main() -> None:
             road_polygon_frac=poly,
         ),
         recognizer=FastPlateOcrRecognizer(),
+        find_vehicles=VehicleBoxCache(sd).boxes,
     )
     crop_dir = Path(".claude/onroad_check_crops") / label
     variant = list(prod)

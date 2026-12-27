@@ -28,10 +28,11 @@ a track that is only passing it, and nor is a box hidden behind one
 read from every snap's boxes, so it is only fully known once the whole
 session has been through the detector: see :meth:`SnapVehicleLocator.settle`.
 
-Full-frame vehicle detection is the expensive step (YOLOv8m @1920, ~0.1 s
-per 4K snap), so boxes are cached per session in
-``<session>_vehicle_boxes.json`` and shared by the corpus builder and all
-three inference commands.
+Full-frame vehicle detection is the expensive step (YOLOv8m @1920, ~55 ms
+per 4K snap), so it is done once per snap, by whichever command needs it
+first: ``alpr-run``, in the enrich playbook. :class:`VehicleBoxCache` keeps
+the boxes in ``<session>_vehicle_boxes.json`` for the others: the
+classifiers' commands and the corpus builder.
 """
 
 from __future__ import annotations
@@ -46,7 +47,6 @@ from typing import TYPE_CHECKING, Any
 from streettracker.analysis.alpr.base import parse_snap_filename
 from streettracker.analysis.alpr.fullframe import (
     DEFAULT_MIN_VEHICLE_H_PX,
-    DEFAULT_VEHICLE_IMGSZ,
     rank_vehicle_candidates,
 )
 from streettracker.analysis.snap_assets import (
@@ -76,12 +76,14 @@ IntBox = tuple[int, int, int, int]
 
 CROP_MODES = ("hint", "plate", "fullframe")
 
-# COCO car, motorcycle, bus, truck. Motorcycle is included (unlike the
-# ALPR fullframe path) because the make corpus carries motorbike makes
+# COCO car, motorcycle, bus, truck. The make corpus carries motorbike makes
 # (KAWASAKI / YAMAHA / TRIUMPH / PIAGGIO) whose plates sit on a bike box.
 VEHICLE_BOX_CLASSES = (2, 3, 5, 7)
 VEHICLE_BOX_CONF = 0.2
 DEFAULT_VEHICLE_MODEL = "yolov8m.pt"
+# 4512-wide snaps at 1920 keep even far-zone cars (>=45 px) comfortably
+# detectable.
+DEFAULT_VEHICLE_IMGSZ = 1920
 _CACHE_FLUSH_EVERY = 500
 
 # Same-length OCR variants of one plate score >= 85 (one char off on 7).

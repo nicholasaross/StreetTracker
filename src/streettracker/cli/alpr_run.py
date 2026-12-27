@@ -8,7 +8,8 @@
 
 Writes ``<session>_alpr.json`` and ``<session>_alpr_by_track.json`` into
 ``session_dir``. Plate crops land under
-``session_dir/alpr_crops/preferred/``.
+``session_dir/alpr_crops/preferred/``, and the vehicles found in each snap in
+``<session>_vehicle_boxes.json``, where the classifiers look for them.
 
 Ported from NanoTracker's ``alpr/cli/run.py``.
 """
@@ -39,6 +40,7 @@ from streettracker.analysis.snap_assets import (
     snap_rate,
     took_no_vehicle_snaps,
 )
+from streettracker.analysis.vehicle_locator import DEFAULT_VEHICLE_MODEL, VehicleBoxCache
 from streettracker.common.fileio import require_json
 from streettracker.common.records import (
     BestRead,
@@ -118,7 +120,8 @@ def _build_parser() -> argparse.ArgumentParser:
             "Ultralytics YOLO model used for the vehicle stage. Defaults "
             "to yolov8m for --crop-mode fullframe (full-frame detection "
             "needs the accuracy) and yolov8n for the legacy hint path. "
-            "Auto-downloads on first use."
+            "Auto-downloads on first use. With fullframe, a snap that an "
+            "earlier command searched with the same model isn't searched again."
         ),
     )
     ap.add_argument(
@@ -232,7 +235,9 @@ def main(argv: list[str] | None = None) -> int:
         snaps = snaps[: args.limit]
     print(f"[alpr] {len(snaps)} vehicle snaps")
 
-    runner = _build_pipeline(args) if snaps else None  # the models take seconds to load
+    vehicles = _vehicles_in_snaps(args)
+    # The models take seconds to load.
+    runner = _build_pipeline(args, vehicles) if snaps else None
     boxes = _load_car_boxes(session_dir, pre_crop=args.pre_crop)
     ghost_rects, ghost_src = _load_ghost_mask(args.ghost_mask)
     if ghost_rects:
@@ -245,6 +250,7 @@ def main(argv: list[str] | None = None) -> int:
             snaps,
             boxes,
             session_dir / "alpr_crops" / runner.name,
+            vehicles,
             lookahead=args.hint_lookahead,
             ghost_rects=ghost_rects,
             ghost_source_size=ghost_src,
@@ -318,13 +324,15 @@ def _read_plates(
     snaps: list[_Snap],
     boxes: _CarBoxes,
     crop_dir: Path,
+    vehicles: VehicleBoxCache | None,
     *,
     lookahead: int,
     ghost_rects: list[_Box],
     ghost_source_size: tuple[int, int] | None,
 ) -> list[PlateReadRow]:
     """Every snap's result, as the row it becomes in ``_alpr.json``. The panel
-    reads its progress from the ``N/total done`` lines."""
+    reads its progress from the ``N/total done`` lines. The ``vehicles`` that
+    the runner found on the way are saved."""
     print(f"[alpr] running pipeline: {runner.name}")
     reads: list[PlateReadRow] = []
     start = time.perf_counter()
@@ -352,6 +360,12 @@ def _read_plates(
         elif result.error:
             print(f"  [{runner.name}] {image_path.name}: ERROR {result.error}")
     print(f"[alpr] {runner.name}: {snap_rate(len(snaps), time.perf_counter() - start)}")
+    if vehicles is not None:
+        vehicles.save()
+        print(
+            f"[alpr] vehicles: looked for in {vehicles.n_detected} snaps, known from an "
+            f"earlier command in {vehicles.n_hits}"
+        )
     return reads
 
 
@@ -506,7 +520,15 @@ def _load_road_polygon(path: Path | None) -> list[tuple[float, float]] | None:
     return load_road_polygon(path, log_prefix="[alpr]")
 
 
-def _build_pipeline(args: argparse.Namespace) -> PipelineRunner:
+def _vehicles_in_snaps(args: argparse.Namespace) -> VehicleBoxCache | None:
+    """What finds the vehicles in a snap for the fullframe crop, and keeps them
+    for the classifiers. The hint crop has its own way of finding one."""
+    if args.crop_mode != "fullframe":
+        return None
+    return VehicleBoxCache(args.session_dir, model=args.vehicle_model or DEFAULT_VEHICLE_MODEL)
+
+
+def _build_pipeline(args: argparse.Namespace, vehicles: VehicleBoxCache | None) -> PipelineRunner:
     """The plate detector and the OCR, aimed at each snap the way the flags say."""
     poly_frac = _load_road_polygon(args.road_polygon) if args.crop_mode == "fullframe" else None
 
@@ -519,11 +541,7 @@ def _build_pipeline(args: argparse.Namespace) -> PipelineRunner:
     if args.crop_mode == "fullframe":
         from streettracker.analysis.alpr.fullframe import TrajectoryCropDetector
 
-        detector = TrajectoryCropDetector(
-            plate_detector=detector,
-            vehicle_model=args.vehicle_model or "yolov8m.pt",
-            road_polygon_frac=poly_frac,
-        )
+        detector = TrajectoryCropDetector(plate_detector=detector, road_polygon_frac=poly_frac)
     elif args.pre_crop:
         from streettracker.analysis.alpr.precrop import PreCropDetector
 
@@ -539,6 +557,7 @@ def _build_pipeline(args: argparse.Namespace) -> PipelineRunner:
         detector=detector,
         recognizer=FastPlateOcrRecognizer(args.ocr_model),
         plate_pad_frac=args.plate_pad_frac,
+        find_vehicles=vehicles.boxes if vehicles is not None else None,
     )
 
 

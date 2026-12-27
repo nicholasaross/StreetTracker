@@ -169,8 +169,9 @@ def crop_path(
     window, ``"bottom_retry"`` the tall-vehicle retry (recorded on the read)
     and ``"unmatched"`` anything else, including the whole-image fallback.
 
-    The answer is close, not exact: the cached boxes include motorcycles and
-    were detected without the ghost mask, where ``alpr-run`` had neither.
+    For a session read since 2026-12-27 the boxes are the ones ``alpr-run``
+    used. For an older one the answer is close, not exact: ``alpr-run`` looked
+    for the vehicles itself, in the masked picture and without motorcycles.
     """
     boxes: list[Box] = [(float(b[0]), float(b[1]), float(b[2]), float(b[3])) for b in vehicle_boxes]
     if bottom_retry:
