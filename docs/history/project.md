@@ -1383,9 +1383,9 @@ NumPy 2.5 needs 3.12. On the Orin the move takes JetPack 7, which has no PyTorch
 
 ## The longest functions split (2026-12-27)
 
-Item 12 of the December review. Twenty-one functions were over 100 lines or over the complexity limit of 15, and
-`web/stats.py` and `control/introspect.py` each covered several subjects. The functions are now steps with names, and
-the two modules are split by subject. Nothing they do has changed, but for the two details below.
+Item 12 of the December review. Twenty-one functions were over 100 lines and ten over the complexity limit of 15, 23 in
+all, and `web/stats.py` and `control/introspect.py` each covered several subjects. All but two of the functions are now
+steps with names, and the two modules are split by subject. Nothing they do has changed, but for the two details below.
 
 | | Before | After |
 | --- | --- | --- |
