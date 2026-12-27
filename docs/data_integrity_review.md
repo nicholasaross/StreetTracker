@@ -409,7 +409,10 @@ Coverage gaps (R8) and misattribution (R2) push the same way.
   `dvsa-label` never deletes labels.
 - **The vehicle-box cache is keyed by snap filename only**
   (`analysis/vehicle_locator.py:209`). Boxes detected on a zero-filled snap
-  survive after `pull --skip-existing` re-fetches the real image.
+  survive after `pull --skip-existing` re-fetches the real image. *(Closed
+  2026-12-27: `read_image` refuses every snap that `pull` would fetch again,
+  so nothing is saved for one. Of the 550,462 vehicle snaps on the PC, three
+  are damaged: the empty files of the October power cut.)*
 - **`dvsa-apply` never clears stale labels.** It writes make/model onto tracks
   (`analysis/dvsa_apply.py:105`) but never clears a track that lost its label.
 - **`recolor` rewrites the raw `color` field in place.** That field then no
@@ -798,7 +801,9 @@ highest-confidence read (now meaningful), not "most-supported string".
     won, and every fallback (hint crop, bottom retry, unmatched). `alpr-run`
     doesn't record the crop path, so it is worked out again from the cached
     vehicle boxes with the `TrajectoryCropDetector` ranking; close, not exact
-    (the cache includes motorcycles and has no ghost mask).
+    (the cache includes motorcycles and has no ghost mask; since 2026-12-27
+    `alpr-run` goes by those same boxes, so it is exact for what is read from
+    then on).
   - *Allocation:* square-root shares per direction-and-light domain with a
     floor of ten, then square-root allocation inside each domain with a floor
     of three, so every rate the report quotes has items behind it. Each
@@ -1114,7 +1119,7 @@ E3.4, not a double count. Gaps and round trips use unix time, so they are
 unaffected.
 
 - The `/stats` make chart counts only plates with current `track_ids`.
-- Key the vehicle-box cache by (name, size, mtime).
+- Key the vehicle-box cache by (name, size, mtime). *(Not needed any more, see R13.)*
 - `dvsa-apply` clears before it writes.
 - Derived files carry an input fingerprint (inputs' size/mtime, `crop_mode`,
   model hash, `ocr_conf_version`). The panel badges stale ones.

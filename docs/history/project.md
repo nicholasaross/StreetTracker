@@ -760,7 +760,8 @@ did. Of the 549,700 vehicle snaps that have been through `alpr-run` three can't 
 them empty files, so no saved result changes.
 
 **Left.** `alpr-run` and `classify` still search every snap for vehicles separately (item 14 of
-the review, not approved).
+the review). Done two days later:
+[One search for the vehicles in each snap](#one-search-for-the-vehicles-in-each-snap-2026-12-27).
 
 ## Small fixes from the December review (2026-12-25)
 
@@ -1561,3 +1562,70 @@ on all sessions (but for the renamed figure), the panel's pages, the snap planne
 live session replayed on recorded traffic. One read had a probability of 0.9611 in one run and 0.961 in the other. It
 lies on the edge between the two, and the same code gives both. Of 68 faults planted in the new code, the tests missed
 26 at first. They now miss four: one that mypy refuses, and three that change nothing.
+
+## One search for the vehicles in each snap (2026-12-27)
+
+An enrich searched every 4K snap for vehicles twice: `alpr-run` did it for itself and kept nothing, and `classify`
+did it again. Item 14 of the December review, the last one.
+
+**What there is now.** `alpr-run` takes the vehicles from `_vehicle_boxes.json`, the classifiers' file, and adds
+those of every snap that isn't in it yet. In an enrich it does the one search. `classify` then finds every snap's
+vehicles known, so it doesn't load the detector, doesn't open the third of the snaps that have no car to crop, and
+never looks at a snap twice. Reading a session's plates again needs no search either. `alpr-run` says at the end how
+many snaps it searched. Delete the file to have a session searched again.
+
+**What it saves: 6 of every 25 minutes.** The 8,083 vehicle snaps of `session_20261221_162917`, timed as on 25
+December (a copy of the session, the panel's priorities, every snap read from the disk):
+
+| Step | 25 December | Now |
+| --- | --- | --- |
+| `alpr-run` | 12.9 min | 12.8 min |
+| `classify` | 10.5 min | 4.3 min |
+| the other steps (not timed again) | 1.1 min | 1.1 min |
+| **the whole enrich** | **24.5 min** | **18.2 min** |
+
+`alpr-run` reads 10.7 snaps a second (10.6 before) and `classify` 32.9 (13.1 before).
+
+**What changes in the plate reads.** The two searches weren't quite the same. The shared boxes come from the snap as
+it was taken, where `alpr-run` searched it with the parked car masked out. They include motorcycles, which `alpr-run`
+left out, and they are kept to a tenth of a pixel. The plate detector still sees only the masked snap.
+
+| | Before | After | Gained, lost |
+| --- | --- | --- | --- |
+| 1,987 random car tracks from 74 sessions: snaps with a sure read (UK-shaped, 0.80 or more), of 7,262 | 2,457 | 2,466 | +35 −26 |
+| the same tracks: best read sure | 1,053 | 1,052 | +9 −10 |
+| the same tracks: best read sure, and another snap agrees | 749 | 748 | +10 −11 |
+| Three whole sessions, 18,863 snaps: tracks whose plate passes the gate | 441 | 446 | +12 −7 |
+| All 1,766 motorcycle tracks with 4K snaps: best read sure | 69 | 64 | +2 −7 |
+
+- **Cars: no gain and no loss.** The differences go both ways, as often as chance would have it. They come from plate
+  crops that are a pixel or so apart: one pixel can take the reader's confidence from 0.90 to 0.67, or back.
+- **Motorcycles: fewer wrong plates.** On a motorcycle's track, the nearest car used to be searched for the plate. Now
+  the motorcycle is. A plate is found on 1,220 of their 5,720 snaps, where it was 849. The pictures of the nine
+  tracks in the table show that each of those sure plates belonged to another vehicle.
+- **The audit set** (E1.2; 399 tracks). The best read is the plate that the person read on 71 of 85 tracks, before and
+  after. Five fewer are sure (315, now 310) and none more. The set was drawn from reads that the old way had made, so
+  a shift can only take some away. The random tracks above don't have that slant.
+- **Make, body type and colour.** Their crops come from the same boxes as before, so they change only where the plate
+  read on a snap did: on 104 of the 18,863 snaps of the three whole sessions. Of their 5,223 tracks, one has another
+  make now, four have another body type and one has another colour.
+
+No saved result changes until a session is read again, and none has to be.
+
+**How it was checked.** The boxes saved for a session were those of a fresh search on each of 10,080 snaps from 66
+sessions, so it makes no difference whether `alpr-run` or a classifier did the search. For the random tracks, the
+motorcycles and the audit set, the old and the new boxes went through the same plate detector and reader in one run,
+so nothing but the boxes could cause a difference. `alpr-run` and `classify` themselves then went over the three whole
+sessions, and their files were compared with the saved ones. One of the three was searched afresh: the boxes were the
+same on all of its 8,083 snaps. Every snap with the same crop as before got the same three answers. The tests noticed
+all 22 faults planted in the new code.
+
+**A gap closed on the way.** The vehicles found in a snap are saved under its name. So those found in a picture that a
+broken pull left half empty would have outlived the next pull, which fetches the whole one, and now the plate reads
+would have gone by them too. `read_image` therefore refuses every JPEG without its end marker, which is how `pull`
+knows what to fetch again. Nothing on the PC is affected: its 550,462 vehicle snaps and 459,633 plate crops are whole,
+but for the three empty files that the October power cut left.
+
+**Not worth building.** On 8 % of all car tracks the only sure plate was that of a car parked or stopped in view. With
+such plates left out, 8 of 330 of these tracks got a sure read of their own. The others' plates can't be read anyway,
+so it would add a read to about 0.2 % of the cars.

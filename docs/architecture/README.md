@@ -20,6 +20,7 @@ are newer. When a component changes, update it and that list.
 | version 9, 2026-12-26 | `WEB-2`: the gallery draws its cards as it is scrolled, and a refresh reads only the sessions that changed (PR #187). The code version at the top |
 | version 10, 2026-12-27 | `RT-5`, `RT-7`, `RT-8`: only a track in view asks for stills, and it closes once its last one has landed (PR #189). `HW-4`: the repo creates the PC's two scheduled tasks (PR #190). `HW-2` and the top of the page: the code version |
 | version 11, 2026-12-27 | The software table: aiohttp 3.14.5 (PR #192). `HW-2` and the top of the page: the code version |
+| version 12, not published yet | `EN`, `EN-2`, `EN-8`, the list of files and the metrics: each still is searched for vehicles once, and an enrich is shorter. `EN-10`, `WEB-2`: files that have moved (PR #194) |
 
 ## Files
 

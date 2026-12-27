@@ -302,7 +302,7 @@ dialog::backdrop { background: rgba(5,7,10,.66); }
     <p class="sub">One camera on a residential street, a Jetson Orin Nano that detects and tracks everything passing, and a Windows dev box that reads plates, looks them up with the DVSA, trains UK make, colour and body-type classifiers, and serves two local websites. Every component below has a plate-style ID you can quote, and each one opens a pop-up with its metrics, files and photos.</p>
     <div class="meta">
       <span><b>As of</b> 2026-10-26</span>
-      <span><b>Updated since</b> HW-2, HW-3, HW-4, RT-1, RT-2, RT-3, RT-5, RT-7, RT-8, EN, EN-6, EN-8, ST-2, ST-4, WEB-2, WEB-3, WEB-4, EXT-1 (last 2026-12-27)</span>
+      <span><b>Updated since</b> HW-2, HW-3, HW-4, RT-1, RT-2, RT-3, RT-5, RT-7, RT-8, EN, EN-2, EN-6, EN-8, ST-2, ST-4, WEB-2, WEB-3, WEB-4, EXT-1 (last 2026-12-27)</span>
       <span><b>Data</b> 2026-05-24 → 2026-10-04 (figures from 5 Oct)</span>
       <span><b>Code</b> main @ 3e00bbd · Orin @ 3e00bbd (2026-12-27)</span>
       <span><b>Repo</b> nicholasaross/StreetTracker</span>
@@ -752,7 +752,7 @@ const N = {
 'rt-detect': { pid: 'RT-2', kind: 'Runtime · detection', title: 'YOLOv8m on TensorRT',
   lead: 'Ultralytics loads the on-device engine and runs detection with integrated tracking each frame.',
   specs: sp([['Model', 'YOLOv8m (COCO), FP16 TensorRT engine, input 640'], ['Classes live', 'person, bicycle, car, motorcycle, bus, truck, dog <code>[0,1,2,3,5,7,16]</code>'], ['Export', '<code>export-engine</code>: .pt → ONNX (onnxslim) → .engine, validated with onnxruntime'], ['Latency', 'with tracking, 31 ms a frame since 26 Dec · 59 ms with motion compensation · 97.9 ms with the clocks free (1 Oct session)'], ['Live session on 5 Oct', '636 cars · 607 persons · 76 bicycles · 34 dogs · 21 motorcycles · 17 trucks · 1 bus']]),
-  html: '<p>Engines aren\'t portable across GPU architectures; the config validator fails fast with a JSON-path error if <code>engine_path</code> is missing. The same YOLOv8m runs offline at 1920 px as the vehicle locator (<span class="pid">EN-8</span>).</p>',
+  html: '<p>Engines aren\'t portable across GPU architectures; the config validator fails fast with a JSON-path error if <code>engine_path</code> is missing. Offline, the same YOLOv8m finds the vehicles in each 4K still, at 1920 px (<span class="pid">EN-2</span>).</p>',
   files: ['src/streettracker/inference/ultralytics_runner.py', 'src/streettracker/cli/export_engine.py', 'yolov8m.engine'], rel: ['rt-track', 'en-cnn', 'hw-orin'] },
 'rt-track': { pid: 'RT-3', kind: 'Runtime · tracking', title: 'BotSORT + class voting',
   lead: 'Ultralytics\' BotSORT links detections into tracks; StreetTracker votes on each track\'s class by summed confidence.',
@@ -799,7 +799,7 @@ const N = {
 
 /* ---------------- enrichment ---------------- */
 'en-overview': { pid: 'EN', kind: 'Enrichment', title: 'Enrichment playbooks', lead: 'The per-session chain run by the control panel.',
-  html: '<p><b>enrich</b>: alpr-run → dvsa-label → dvsa-apply → vehicles → classify → people; about 25 min for 8,083 stills (25 Dec). <b>platecheck</b> (5 Oct): alpr-colour on every session, then dvsa-label → dvsa-apply → vehicles each, then a showcase refresh: 197 steps in 24 min. <b>rescore</b>: 185 steps in 108 min.</p>',
+  html: '<p><b>enrich</b>: alpr-run → dvsa-label → dvsa-apply → vehicles → classify → people; about 18 min for 8,083 stills (27 Dec). <b>platecheck</b> (5 Oct): alpr-colour on every session, then dvsa-label → dvsa-apply → vehicles each, then a showcase refresh: 197 steps in 24 min. <b>rescore</b>: 185 steps in 108 min.</p>',
   rel: ['en-pull', 'en-alpr', 'en-rescore', 'en-colour', 'en-gate', 'en-dvsa', 'en-vehicles', 'en-cnn', 'en-people', 'en-classify'] },
 'en-pull': { pid: 'EN-1', kind: 'Enrichment · transfer', title: 'pull',
   lead: 'Copies a session from the Orin to the dev box over SSH/scp.',
@@ -809,9 +809,9 @@ const N = {
 'en-alpr': { pid: 'EN-2', kind: 'Enrichment · plates', title: 'alpr-run',
   imgs: [[A + 'track_snaps.jpg', 'The 4K stills alpr-run reads. Plates pixelated.']],
   lead: 'Finds and reads the tracked car\'s plate in each 4K still, using the full frame matched against the car\'s trajectory instead of the stale fire-time box.',
-  specs: sp([['Crop mode', '<code>fullframe</code> (default since 2026-07-28): trajectory-matched'], ['Detector', 'open-image-models <code>yolo-v9-t-640-license-plate-end2end</code>'], ['OCR', 'fast-plate-ocr <code>global-plates-mobile-vit-v2-model</code>'], ['Runtime', 'ONNX Runtime CUDA EP (onnxruntime-gpu 1.19.2)'], ['Masks', 'ghost mask zero-fills a parked car; static filter drops background plates'], ['Tall vehicles', 'bottom-centre retry when a van\'s box centre is off the road (<code>bottom_retry</code>, PR #134)'], ['Result', 'net per-car canonical read <b>68.3 %</b> (R→L 69.7, L→R 66.8), from ~45 %']]),
+  specs: sp([['Crop mode', '<code>fullframe</code> (default since 2026-07-28): trajectory-matched'], ['Vehicles', 'YOLOv8m @1920, once per still, kept in <code>_vehicle_boxes.json</code> for the classifiers (2026-12-27)'], ['Detector', 'open-image-models <code>yolo-v9-t-640-license-plate-end2end</code>'], ['OCR', 'fast-plate-ocr <code>global-plates-mobile-vit-v2-model</code>'], ['Runtime', 'ONNX Runtime CUDA EP (onnxruntime-gpu 1.19.2)'], ['Masks', 'ghost mask zero-fills a parked car; static filter drops background plates'], ['Tall vehicles', 'bottom-centre retry when a van\'s box centre is off the road (<code>bottom_retry</code>, PR #134)'], ['Result', 'net per-car canonical read <b>68.3 %</b> (R→L 69.7, L→R 66.8), from ~45 %']]),
   html: '<p>Output per still in <code>_alpr.json</code>, best read per track in <code>_alpr_by_track.json</code>, plate crops in <code>alpr_crops/</code>. Never run on the Orin: it is compute-bound with the live tracker.</p><p>Once Ultralytics is imported it replaces <code>cv2.imread</code> and <code>PIL.Image.open</code> for the whole process, and both raise on an empty file instead of returning nothing. Snaps are therefore read through <code>snap_assets.read_image</code> / <code>image_size</code>, and the CLI stops Ultralytics installing packages mid-job (PR #137).</p>',
-  files: ['src/streettracker/analysis/alpr/fullframe.py', 'src/streettracker/analysis/alpr/preferred.py', 'src/streettracker/analysis/alpr/staticfilter.py', 'src/streettracker/analysis/snap_assets.py', '.claude/ghost_mask.json'], rel: ['en-rescore', 'en-colour', 'dec-rlcap', 'rt-snap', 'dec-powercut'] },
+  files: ['src/streettracker/analysis/vehicle_locator.py', 'src/streettracker/analysis/alpr/fullframe.py', 'src/streettracker/analysis/alpr/preferred.py', 'src/streettracker/analysis/alpr/staticfilter.py', 'src/streettracker/analysis/snap_assets.py', '.claude/ghost_mask.json'], rel: ['en-rescore', 'en-colour', 'en-cnn', 'dec-rlcap', 'rt-snap', 'dec-powercut'] },
 'en-rescore': { pid: 'EN-3', kind: 'Enrichment · confidence', title: 'alpr-rescore (min-character confidence)',
   imgs: [[A + 'plate_masked.png', 'Track 2676\'s best plate crop, characters masked.']],
   lead: 'Recomputes each read\'s confidence as the probability of its weakest character, from the saved crops.',
@@ -841,7 +841,7 @@ const N = {
   files: ['src/streettracker/analysis/vehicles.py', 'src/streettracker/analysis/parked.py', 'src/streettracker/web/aggregate.py'], rel: ['web-showcase', 'en-classify', 'en-dvsa'] },
 'en-cnn': { pid: 'EN-8', kind: 'Enrichment · classifiers', title: 'classify: make · body type · colour',
   lead: 'Runs the three EfficientNet heads on every vehicle still, cropped to the car, and votes per track by confidence.',
-  specs: sp([['Command', '<code>classify</code>: one pass for all three heads, each still opened once (2026-12-25); <code>makemodel</code>, <code>bodytype</code> and <code>colour</code> run one head each and write the same files'], ['Crop', '<code>fullframe</code>, pad 0.1: the vehicle box holding the plate read, else the nearest on-road vehicle'], ['Stationary vehicles', 'a vehicle stopped in the road is not a passing car\'s crop, nor is a box a quarter or more hidden behind one (<code>analysis/stationary.py</code>, 2026-11-14); refused crops are listed in <code>_stationary_vehicles.json</code>'], ['Box cache', '<code>_vehicle_boxes.json</code>: YOLOv8m @1920, shared by all three heads'], ['Make', 'B6 @528 · 62 makes'], ['Colour', 'B0 @384 · 11 colours (replaces the HSV vote)'], ['Body', 'B0 @384 · 7 shapes'], ['Bad files', 'empty or corrupt stills skipped via <code>read_image</code> (PR #137)']]),
+  specs: sp([['Command', '<code>classify</code>: one pass for all three heads, each still opened once (2026-12-25); <code>makemodel</code>, <code>bodytype</code> and <code>colour</code> run one head each and write the same files'], ['Crop', '<code>fullframe</code>, pad 0.1: the vehicle box holding the plate read, else the nearest on-road vehicle'], ['Stationary vehicles', 'a vehicle stopped in the road is not a passing car\'s crop, nor is a box a quarter or more hidden behind one (<code>analysis/stationary.py</code>, 2026-11-14); refused crops are listed in <code>_stationary_vehicles.json</code>'], ['Box cache', '<code>_vehicle_boxes.json</code>: the vehicles <code>alpr-run</code> found (EN-2), so no still is searched twice (2026-12-27)'], ['Make', 'B6 @528 · 62 makes'], ['Colour', 'B0 @384 · 11 colours (replaces the HSV vote)'], ['Body', 'B0 @384 · 7 shapes'], ['Bad files', 'empty or corrupt stills skipped via <code>read_image</code> (PR #137)']]),
   html: '<div class="callout">Pad matters: the body-type head at pad 0.25 drifted toward "van" and its agreement with DVSA fell from 79 % to 42 %. Inference reads <code>crop_mode</code> and <code>crop_pad_frac</code> from the checkpoint.</div><p>On tracks without a plate read the crop falls back to the nearest vehicle, with ~7 % estimated wrong picks. Until 2026-11-14 a stopped vehicle took that crop from the cars passing it (4.3 % of such crops since October, heads right on about 15 % of them). The guard playbook applies the guard to sessions inferred before then, classifying only the crops it changes (<code>--only-changed</code>).</p>',
   files: ['src/streettracker/analysis/vehicle_locator.py', 'src/streettracker/analysis/stationary.py', 'src/streettracker/analysis/makemodel/session_infer.py', 'src/streettracker/analysis/makemodel/classify.py', 'src/streettracker/analysis/makemodel/infer.py', 'src/streettracker/analysis/makemodel/colour_infer.py', 'src/streettracker/analysis/makemodel/bodytype_infer.py'], rel: ['ml-make', 'st-models', 'dec-crops'] },
 'en-people': { pid: 'EN-9', kind: 'Enrichment · pedestrians', title: 'people',
@@ -1030,7 +1030,7 @@ const FILES = [
   ['_dvsa_labels.json', 'EN-6', 'EN-7, WEB-2', 'JSON', '84 KB', 'kept'],
   ['_vehicles.json', 'EN-7', 'WEB-2 (rebuilt live)', 'JSON', '1.2 MB', 'kept'],
   ['_makemodel / _bodytype / _colour (+ _by_track)', 'EN-8', 'WEB-2', 'JSON', '2.8 / 0.8 / 0.8 MB', 'kept'],
-  ['_vehicle_boxes.json', 'EN-8, ML-1', 'same', 'YOLO box cache', '0.45 MB', 'disposable'],
+  ['_vehicle_boxes.json', 'EN-2 (or EN-8, ML-1)', 'EN-2, EN-8, ML-1', 'YOLO box cache', '0.45 MB', 'disposable'],
   ['_people.json', 'EN-9', 'WEB-2 /people', 'JSON', '0.7 MB', 'kept'],
 ];
 
@@ -1054,7 +1054,7 @@ const MX = [
   { t: 'Plate reading', n: 'per car, canonical UK shape', rows: [['Net per car', '68.3 %'], ['R→L / L→R', '69.7 % / 66.8 %'], ['Before fullframe crops', '~45 % net, R→L ~9–17 %'], ['Sun above 30° · below 3°', '67 % · under 2 %'], ['Colour contradicts direction', '2.5 % of gated best reads'], ['DVSA-labelled car journeys', '41.8 % (from 35.9 %)']], link: 'en-alpr' },
   { t: 'Coverage', n: 'how much of the street gets captured', rows: [['Cars with ≥ 1 still', '98 % (2026-05 soaks)'], ['Coverage soak: cars / persons', '94.4 % / 66.7 %'], ['Person appearances dropped at finalize', '~36–45 % (known gap)'], ['Nights 21–05 h', '0–7 cars/h, quiet not missed']], link: 'rt-finalize' },
   { t: 'Traffic', n: 'showcase /stats, 134 days', rows: [['Journeys', '94,498'], ['Per day', '705.2'], ['Direction split', '51 % L→R · 49 % R→L'], ['Busiest hour', '10:00 (9,865)'], ['Peak quarter', '10:15 (3,500)'], ['Average speed', '7.7 mph (L→R 7.5 · R→L 7.9)']], link: 'web-showcase' },
-  { t: 'Operations', n: 'control panel history', rows: [['platecheck, all sessions', '197 steps · 24 min'], ['enrich, 8,083 stills', '60 min → ≈25 min since 25 Dec'], ['rescore, all sessions', '185 steps · 108 min'], ['Make retrain (B6, batch 6)', '≈100 min per epoch'], ['Pull rate', '≈25 MB/s']], link: 'web-control' },
+  { t: 'Operations', n: 'control panel history', rows: [['platecheck, all sessions', '197 steps · 24 min'], ['enrich, 8,083 stills', '60 min → ≈25 min (25 Dec) → ≈18 min (27 Dec)'], ['rescore, all sessions', '185 steps · 108 min'], ['Make retrain (B6, batch 6)', '≈100 min per epoch'], ['Pull rate', '≈25 MB/s']], link: 'web-control' },
 ];
 
 /* decisions ------------------------------------------------------------ */
@@ -1094,7 +1094,7 @@ const TECH = [
   ['Platform', 'Windows 11 + Task Scheduler', '26200', 'dev box; showcase/panel start at logon via VBS launchers', ['hw-devbox']],
   ['Platform', 'SetThreadExecutionState', 'Win32', 'wake-lock held for whole playbooks', ['web-control']],
   ['Vision & ML', 'Ultralytics', '8.4.51', 'YOLO + BotSORT tracking, engine export; auto-install off', ['rt-detect', 'rt-track']],
-  ['Vision & ML', 'YOLOv8m', 'COCO', 'live detector @640; offline vehicle locator @1920', ['rt-detect', 'en-cnn']],
+  ['Vision & ML', 'YOLOv8m', 'COCO', 'live detector @640; offline, the vehicles in each still @1920', ['rt-detect', 'en-alpr']],
   ['Vision & ML', 'BotSORT', 'Ultralytics', 'multi-object tracker, camera-motion compensation off', ['rt-track']],
   ['Vision & ML', 'PyTorch', '2.12.0+cu126 / 2.11.0', 'dev box / Orin (jetson-ai-lab)', ['ml-train', 'hw-orin']],
   ['Vision & ML', 'torchvision', '0.27.0 / 0.26.0', 'EfficientNet backbones, transforms', ['ml-train']],

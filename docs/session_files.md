@@ -166,12 +166,16 @@ Session files:
   **enrich** playbook writes it (`classify`); and the sessions
   table shows a **Colour** enrichment badge (`has_colour` =
   `_colour_by_track.json` present). All existing sessions backfilled.
-- `{session}_vehicle_boxes.json` — cache of full-frame YOLOv8m@1920
-  vehicle boxes (car/moto/bus/truck) per 4K snap, written by
-  `makemodel-build-uk --crop-mode plate` and the `classify`/`makemodel`/
-  `bodytype`/`colour` commands in fullframe crop mode, so one YOLO pass per session
-  is shared by all of them. Disposable — rebuilt if deleted or if the
-  detector params change (see `analysis/vehicle_locator.py`).
+- `{session}_vehicle_boxes.json` — the vehicles (car/moto/bus/truck) that
+  YOLOv8m@1920 found in each 4K snap, as `[x1, y1, x2, y2, confidence]`.
+  Each snap is searched once, by the first command that needs it:
+  `alpr-run` in the enrich playbook (since 2026-12-27; it used to search
+  for itself and keep nothing). `classify`/`makemodel`/`bodytype`/`colour`
+  in fullframe crop mode and `makemodel-build-uk --crop-mode plate` then
+  go by the same boxes. They are found in the snap as it was taken,
+  before the ghost mask. Disposable: delete it to have the vehicles
+  looked for again, which also happens when the detector params change
+  (see `analysis/vehicle_locator.py`).
 - `{session}_stationary_vehicles.json` — written by `classify`, `makemodel`,
   `bodytype` and `colour` in fullframe crop mode (each rewrites it; the
   content is the same). The vehicles stopped in the road that the commands

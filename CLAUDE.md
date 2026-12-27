@@ -36,7 +36,7 @@ and append the dated account (numbers, method, what it replaced) to the matching
   ([detail](docs/history/project.md#security-updates-of-five-network-packages-the-big-ones-wait-2026-12-27)).
   The tracker's own code is still that of `2967dbc`. Rollback: `git checkout f888e37` + restart (the packages
   suit both). Everything newer runs on the PC only, from the split of the longest functions (`ecd9fb1`) on. The
-  Orin's disk has it up to `c5697f4`: `git pull` there before the next roll. JetPack 6, Python 3.10.
+  Orin's disk has it up to `309154d`: `git pull` there before the next roll. JetPack 6, Python 3.10.
 - **`session_20261110_171836`** is the first session recorded with the summary-page stall fix
   (see [Device runtime notes](#device-runtime-notes-orin-nano-8gb-super)). The fix is confirmed
   on it (2026-11-13): tracks ending at a rebuild are at chance level, 29 against 21 expected.
@@ -87,9 +87,13 @@ and append the dated account (numbers, method, what it replaced) to the matching
   .claude/ghost_mask.json`. Two runs over the same snaps differ in the last digits of the
   confidences, and now and then in a best read
   ([why](docs/history/project.md#one-way-to-read-session-files-one-copy-of-each-helper-2026-12-26)).
-- **Crops.** `alpr-run` defaults to `--crop-mode fullframe`: it detects vehicles in the whole 4K
-  frame and picks the one that matches the track's trajectory. `--crop-mode hint` is the legacy
+- **Crops.** `alpr-run` defaults to `--crop-mode fullframe`: of the vehicles in the whole 4K
+  frame it picks the one that matches the track's trajectory. `--crop-mode hint` is the legacy
   path, which cropped around a box the car had already left.
+- **Each snap is searched for vehicles once** (2026-12-27). `alpr-run` does it, before the ghost
+  mask goes in, and saves them in `_vehicle_boxes.json`; the classifiers crop by the same boxes.
+  To have a session searched again, delete that file
+  ([what changed in the reads](docs/history/project.md#one-search-for-the-vehicles-in-each-snap-2026-12-27)).
 - **Read rate.** Per car, on canonical UK plates with fullframe crops (2026-07-28): R→L 69.7 %,
   L→R 66.8 %, net 68.3 %. Direction is not the limit and no second camera is needed. Every
   earlier "R→L is capped by camera geometry" claim was a crop artefact.
@@ -131,8 +135,9 @@ and append the dated account (numbers, method, what it replaced) to the matching
 - **Tried and rejected** (don't repeat without new evidence): multi-frame character voting
   (−43 pp against best-of-N; `alpr/consensus.py` is kept as infrastructure), a daytime shutter
   cap (Anti-Smearing, 2026-05-31), a fuzzy plate ratio below 85 (it merges different cars
-  across regional prefixes), and a second plate reader (YOLOv8 + EasyOCR, removed 2026-12-26:
-  it added no useful reads).
+  across regional prefixes), a second plate reader (YOLOv8 + EasyOCR, removed 2026-12-26:
+  it added no useful reads), and passing over the parked cars' plates when a snap's plate is
+  chosen (2026-12-27: a read more for about 0.2 % of the cars).
 
 ### Classifiers
 
@@ -178,19 +183,17 @@ publishes `makemodel-<run>`.
   then the CNN, then "unknown". The HSV `color` field is not a colour source (about 40 % grouped
   accuracy): leave it alone and never fall back to it.
 - **One pass, three heads.** `classify` (the enrich playbook's step) runs all three over a
-  session, opening each snap and finding its vehicles once. `makemodel`, `bodytype` and `colour`
+  session, opening each snap once. `makemodel`, `bodytype` and `colour`
   run one head each and write the same files, byte for byte; use them to run one head, or one
   other checkpoint. All four share `analysis/makemodel/session_infer.py`: the crop, the
   preprocessing, the arguments, the pass (`run_commands`) and the files written. Each head's own
   module (`infer.py`, `bodytype_infer.py`, `colour_infer.py`) holds only its classifier and what
   differs, so change shared behaviour in `session_infer.py`, once. What the commands print and
   write is pinned by `tests/test_analysis/test_makemodel/test_session_infer.py`.
-- **A command looks at some snaps twice.** Which vehicles are stopped is only known once every
-  snap has been through the vehicle detector, so the first command to run on a session
-  (`classify`, in the enrich playbook) classifies again the snaps whose crop that changes
-  (`SnapVehicleLocator.settle`). The later commands find the boxes cached and get it right first
-  time. `makemodel-compare` uses the same guard from the cached boxes and never looks twice, so
-  run it on sessions that have been through enrich.
+- **Classify after `alpr-run`**, as the enrich playbook does. Which vehicles are stopped is only
+  known once every snap has been searched. On a session without saved boxes a classifier has to
+  look at some snaps twice (`SnapVehicleLocator.settle`), and `makemodel-compare`, which has the
+  same guard but never looks twice, misses some of the stopped vehicles.
 - **Crops must match training.** Inference with `--crop-mode auto` follows the checkpoint; these
   models infer `fullframe` at pad 0.1. `bodytype` and `colour` need `--pad-frac 0.1` (the CLI
   default): 0.25 skews the shape classifier toward "van".
@@ -258,9 +261,10 @@ publishes `makemodel-<run>`.
    a track that is out of sight (2026-12-27), the PC's scheduled tasks and CI's versions kept
    in the repo (same day), the longest functions split
    (same day: [what is where now](docs/history/project.md#the-longest-functions-split-2026-12-27)),
-   and types for the session files' records, which the files' own paths carry
+   types for the session files' records, which the files' own paths carry
    (same day: [what they catch](docs/history/project.md#types-for-the-session-files-records-2026-12-27),
-   [how they are used](docs/history/project.md#session-files-whose-paths-know-their-type-2026-12-27)).
+   [how they are used](docs/history/project.md#session-files-whose-paths-know-their-type-2026-12-27)),
+   and one search for the vehicles in each snap (same day), the last item of the December review.
    The rest are unapproved proposals; ask before starting one.
 4. **JetPack 7.** Blocked until `scripts/check_jp7_wheel.ps1` exits 0. Stay on JetPack 6; the
    plan is in [`docs/deployment.md`](docs/deployment.md#jetpack-7-upgrade-plan).
@@ -285,9 +289,9 @@ publishes `makemodel-<run>`.
   command asks for the fast cores as it starts (`common/full_speed.py`). Children don't inherit
   that, so any other script started that way must call it too. The image commands print their
   snaps per second at the end: compare that with a run by hand before blaming the code.
-  Yardstick (2026-12-25, 8,083 snaps at the panel's priorities): `alpr-run` 10.6 a second,
-  `classify` 13.1
-  ([measurements](docs/history/project.md#a-faster-enrich-2026-12-25)).
+  Yardstick (2026-12-27, 8,083 snaps at the panel's priorities): `alpr-run` 10.7 a second,
+  `classify` 32.9
+  ([measurements](docs/history/project.md#one-search-for-the-vehicles-in-each-snap-2026-12-27)).
 - **Loop over 4K snaps with `snap_assets.read_ahead`.** It opens the next pictures on spare
   threads, so the graphics card needn't wait. Opened one at a time, each snap costs 30 ms of
   waiting, and with so little to do the card drops to its idle clock, where a crop takes three
@@ -524,7 +528,7 @@ may have moved on). An ID can have two records in one session
 | `_dvsa_labels.json` | `dvsa-label` | register make / model / year / colour per plate, and the gate it used. Lookups are paid for and cached here |
 | `_vehicles.json` | `vehicles` | per-vehicle aggregation. It can be stale: the showcase rebuilds it live |
 | `_makemodel*.json`, `_bodytype*.json`, `_colour*.json` | the CNN commands | per-image predictions, each naming its crop (`box`, from 2026-11-15), and `_by_track` predictions, stamped `stationary_guard` when the guard shaped them |
-| `_vehicle_boxes.json` | any fullframe-crop command | cache of 4K vehicle boxes; disposable |
+| `_vehicle_boxes.json` | `alpr-run`, else the first command that needs it | the vehicles found in each 4K snap; disposable |
 | `_stationary_vehicles.json` | the CNN commands | the stopped vehicles whose crops were refused: where, when, how many crops and tracks |
 | `_people.json` | `people` | activity per person track |
 

@@ -44,7 +44,9 @@ typical one before
 Task Scheduler's low *disk* priority, which slows a file read in many small pieces. Later that
 day the image commands were changed to read each picture in one go and ahead of the graphics
 card, and the three classifiers to share one pass: the same enrich then takes about 25
-minutes ([measurements](history/project.md#a-faster-enrich-2026-12-25)).
+minutes ([measurements](history/project.md#a-faster-enrich-2026-12-25)). Since 2026-12-27
+each snap is searched for vehicles once instead of twice, and it takes about 18
+([measurements](history/project.md#one-search-for-the-vehicles-in-each-snap-2026-12-27)).
 
 ## Showcase website
 
