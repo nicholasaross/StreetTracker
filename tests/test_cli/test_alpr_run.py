@@ -33,6 +33,8 @@ from streettracker.cli import alpr_run
 from streettracker.control.progress import make_parser
 from streettracker.control.prompts import summarize_issue
 
+from ..record_shapes import assert_files_fit
+
 cv2 = pytest.importorskip("cv2")
 
 # The synthetic "4K" snap and the sub-stream frame its bboxes are recorded in.
@@ -224,6 +226,7 @@ def test_run_writes_one_record_per_vehicle_snap(session: Path, models: _SceneMod
     assert no_plate["error"] is None
     assert by_image[_EMPTY_SNAP]["error"] == "imread_failed"
     assert by_image[_CORRUPT_SNAP]["error"] == "imread_failed"
+    assert_files_fit(session, "alpr", "alpr_by_track", "static_plates")
 
 
 def test_run_saves_each_plate_crop_under_the_pipeline_name(
@@ -804,11 +807,11 @@ def test_stamp_adds_to_the_existing_file(tmp_path: Path) -> None:
     session_dir.mkdir()
     path = session_dir / "session_x_static_plates.json"
 
-    alpr_run._stamp(session_dir, plate_colour="hsv_v1")
+    alpr_run._stamp(session_dir, {"plate_colour": "hsv_v1"})
     assert json.loads(path.read_text(encoding="utf-8")) == {"plate_colour": "hsv_v1"}
 
     path.write_text(json.dumps({"crop_mode": "fullframe", "spots": []}), encoding="utf-8")
-    alpr_run._stamp(session_dir, plate_colour="hsv_v1", ocr_conf="min_char")
+    alpr_run._stamp(session_dir, {"plate_colour": "hsv_v1", "ocr_conf": "min_char"})
     assert json.loads(path.read_text(encoding="utf-8")) == {
         "crop_mode": "fullframe",
         "spots": [],
@@ -823,7 +826,7 @@ def test_stamp_replaces_a_file_it_cannot_use(tmp_path: Path, damaged: str) -> No
     session_dir.mkdir()
     path = session_dir / "session_x_static_plates.json"
     path.write_text(damaged, encoding="utf-8")
-    alpr_run._stamp(session_dir, plate_colour="hsv_v1")
+    alpr_run._stamp(session_dir, {"plate_colour": "hsv_v1"})
     assert json.loads(path.read_text(encoding="utf-8")) == {"plate_colour": "hsv_v1"}
 
 

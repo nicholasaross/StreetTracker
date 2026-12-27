@@ -45,10 +45,10 @@ import argparse
 import json
 import time
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Generic, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, Generic, TypeVar, cast
 
 import torch
 
@@ -66,6 +66,7 @@ from streettracker.analysis.snap_assets import (
 )
 from streettracker.analysis.vehicle_locator import SnapVehicleLocator, resolve_crop_settings
 from streettracker.common.fileio import atomic_write_text, read_json
+from streettracker.common.records import SnapRow
 from streettracker.common.session_files import SessionFiles
 
 if TYPE_CHECKING:
@@ -76,7 +77,11 @@ _STD = torch.tensor(IMAGENET_STD).view(3, 1, 1)
 
 Box = tuple[int, int, int, int]
 Snap = tuple[Path, int, int, str]
-Row = dict[str, Any]
+
+#: A command's per-image row and its per-track row, of which each head has its
+#: own (:mod:`streettracker.common.records`).
+R = TypeVar("R", bound=SnapRow)
+V = TypeVar("V")
 
 # The keys every per-image row starts with; the head's own fields follow.
 _ROW_HEAD = ("track_id", "snap_index", "image", "has_bbox", "crop_source", "box")
@@ -193,7 +198,7 @@ class TopOneClassifier(SnapClassifier):
 
 
 def aggregate_top_one(
-    per_image_rows: list[dict[str, Any]],
+    per_image_rows: Iterable[Mapping[str, Any]],
     conf_threshold: float,
     *,
     field: str,
@@ -206,8 +211,11 @@ def aggregate_top_one(
     clears ``conf_threshold`` (else ``None``); ``conf`` is kept regardless,
     for debugging. With ``source_field``, each row also says the value is a
     prediction (``"cnn"``), to tell it from a register value.
+
+    The head's name is a field name here, so the rows have no type of their
+    own: each head's ``aggregate_by_track`` names them.
     """
-    by_track: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    by_track: dict[int, list[Mapping[str, Any]]] = defaultdict(list)
     for row in per_image_rows:
         if row[field] is not None:
             by_track[row["track_id"]].append(row)
@@ -261,8 +269,9 @@ def shared_arguments() -> argparse.ArgumentParser:
     return parser
 
 
-class SessionInference(abc.ABC, Generic[C]):
-    """One inference command: ``streettracker <tag> <session_dir>``.
+class SessionInference(abc.ABC, Generic[C, R, V]):
+    """One inference command: ``streettracker <tag> <session_dir>``, with its
+    classifier and the types of its per-image and per-track rows.
 
     A subclass says how to load its classifier, what a snap's row holds, how
     rows become tracks and how to sum the run up. :meth:`main` runs the
@@ -307,18 +316,18 @@ class SessionInference(abc.ABC, Generic[C]):
         snap that could not be read."""
 
     @abc.abstractmethod
-    def aggregate(self, rows: list[dict[str, Any]], conf_threshold: float) -> list[dict[str, Any]]:
+    def aggregate(self, rows: list[R], conf_threshold: float) -> list[V]:
         """Per-track rows from the per-image ones."""
 
     @abc.abstractmethod
-    def top_one(self, row: dict[str, Any]) -> tuple[object, float] | None:
+    def top_one(self, row: R) -> tuple[object, float] | None:
         """A per-image row's top prediction and its confidence, or ``None``
         for a row with no prediction. Used to check saved rows."""
 
     @abc.abstractmethod
     def summary(
         self,
-        by_track: list[dict[str, Any]],
+        by_track: list[V],
         conf_threshold: float,
         n_no_box: int,
         locator: SnapVehicleLocator,
@@ -356,7 +365,7 @@ class SessionInference(abc.ABC, Generic[C]):
 
     def begin(
         self, clf: C, locator: SnapVehicleLocator, snaps: list[Snap], args: argparse.Namespace
-    ) -> tuple[list[Row | None], set[int]]:
+    ) -> tuple[list[R | None], set[int]]:
         """The rows to start from, one per snap (``None`` for those with no
         row yet), and the positions of the snaps to classify."""
         if args.only_changed:
@@ -369,18 +378,22 @@ class SessionInference(abc.ABC, Generic[C]):
 
     def row(
         self, clf: C, snap: Snap, crop: tuple[Box | None, str | None], image: np.ndarray | None
-    ) -> Row:
+    ) -> R:
         """One snap's row of the per-image file. ``crop`` is the locator's
         answer for it: the car's box, and the rule that chose it."""
         path, track_id, snap_index, _cls = snap
         box, source = crop
-        return {
-            **_row_head(path, track_id, snap_index, box, source),
-            **self.predict(clf, image, box),
-        }
+        return self._whole_row(
+            _row_head(path, track_id, snap_index, box, source), self.predict(clf, image, box)
+        )
+
+    @staticmethod
+    def _whole_row(head: SnapRow, prediction: Mapping[str, Any]) -> R:
+        """The start that every row has, and the head's own fields after it."""
+        return cast("R", {**head, **prediction})
 
     def write(
-        self, rows: list[Row | None], locator: SnapVehicleLocator, args: argparse.Namespace
+        self, rows: list[R | None], locator: SnapVehicleLocator, args: argparse.Namespace
     ) -> str:
         """Write the per-image and the per-track file. Returns the line that
         sums the run up."""
@@ -409,11 +422,11 @@ class SessionInference(abc.ABC, Generic[C]):
         clf: C,
         locator: SnapVehicleLocator,
         snaps: list[Snap],
-        saved: dict[tuple[int, int], Row],
-    ) -> tuple[list[Row | None], set[int]]:
+        saved: dict[tuple[int, int], R],
+    ) -> tuple[list[R | None], set[int]]:
         """The saved rows whose crop is unchanged (``None`` for the others),
         and the positions of the snaps to classify."""
-        rows: list[Row | None] = []
+        rows: list[R | None] = []
         todo: set[int] = set()
         for i, (path, tid, snap_index, _cls) in enumerate(snaps):
             row = self._unchanged(locator, saved.get((tid, snap_index)), path, tid, snap_index)
@@ -438,11 +451,11 @@ class SessionInference(abc.ABC, Generic[C]):
     def _unchanged(
         self,
         locator: SnapVehicleLocator,
-        saved: Row | None,
+        saved: R | None,
         path: Path,
         track_id: int,
         snap_index: int,
-    ) -> Row | None:
+    ) -> R | None:
         """A snap's saved row, if the crop it was made from is the snap's
         crop now (read from the cached vehicle boxes), else ``None``."""
         if saved is None:
@@ -463,14 +476,14 @@ class SessionInference(abc.ABC, Generic[C]):
         if was != now:
             return None
         prediction = {k: v for k, v in saved.items() if k not in _ROW_HEAD}
-        return {**_row_head(path, track_id, snap_index, *now), **prediction}
+        return self._whole_row(_row_head(path, track_id, snap_index, *now), prediction)
 
     def _spot_check(
         self,
         clf: C,
         locator: SnapVehicleLocator,
         snaps: list[Snap],
-        rows: list[Row | None],
+        rows: list[R | None],
     ) -> tuple[int, int]:
         """Classify up to :data:`SPOT_CHECKS` kept rows again, spread over
         the session, and replace them. Returns how many differed, of how
@@ -493,17 +506,17 @@ class SessionInference(abc.ABC, Generic[C]):
 class _Part:
     """One command's part in a pass over the snaps."""
 
-    command: SessionInference[Any]
+    command: SessionInference[Any, Any, Any]
     args: argparse.Namespace
     clf: SnapClassifier
     #: One per snap, ``None`` until it is classified.
-    rows: list[Row | None] = field(default_factory=list)
+    rows: list[Any] = field(default_factory=list)
     #: The positions of the snaps still to classify.
     todo: set[int] = field(default_factory=set)
 
 
 def run_commands(
-    commands: Sequence[tuple[SessionInference[Any], argparse.Namespace]], tag: str
+    commands: Sequence[tuple[SessionInference[Any, Any, Any], argparse.Namespace]], tag: str
 ) -> int:
     """Take ``commands``, each with its parsed arguments, through one pass
     over a session's snaps. Returns the exit code.
@@ -602,7 +615,7 @@ def _classify(
     return len(positions)
 
 
-def _no_checkpoint(command: SessionInference[Any], model: Path, *, alone: bool) -> str:
+def _no_checkpoint(command: SessionInference[Any, Any, Any], model: Path, *, alone: bool) -> str:
     tag = f"[{command.tag}]"
     return (
         f"{tag} checkpoint not found: {model}\n"
@@ -613,7 +626,7 @@ def _no_checkpoint(command: SessionInference[Any], model: Path, *, alone: bool) 
 
 def _row_head(
     path: Path, track_id: int, snap_index: int, box: Box | None, source: str | None
-) -> Row:
+) -> SnapRow:
     return {
         "track_id": track_id,
         "snap_index": snap_index,
@@ -630,7 +643,7 @@ def _as_box(value: Any) -> Box | None:
     return (int(value[0]), int(value[1]), int(value[2]), int(value[3]))
 
 
-def _saved_rows(path: Path) -> dict[tuple[int, int], Row] | None:
+def _saved_rows(path: Path) -> dict[tuple[int, int], Any] | None:
     """A per-image file's rows by ``(track_id, snap_index)``, or ``None``
     when there is no readable file."""
     data = read_json(path)
@@ -652,7 +665,7 @@ def _same_prediction(a: tuple[object, float] | None, b: tuple[object, float] | N
 T = TypeVar("T", bound=TopOneClassifier)
 
 
-class TopOneInference(SessionInference[T]):
+class TopOneInference(SessionInference[T, R, V]):
     """The command for a :class:`TopOneClassifier` head: one class and its
     confidence per snap, one voted class per track."""
 
@@ -685,28 +698,31 @@ class TopOneInference(SessionInference[T]):
             "conf": round(pred[1], 4) if pred else None,
         }
 
-    def aggregate(self, rows: list[dict[str, Any]], conf_threshold: float) -> list[dict[str, Any]]:
-        return aggregate_top_one(
+    def aggregate(self, rows: list[R], conf_threshold: float) -> list[V]:
+        tracks = aggregate_top_one(
             rows, conf_threshold, field=self.field, source_field=self.source_field
         )
+        return cast("list[V]", tracks)
 
-    def top_one(self, row: dict[str, Any]) -> tuple[object, float] | None:
-        if row.get(self.field) is None or row.get("conf") is None:
+    def top_one(self, row: R) -> tuple[object, float] | None:
+        fields: Mapping[str, Any] = row
+        if fields.get(self.field) is None or fields.get("conf") is None:
             return None
-        return row[self.field], float(row["conf"])
+        return fields[self.field], float(fields["conf"])
 
     def summary(
         self,
-        by_track: list[dict[str, Any]],
+        by_track: list[V],
         conf_threshold: float,
         n_no_box: int,
         locator: SnapVehicleLocator,
     ) -> str:
-        n_conf = sum(1 for t in by_track if t[self.field] is not None)
+        voted = [cast("Mapping[str, Any]", t)[self.field] for t in by_track]
+        n_conf = sum(1 for name in voted if name is not None)
         dist: dict[str, int] = defaultdict(int)
-        for t in by_track:
-            if t[self.field]:
-                dist[t[self.field]] += 1
+        for name in voted:
+            if name:
+                dist[name] += 1
         return f"{len(by_track)} tracks, {n_conf} confident (>= {conf_threshold}); " + " ".join(
             f"{k}={v}" for k, v in sorted(dist.items(), key=lambda x: -x[1])
         )

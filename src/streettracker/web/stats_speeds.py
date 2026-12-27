@@ -17,6 +17,7 @@ from streettracker.analysis.alpr.gate import PlateGate, load_plate_support, read
 from streettracker.analysis.dvsa import is_canonical_uk_plate
 from streettracker.analysis.track_results import load_by_track
 from streettracker.common.filememo import FileMemo
+from streettracker.common.records import BestRead, TrackReads, TrackRow
 from streettracker.common.session_files import SessionFiles
 from streettracker.web.aggregate import resolve_image_urls
 from streettracker.web.stats_tally import N_FASTEST
@@ -103,7 +104,7 @@ def _track_snap(
     session_dir: Path,
     prefix: str,
     track_id: int,
-    record: dict[str, Any],
+    record: TrackRow,
     *,
     preferred: str | None = None,
 ) -> str | None:
@@ -126,21 +127,21 @@ def _track_snap(
     return None
 
 
-def _best_reads_by_track(path: Path) -> dict[int, dict[str, Any]]:
+def _best_reads_by_track(path: Path) -> dict[int, BestRead]:
     """``track_id -> best preferred read`` from one ``_alpr_by_track.json``
     (empty when the file is missing or unreadable)."""
-    rows = load_by_track(path).items()
-    return {tid: row["best_preferred"] for tid, row in rows if row.get("best_preferred")}
+    rows: dict[int, TrackReads] = load_by_track(path)
+    return {tid: best for tid, row in rows.items() if (best := row.get("best_preferred"))}
 
 
 # A session's best reads, remembered until its rollup changes. Only the
 # sessions that hold one of the fastest tracks are ever loaded.
-_BEST_READS: FileMemo[dict[int, dict[str, Any]]] = FileMemo(max_entries=64)
+_BEST_READS: FileMemo[dict[int, BestRead]] = FileMemo(max_entries=64)
 
 
 def fastest_cars(
     output_root: Path,
-    fastest_raw: list[tuple[float, str, dict[str, Any]]],
+    fastest_raw: list[tuple[float, str, TrackRow]],
     factor: float | None,
     unit: str,
     *,
@@ -164,7 +165,7 @@ def fastest_cars(
     support = load_plate_support(output_root) if gate.needs_support else None
 
     # Best reads of each session that holds one of the top tracks.
-    best_reads: dict[str, dict[int, dict[str, Any]]] = {}
+    best_reads: dict[str, dict[int, BestRead]] = {}
     for sess in {s for _sp, s, _r in top}:
         path = SessionFiles(output_root / sess).alpr_by_track
         best_reads[sess] = _BEST_READS.get(str(path), [path], partial(_best_reads_by_track, path))
@@ -172,14 +173,15 @@ def fastest_cars(
     out: list[dict[str, Any]] = []
     for sp, sess, r in top:
         tid = r["track_id"]
-        best = best_reads[sess].get(tid, {})
+        best = best_reads[sess].get(tid)
         plate = None
-        plate_raw = best.get("ocr_text")
-        if plate_raw and read_passes(gate, best, support):
+        plate_raw = best.get("ocr_text") if best else None
+        if best and plate_raw and read_passes(gate, best, support):
             norm = plate_raw.strip().upper().replace(" ", "")
             plate = norm if is_canonical_uk_plate(norm) else None
         prefix = r.get("asset_prefix") or "vehicle"
-        snap = _track_snap(output_root / sess, prefix, tid, r, preferred=best.get("image"))
+        read_from = best.get("image") if best else None
+        snap = _track_snap(output_root / sess, prefix, tid, r, preferred=read_from)
         thumb, full, _small = resolve_image_urls(
             output_root, sess, tid, prefix=prefix, best_image=snap, prefer_hq=True
         )

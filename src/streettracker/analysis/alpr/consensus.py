@@ -34,16 +34,17 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
-from typing import Any
+
+from streettracker.common.records import ConsensusRead, PlateReadRow
 
 MIN_INPUT_CONF = 0.30
 
 
 def consensus_plate(
-    reads: list[dict[str, Any]],
+    reads: list[PlateReadRow],
     *,
     min_input_conf: float = MIN_INPUT_CONF,
-) -> dict[str, Any] | None:
+) -> ConsensusRead | None:
     """Compute a confidence-weighted consensus plate over a track's reads.
 
     ``reads`` is the per-image ``alpr.json`` record list filtered to
@@ -67,8 +68,11 @@ def consensus_plate(
             "best_image":    "vehicle_42_main_3.jpg",
         }
     """
+    # (text, confidence, read)
     eligible = [
-        r for r in reads if r.get("ocr_text") and (r.get("ocr_conf") or 0.0) >= min_input_conf
+        (text, conf, r)
+        for r in reads
+        if (text := r.get("ocr_text")) and (conf := r.get("ocr_conf") or 0.0) >= min_input_conf
     ]
     if not eligible:
         return None
@@ -77,19 +81,19 @@ def consensus_plate(
     # broken by total confidence at that length (favours the slate of
     # reads that, collectively, are more confident).
     length_conf: dict[int, float] = defaultdict(float)
-    for r in eligible:
-        length_conf[len(r["ocr_text"])] += r["ocr_conf"]
+    for text, conf, _r in eligible:
+        length_conf[len(text)] += conf
     target_len = max(length_conf, key=lambda L: (length_conf[L], L))
 
-    same_len = [r for r in eligible if len(r["ocr_text"]) == target_len]
+    same_len = [read for read in eligible if len(read[0]) == target_len]
 
     # Per-position character vote, weighted by ocr_conf.
     consensus_chars: list[str] = []
     vote_shares: list[float] = []
     for i in range(target_len):
         char_weight: dict[str, float] = defaultdict(float)
-        for r in same_len:
-            char_weight[r["ocr_text"][i]] += r["ocr_conf"]
+        for text, conf, _r in same_len:
+            char_weight[text[i]] += conf
         total = sum(char_weight.values())
         if total <= 0:
             return None
@@ -115,25 +119,18 @@ def consensus_plate(
     # Find the highest-conf input read that MATCHES the consensus
     # text -- surfaces the snap whose crop you'd want to render for
     # visual confirmation.
-    matching = [r for r in same_len if r["ocr_text"] == consensus_text]
-    if matching:
-        best = max(matching, key=lambda r: r["ocr_conf"] or 0.0)
-        best_snap = best.get("snap_index")
-        best_image = best.get("image")
-    else:
-        # Composite consensus -- no single read agrees on every char.
-        # Pick the highest-conf same-length read as a visual proxy.
-        best = max(same_len, key=lambda r: r["ocr_conf"] or 0.0)
-        best_snap = best.get("snap_index")
-        best_image = best.get("image")
+    # A composite consensus agrees with no single read on every char: the
+    # highest-conf same-length read is then the visual proxy.
+    matching = [read for read in same_len if read[0] == consensus_text]
+    _text, _conf, best = max(matching or same_len, key=lambda read: read[1])
 
     return {
         "ocr_text": consensus_text,
         "ocr_conf": round(consensus_conf, 6),
         "n_reads_used": len(same_len),
         "n_reads_total": len(eligible),
-        "best_snap_index": best_snap,
-        "best_image": best_image,
+        "best_snap_index": best["snap_index"],
+        "best_image": best["image"],
     }
 
 
@@ -199,23 +196,23 @@ def sum_logprobs_argmax(
 
 
 def consensus_by_track(
-    records: list[dict[str, Any]],
+    records: list[PlateReadRow],
     pipeline: str = "preferred",
     *,
     min_input_conf: float = MIN_INPUT_CONF,
-) -> dict[int, dict[str, Any]]:
+) -> dict[int, ConsensusRead]:
     """Run ``consensus_plate`` over every track in an alpr.json record
     list, using the reads of one pipeline. Returns
     ``{track_id: consensus_dict}`` for tracks where consensus succeeds;
     tracks with no reads above the floor are absent from the result.
     """
-    by_track: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    by_track: dict[int, list[PlateReadRow]] = defaultdict(list)
     for r in records:
         if r.get("pipeline") != pipeline:
             continue
         by_track[r["track_id"]].append(r)
 
-    out: dict[int, dict[str, Any]] = {}
+    out: dict[int, ConsensusRead] = {}
     for tid, reads in by_track.items():
         c = consensus_plate(reads, min_input_conf=min_input_conf)
         if c is not None:

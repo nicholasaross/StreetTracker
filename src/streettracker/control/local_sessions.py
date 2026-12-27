@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from streettracker.common.fileio import iter_jsonl, read_json
+from streettracker.common.records import MetaRow, TrackRow
 from streettracker.common.session_files import SessionFiles
 from streettracker.control.orin import parse_session_start
 from streettracker.control.read_cache import by_mtime
@@ -89,7 +90,7 @@ def _track_counts(files: SessionFiles) -> dict[str, Any]:
     data_path = files.data
     events_path = files.events
 
-    def _from_records(records: list[dict[str, Any]]) -> dict[str, Any]:
+    def _from_records(records: list[TrackRow]) -> dict[str, Any]:
         starts = [r["time_start_unix"] for r in records if r.get("time_start_unix") is not None]
         ends = [r["time_end_unix"] for r in records if r.get("time_end_unix") is not None]
         return {
@@ -206,7 +207,7 @@ SLOW_MISSED_SHARE = 0.03
 START_COSTS_FRAMES = 100
 
 
-def missed_share(meta: Any) -> float | None:
+def missed_share(meta: MetaRow | None) -> float | None:
     """Share of the camera's frames the tracker had no time for, from a
     session's ``_meta.json``; ``None`` when it doesn't say."""
     if not isinstance(meta, dict):
@@ -218,11 +219,11 @@ def missed_share(meta: Any) -> float | None:
     return dropped / sent if sent else None
 
 
-def ran_slow(meta: Any) -> bool:
+def ran_slow(meta: MetaRow | None) -> bool:
     """Whether a session's ``_meta.json`` says that the tracker fell behind the
     camera, which the panel warns about."""
     share = missed_share(meta)
-    if share is None or meta["frames_dropped"] <= START_COSTS_FRAMES:
+    if meta is None or share is None or (meta["frames_dropped"] or 0) <= START_COSTS_FRAMES:
         return False
     return share >= SLOW_MISSED_SHARE
 
@@ -237,7 +238,7 @@ def session_info(session_dir: Path) -> SessionInfo:
     # Prefer the meta's recorded session start (the true t0) over the first
     # finalised track; fall back to the label timestamp.
     meta_path = files.meta
-    meta = by_mtime(meta_path, "metastart", lambda: read_json(meta_path))
+    meta: MetaRow | None = by_mtime(meta_path, "metastart", lambda: read_json(meta_path))
     if isinstance(meta, dict) and meta.get("session_start_unix") is not None:
         start = float(meta["session_start_unix"])
     if start is None:

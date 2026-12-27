@@ -10,9 +10,10 @@ import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from streettracker.common.fileio import require_json
+from streettracker.common.records import PlateReadRow
 
 if TYPE_CHECKING:
     import numpy as np
@@ -128,13 +129,13 @@ class PlateResult:
     pipeline_ms: float
     error: str | None = None
 
-    def to_json(self) -> dict:
+    def to_json(self) -> PlateReadRow:
         # Deferred so the alpr.base module stays importable in unit
         # tests that don't pull the dvsa client's requests dep transitively.
         from streettracker.analysis.dvsa import is_canonical_uk_plate
 
         ocr_text = self.read.text if self.read else None
-        out = {
+        out: PlateReadRow = {
             "image": self.image_name,
             "image_path": self.image_path,
             "track_id": self.track_id,
@@ -174,7 +175,7 @@ def parse_snap_filename(name: str) -> tuple[str, int, int] | None:
     return m.group("cls"), int(m.group("tid")), int(m.group("n"))
 
 
-def saved_plate_crop(record: dict[str, Any], session_dir: Path) -> Path | None:
+def saved_plate_crop(record: PlateReadRow, session_dir: Path) -> Path | None:
     """The plate crop ``alpr-run`` saved for a read, or ``None`` if it's gone.
 
     ``alpr_crops/<pipeline>/<image>`` in the session's folder, which holds

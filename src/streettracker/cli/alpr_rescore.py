@@ -34,7 +34,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from streettracker.analysis.alpr.base import (
     OCR_CONF_METHOD,
@@ -45,6 +45,7 @@ from streettracker.analysis.alpr.base import (
 )
 from streettracker.cli.alpr_run import _rollup_by_track
 from streettracker.common.fileio import atomic_write_text, read_json, require_json
+from streettracker.common.records import PlateReadRow, PlateRollup, PlateStamps
 from streettracker.common.session_files import SessionFiles
 
 if TYPE_CHECKING:
@@ -65,14 +66,14 @@ class RescoreStats:
     new_conf: list[float] = field(default_factory=list)
 
 
-def is_rescorable(record: dict[str, Any]) -> bool:
+def is_rescorable(record: PlateReadRow) -> bool:
     """A fast-plate-ocr record whose plate crop was saved. Any other
     pipeline's reads carry their own OCR's confidence, which was never wrong."""
     return record.get("pipeline") == "preferred" and bool(record.get("crop_path"))
 
 
 def rescore_records(
-    records: list[dict[str, Any]],
+    records: list[PlateReadRow],
     session_dir: Path,
     recognize: Callable[[np.ndarray], PlateRead | None],
     *,
@@ -92,8 +93,9 @@ def rescore_records(
     stats.n_reads = len(todo)
     for i, r in enumerate(todo, 1):
         old_text = r.get("ocr_text") or None
-        if r.get("ocr_conf") is not None:
-            stats.old_conf.append(float(r["ocr_conf"]))
+        old_conf = r.get("ocr_conf")
+        if old_conf is not None:
+            stats.old_conf.append(float(old_conf))
         path = saved_plate_crop(r, session_dir)
         image = read_image(path) if path is not None else None
         if image is None:
@@ -123,7 +125,7 @@ def rescore_records(
     return stats
 
 
-def gated_tracks(rollup: dict[str, Any], *, gate: float | None = None) -> int:
+def gated_tracks(rollup: PlateRollup, *, gate: float | None = None) -> int:
     """Tracks whose best preferred read is UK-shaped and clears ``gate``
     (default: the shared plate setting) -- the population ``dvsa-label``
     looks up (before parked-beacon suppression)."""
@@ -198,15 +200,15 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    saved_stamp = read_json(files.static_plates)
-    stamp: dict[str, Any] | None = saved_stamp if isinstance(saved_stamp, dict) else None
+    saved_stamp: PlateStamps | None = read_json(files.static_plates)
+    stamp: PlateStamps | None = saved_stamp if isinstance(saved_stamp, dict) else None
     if stamp and stamp.get("ocr_conf") == OCR_CONF_METHOD and not args.force:
         print(
             f"[alpr-rescore] {label}: already re-scored (ocr_conf={OCR_CONF_METHOD}); nothing to do"
         )
         return 0
 
-    records: list[dict[str, Any]] = require_json(files.alpr)
+    records: list[PlateReadRow] = require_json(files.alpr)
     rescorable = [r for r in records if is_rescorable(r)]
     missing = [r for r in rescorable if saved_plate_crop(r, session_dir) is None]
     print(f"[alpr-rescore] {label}: {len(rescorable)} fast-plate-ocr reads with saved plate crops")

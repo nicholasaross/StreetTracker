@@ -22,12 +22,13 @@ from __future__ import annotations
 
 import html as html_mod
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from streettracker.common.fileio import atomic_write_text
+from streettracker.common.records import TrackRow
 from streettracker.common.schema import TrackRecord
 
 # Inline ST26 TRK number-plate brand mark — the project logo, shared with the
@@ -56,7 +57,7 @@ ST26_FAVICON_LINK = (
 )
 
 
-def summary_row(record: TrackRecord | dict[str, Any]) -> dict[str, Any]:
+def summary_row(record: TrackRecord | TrackRow) -> dict[str, Any]:
     """The fields the summary page shows for one track, in the order the
     page's row payload has always carried them."""
     if isinstance(record, TrackRecord):
@@ -108,13 +109,13 @@ class SummaryRows:
 
     __slots__ = ("_encoded", "class_counts")
 
-    def __init__(self, records: Iterable[TrackRecord | dict[str, Any]] = ()) -> None:
+    def __init__(self, records: Iterable[TrackRecord | TrackRow] = ()) -> None:
         self._encoded: list[str] = []
         self.class_counts: dict[str, int] = {}
         for record in records:
             self.add(record)
 
-    def add(self, record: TrackRecord | dict[str, Any]) -> None:
+    def add(self, record: TrackRecord | TrackRow) -> None:
         row = summary_row(record)
         self._encoded.append(json.dumps(row, separators=(",", ":")))
         name = row["class_name"]
@@ -148,11 +149,11 @@ class SummarySnapshot:
 
 
 def generate_html(
-    records: Iterable[TrackRecord | dict[str, Any]],
+    records: Iterable[TrackRecord | TrackRow],
     output_dir: Path,
     html_path: Path,
     session_label: str,
-    meta: dict[str, Any],
+    meta: Mapping[str, Any],
     refresh_seconds: int = 15,
 ) -> None:
     """Render the session dashboard to ``html_path`` and the row payload
@@ -188,7 +189,7 @@ def write_summary(snapshot: SummarySnapshot, output_dir: Path, html_path: Path) 
 def render_summary(
     rows: SummaryRows,
     session_label: str,
-    meta: dict[str, Any],
+    meta: Mapping[str, Any],
     refresh_seconds: int = 15,
 ) -> SummarySnapshot:
     """Build the page and its row payload from the accumulated rows. Cheap:

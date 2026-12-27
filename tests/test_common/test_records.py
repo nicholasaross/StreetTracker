@@ -1,0 +1,157 @@
+"""The record types: the same fields as the dataclasses they mirror, and mypy
+refusing a field name that a record hasn't got.
+
+That the files the commands write fit the types is checked beside each
+command's own tests, with ``tests/record_shapes.py``."""
+
+from __future__ import annotations
+
+import dataclasses
+import re
+import typing
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from streettracker.analysis.people import PersonTrack
+from streettracker.common import records
+from streettracker.common.schema import DeviceClocks, IRPeriod, SessionMeta, TrackRecord
+
+from ..record_shapes import file_mismatches, mismatches
+
+_REPO = Path(__file__).resolve().parents[2]
+
+
+@pytest.mark.parametrize(
+    ("row", "dataclass", "added"),
+    [
+        (records.TrackRow, TrackRecord, set()),
+        (records.MetaRow, SessionMeta, {"recovered", "clock_corrected"}),
+        (records.IRPeriodRow, IRPeriod, set()),
+        (records.DeviceClocksRow, DeviceClocks, set()),
+        (records.PersonRow, PersonTrack, set()),
+    ],
+)
+def test_a_row_has_the_fields_of_its_dataclass(row: Any, dataclass: Any, added: set[str]) -> None:
+    fields, hints = typing.get_type_hints(dataclass), typing.get_type_hints(row)
+    assert hints.keys() - fields.keys() == added
+    assert fields.keys() <= hints.keys()
+    # Nested dataclasses are rows of their own in the file.
+    nested = {"ir_periods", "device_clocks"}
+    assert {n: hints[n] for n in fields if n not in nested} == {
+        n: t for n, t in fields.items() if n not in nested
+    }
+
+
+def test_a_field_a_track_can_lack_has_a_default() -> None:
+    """A session recorded before the field came can only be read back into a
+    ``TrackRecord`` when the field has one."""
+    optional = records.TrackRow.__optional_keys__
+    for f in dataclasses.fields(TrackRecord):
+        no_default = f.default is f.default_factory is dataclasses.MISSING
+        assert not (f.name in optional and no_default), f.name
+
+
+# ----------------------------------------------------------------------
+# The checker the other tests use.
+
+_SNAP: dict[str, Any] = {
+    "track_id": 1,
+    "snap_index": 1,
+    "image": "vehicle_1_main_1.jpg",
+    "has_bbox": True,
+    "crop_source": None,
+    "box": [1, 2, 3, 4],
+    "colour": "red",
+    "conf": 0.9,
+}
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        ({}, []),
+        ({"conf": 1}, []),  # JSON writes 1.0 as it likes
+        ({"conf": None}, []),
+        ({"conf": "0.9"}, ["x.conf: str, not float"]),
+        ({"conf": True}, ["x.conf: bool, not float"]),
+        ({"track_id": True}, ["x.track_id: bool, not int"]),
+        ({"has_bbox": 1}, ["x.has_bbox: int, not bool"]),
+        ({"box": [1, 2.5]}, ["x.box[]: float, not int"]),
+        ({"box": "1,2"}, ["x.box: str, not a list"]),
+        ({"colr": "red"}, ["x.colr: no such field in ColourSnapRow"]),
+    ],
+)
+def test_the_checker_says_what_does_not_fit(change: dict[str, Any], said: list[str]) -> None:
+    assert list(mismatches({**_SNAP, **change}, records.ColourSnapRow, "x")) == said
+
+
+def test_the_checker_misses_a_field_only_if_it_is_required() -> None:
+    without = {k: v for k, v in _SNAP.items() if k not in ("box", "colour")}
+    assert list(mismatches(without, records.ColourSnapRow, "x")) == ["x.colour: missing"]
+
+
+def test_the_checker_looks_inside_dictionaries_and_lists() -> None:
+    labels = {"labels": {"AB12CDE": {}}, "unknown": [3], "skipped_non_canonical": []}
+    found = set(mismatches(labels, records.DvsaLabels, "x"))
+    assert "x.labels{}.make: missing" in found
+    assert "x.unknown[]: int, not str" in found
+
+
+def test_the_checker_wants_the_files_it_is_asked_about(tmp_path: Path) -> None:
+    assert file_mismatches(tmp_path) == set()
+    with pytest.raises(FileNotFoundError):
+        file_mismatches(tmp_path, "alpr")
+
+
+# ----------------------------------------------------------------------
+# What mypy says, with the plugin that pyproject.toml switches on.
+
+_CODE = """
+from typing import Any, Final
+from streettracker.common.records import BestRead, PlateReadRow, TrackRow
+
+NAME: Final = "ocr_txet"
+
+
+def reads(r: PlateReadRow, both: PlateReadRow | BestRead, maybe: TrackRow | None, k: str) -> None:
+    r["ocr_txet"]  # wrong
+    r.get("ocr_txet")  # wrong
+    r.get("ocr_txet", "")  # wrong
+    r.get(NAME)  # wrong
+    both.get("n_agree")  # wrong: only one of the two has it
+    if maybe and maybe.get("class_suspct"):  # wrong
+        pass
+    r["static_suspct"] = True  # wrong
+    r["ocr_text"]
+    r.get("static_suspect")
+    r.get("ocr_char_probs", None)
+    "ocr_txet" in r  # not checked: see the plugin
+    both.get("ocr_text")
+    r.get(k)
+
+
+def types(r: PlateReadRow, plain: dict[str, Any]) -> None:
+    text: str = r["ocr_text"]  # wrong: it can be None
+    conf: float | None = r.get("ocr_conf")
+    suspect: bool = r.get("static_suspect", False)
+    plain.get("anything")
+    "anything" in plain
+"""
+
+
+def test_mypy_refuses_a_name_that_no_such_record_has(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api = pytest.importorskip("mypy.api")
+    snippet = tmp_path / "snippet.py"
+    snippet.write_text(_CODE, encoding="utf-8")
+    monkeypatch.chdir(_REPO)  # the paths in pyproject.toml start there
+    out, err, _status = api.run(
+        ["--config-file", "pyproject.toml", "--cache-dir", str(tmp_path / "cache"), str(snippet)]
+    )
+    assert err == ""
+    found = {int(n) for n in re.findall(r"snippet\.py:(\d+): error:", out)}
+    lines = _CODE.splitlines()
+    assert found == {n for n, line in enumerate(lines, 1) if "# wrong" in line}, out

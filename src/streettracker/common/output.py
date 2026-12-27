@@ -11,10 +11,11 @@ import contextlib
 import datetime
 import json
 import os
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
 
 from streettracker.common.fileio import atomic_write_json
+from streettracker.common.records import MetaRow, TrackRow, TrajectoryRow
 from streettracker.common.schema import SessionMeta, TrackRecord
 
 
@@ -42,7 +43,7 @@ class EventLog:
         self._fh = open(str(path), "a", encoding="utf-8")  # noqa: SIM115
         self.count = 0
 
-    def append(self, record: TrackRecord | dict[str, Any]) -> None:
+    def append(self, record: TrackRecord | TrackRow | TrajectoryRow) -> None:
         d = record.to_json_dict() if isinstance(record, TrackRecord) else record
         self._fh.write(json.dumps(d, separators=(",", ":")) + "\n")
         self._fh.flush()
@@ -62,7 +63,7 @@ class EventLog:
         self.close()
 
 
-def save_data_json(records: list[TrackRecord | dict[str, Any]], path: Path) -> None:
+def save_data_json(records: Sequence[TrackRecord | TrackRow], path: Path) -> None:
     """Write the records as a bare top-level array (for jq / pandas / SQL
     ingestion). Pretty-printed; size is small enough (~150 B/row) that
     even a 24h session is a few MB.
@@ -71,14 +72,14 @@ def save_data_json(records: list[TrackRecord | dict[str, Any]], path: Path) -> N
     atomic_write_json(path, payload)
 
 
-def save_meta_json(meta: SessionMeta | dict[str, Any], path: Path) -> None:
+def save_meta_json(meta: SessionMeta | MetaRow, path: Path) -> None:
     payload = meta.to_json_dict() if isinstance(meta, SessionMeta) else meta
     atomic_write_json(path, payload)
 
 
 def save_json(
-    records: list[TrackRecord | dict[str, Any]],
-    meta: SessionMeta | dict[str, Any],
+    records: Sequence[TrackRecord | TrackRow],
+    meta: SessionMeta | MetaRow,
     data_path: Path,
     meta_path: Path,
 ) -> None:

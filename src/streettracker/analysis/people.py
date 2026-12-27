@@ -91,7 +91,7 @@ import sys
 from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from streettracker.analysis.calibration import DEFAULT_ROAD_AXIS_PX, resolve_m_per_px
 from streettracker.analysis.round_trips import Leg, chance_round_trips, pair_round_trips
@@ -102,6 +102,7 @@ from streettracker.analysis.walks import (
     is_own_trip,
 )
 from streettracker.common.fileio import atomic_write_json, require_json
+from streettracker.common.records import PeopleSummary, PersonRow, TrackRow
 from streettracker.common.session_files import SessionFiles
 
 # Walker/jogger boundary, m/s. Empirical: the pooled five-soak person
@@ -189,24 +190,24 @@ class PersonTrack:
     # "originated"/"returned"/"round_trip" mark a household ("my") trip.
     door_origin: str = ""
 
-    def to_json_dict(self) -> dict[str, Any]:
-        return asdict(self)
+    def to_json_dict(self) -> PersonRow:
+        return cast("PersonRow", asdict(self))
 
 
-def _overlap_s(a: dict[str, Any], b: dict[str, Any]) -> float:
+def _overlap_s(a: TrackRow, b: TrackRow) -> float:
     """Seconds of wall-clock overlap between two track records."""
     start = max(float(a["time_start_unix"]), float(b["time_start_unix"]))
     end = min(float(a["time_end_unix"]), float(b["time_end_unix"]))
     return end - start
 
 
-def _dwell_s(r: dict[str, Any]) -> float:
+def _dwell_s(r: TrackRow) -> float:
     return float(r.get("time_end_unix") or 0.0) - float(r.get("time_start_unix") or 0.0)
 
 
 def pair_companions(
-    persons: list[dict[str, Any]],
-    companions: list[dict[str, Any]],
+    persons: list[TrackRow],
+    companions: list[TrackRow],
     *,
     min_overlap_s: float = MIN_OVERLAP_S_DEFAULT,
     overlap_frac: float = OVERLAP_FRAC_DEFAULT,
@@ -244,7 +245,7 @@ def pair_companions(
 
 
 def group_walks(
-    persons: list[dict[str, Any]],
+    persons: list[TrackRow],
     *,
     gap_s: float = WALK_GAP_S_DEFAULT,
 ) -> dict[int, int]:
@@ -355,7 +356,7 @@ def classify_kind(
 
 
 def _person_row(
-    r: dict[str, Any],
+    r: TrackRow,
     *,
     m_per_px: float | None,
     jogger_min_m_s: float,
@@ -415,7 +416,7 @@ def _stamp_round_trips(
 
 
 def build_people(
-    records: list[dict[str, Any]],
+    records: list[TrackRow],
     *,
     m_per_px: float | None = None,
     jogger_min_m_s: float = JOGGER_MIN_M_S_DEFAULT,
@@ -425,7 +426,7 @@ def build_people(
     rt_min_gap_s: float = RT_MIN_GAP_S_DEFAULT,
     rt_max_gap_s: float = RT_MAX_GAP_S_DEFAULT,
     door_zone: DoorZone | None = None,
-) -> tuple[list[PersonTrack], dict[str, Any]]:
+) -> tuple[list[PersonTrack], PeopleSummary]:
     """Fold a session's raw track records into person enrichment rows
     plus the summary block. ``records`` is the parsed ``data.json``
     array; non-person/dog/bicycle records are ignored.
@@ -465,7 +466,7 @@ def build_people(
 
     kinds = Counter(p.kind for p in out)
     n_walks = len(set(walk_by_person.values()))
-    summary = {
+    summary: PeopleSummary = {
         "n_person_tracks": len(out),
         "walkers": kinds["walker"],
         "joggers": kinds["jogger"],
@@ -586,7 +587,7 @@ def main(argv: list[str] | None = None) -> int:
     if not files.data.exists():
         print(f"missing {files.data}", file=sys.stderr)
         return 2
-    records = require_json(files.data)
+    records: list[TrackRow] = require_json(files.data)
 
     m_per_px = resolve_m_per_px(args.m_per_px, args.road_length_m)
     door_zone = DoorZone.load(args.door_zone)

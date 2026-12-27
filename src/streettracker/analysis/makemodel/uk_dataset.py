@@ -71,6 +71,7 @@ from streettracker.analysis.vehicle_locator import (
     plate_anchored_box,
 )
 from streettracker.common.fileio import atomic_write_json, read_json, require_json
+from streettracker.common.records import DvsaLabels, DvsaRow
 from streettracker.common.session_files import SessionFiles, existing_file
 
 __all__ = [
@@ -91,10 +92,13 @@ _TARGET_MANIFEST_KEY = {"body_type": "body_types", "colour": "colours"}
 _CANONICAL_CLASSES = {"body_type": BODY_TYPES, "colour": COLOUR_CLASSES}
 
 
-def _load_session_labels(session_dir: Path) -> dict[str, dict[str, Any]]:
+def _load_session_labels(session_dir: Path) -> dict[str, DvsaRow]:
     """``plate -> {make, track_ids}`` from a session's DVSA labels, or {}."""
     path = existing_file(SessionFiles(session_dir).dvsa_labels)
-    return {} if path is None else read_json(path, {}).get("labels", {})
+    if path is None:
+        return {}
+    saved: DvsaLabels = read_json(path, {})
+    return saved.get("labels", {})
 
 
 @dataclasses.dataclass(frozen=True, slots=True)

@@ -12,9 +12,10 @@ from pathlib import Path
 from typing import Any
 
 from streettracker.common.fileio import read_json
+from streettracker.common.records import DvsaRow
 
 
-def load_dvsa_labels(path: Path) -> dict[str, dict[str, Any]]:
+def load_dvsa_labels(path: Path) -> dict[str, DvsaRow]:
     """``plate -> row`` from a ``_dvsa_labels.json``.
 
     A row holds the register's make, model, year, colour, fuel and engine size,
@@ -25,8 +26,9 @@ def load_dvsa_labels(path: Path) -> dict[str, dict[str, Any]]:
     return labels if isinstance(labels, dict) else {}
 
 
-def load_by_track(path: Path) -> dict[int, dict[str, Any]]:
-    """``track id -> row`` from one of the ``_by_track.json`` files."""
+def load_by_track(path: Path) -> dict[int, Any]:
+    """``track id -> row`` from one of the ``_by_track.json`` files. The caller
+    names the type of the rows, which depends on the file."""
     payload = read_json(path)
     rows = payload.get("tracks", []) if isinstance(payload, dict) else []
     return {int(row["track_id"]): row for row in rows if row.get("track_id") is not None}

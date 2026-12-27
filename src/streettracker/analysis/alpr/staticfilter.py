@@ -51,6 +51,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 from itertools import combinations
 
+from streettracker.common.records import PlateReadRow, StaticSpot
+
 _Box = tuple[float, float, float, float]
 
 # A within-track pair is informative only when the affine prediction
@@ -126,7 +128,7 @@ class _Detection:
     text: str
 
 
-def _detections(records: list[dict]) -> list[_Detection]:
+def _detections(records: list[PlateReadRow]) -> list[_Detection]:
     dets: list[_Detection] = []
     for r in records:
         bb = r.get("det_bbox")
@@ -201,7 +203,7 @@ def _many_tracks_one_plate(
     return pos_sd <= pos_sd_px and w_rsd <= width_rsd
 
 
-def _spot(dets: list[_Detection], source: str) -> dict:
+def _spot(dets: list[_Detection], source: str) -> StaticSpot:
     return {
         "cx": round(statistics.fmean(d.cx for d in dets), 1),
         "cy": round(statistics.fmean(d.cy for d in dets), 1),
@@ -214,7 +216,7 @@ def _spot(dets: list[_Detection], source: str) -> dict:
 
 
 def find_static_spots(
-    records: list[dict],
+    records: list[PlateReadRow],
     car_index: dict[tuple[int, int], tuple[int, int, int, int]] | None = None,
     sub_size: tuple[int, int] | None = None,
     img_size: tuple[int, int] | None = None,
@@ -225,7 +227,7 @@ def find_static_spots(
     cross_pos_sd_px: float = DEFAULT_CROSS_POS_SD_PX,
     cross_width_rsd: float = DEFAULT_CROSS_WIDTH_RSD,
     radius_px: float = DEFAULT_RADIUS_PX,
-) -> tuple[list[dict], set[tuple[int, int]]]:
+) -> tuple[list[StaticSpot], set[tuple[int, int]]]:
     """Derive static-plate spots from a session's per-image ALPR records.
 
     ``car_index`` maps ``(track_id, snap_index)`` to the tracked car's
@@ -258,7 +260,7 @@ def find_static_spots(
     for i, d in enumerate(dets):
         grid[(int(d.cx // radius_px), int(d.cy // radius_px))].append(i)
     around = [(dx, dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)]
-    spots: list[dict] = []
+    spots: list[StaticSpot] = []
     for gx, gy in grid:
         members = [i for dx, dy in around for i in grid.get((gx + dx, gy + dy), ())]
         cluster = [dets[i] for i in members]
@@ -277,7 +279,7 @@ def find_static_spots(
 
     # collapse near-duplicate spots from overlapping neighbourhoods
     spots.sort(key=lambda s: (-s["n_dets"], s["cx"], s["cy"]))
-    kept: list[dict] = []
+    kept: list[StaticSpot] = []
     for s in spots:
         if all(math.dist((s["cx"], s["cy"]), (k["cx"], k["cy"])) > radius_px for k in kept):
             kept.append(s)
@@ -285,8 +287,8 @@ def find_static_spots(
 
 
 def mark_static_suspects(
-    records: list[dict],
-    spots: list[dict],
+    records: list[PlateReadRow],
+    spots: list[StaticSpot],
     consistent_keys: set[tuple[int, int]] | None = None,
     *,
     mark_radius_px: float = DEFAULT_MARK_RADIUS_PX,

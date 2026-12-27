@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Any
 import torch
 
 from streettracker.analysis.makemodel.session_infer import Box, SessionInference, SnapClassifier
+from streettracker.common.records import MakeSnapRow, MakeTrackRow
 
 if TYPE_CHECKING:
     import argparse
@@ -121,8 +122,8 @@ class MakeModelClassifier(SnapClassifier):
 
 
 def aggregate_by_track(
-    per_image_rows: list[dict[str, Any]], conf_threshold: float
-) -> list[dict[str, Any]]:
+    per_image_rows: list[MakeSnapRow], conf_threshold: float
+) -> list[MakeTrackRow]:
     """Confidence-weighted vote of each snap's top-1 into a per-track best.
 
     For each track, sum the top-1 confidence per (make, model) across its
@@ -131,12 +132,12 @@ def aggregate_by_track(
     threshold. If no read clears it, make/model/year are emitted as
     ``None`` (low-confidence track) while ``conf`` is kept for debugging.
     """
-    by_track: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    by_track: dict[int, list[MakeSnapRow]] = defaultdict(list)
     for row in per_image_rows:
         if row["top_k"]:
             by_track[row["track_id"]].append(row)
 
-    tracks: list[dict[str, Any]] = []
+    tracks: list[MakeTrackRow] = []
     for tid in sorted(by_track):
         rows = by_track[tid]
         weight: dict[tuple[str, str | None, int | None], float] = defaultdict(float)
@@ -167,7 +168,7 @@ def aggregate_by_track(
     return tracks
 
 
-class MakeInference(SessionInference[MakeModelClassifier]):
+class MakeInference(SessionInference[MakeModelClassifier, MakeSnapRow, MakeTrackRow]):
     tag = "makemodel"
     default_conf_threshold = 0.4
     train_command = "streettracker makemodel-train-uk ..."
@@ -203,10 +204,10 @@ class MakeInference(SessionInference[MakeModelClassifier]):
         cands = clf.classify(image, box) if image is not None else []
         return {"top_k": [dataclasses.asdict(c) for c in cands]}
 
-    def aggregate(self, rows: list[dict[str, Any]], conf_threshold: float) -> list[dict[str, Any]]:
+    def aggregate(self, rows: list[MakeSnapRow], conf_threshold: float) -> list[MakeTrackRow]:
         return aggregate_by_track(rows, conf_threshold)
 
-    def top_one(self, row: dict[str, Any]) -> tuple[object, float] | None:
+    def top_one(self, row: MakeSnapRow) -> tuple[object, float] | None:
         if not row.get("top_k"):
             return None
         top = row["top_k"][0]
@@ -214,7 +215,7 @@ class MakeInference(SessionInference[MakeModelClassifier]):
 
     def summary(
         self,
-        by_track: list[dict[str, Any]],
+        by_track: list[MakeTrackRow],
         conf_threshold: float,
         n_no_box: int,
         locator: SnapVehicleLocator,

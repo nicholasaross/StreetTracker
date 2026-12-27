@@ -54,6 +54,15 @@ from streettracker.analysis.snap_assets import (
     scale_bbox,
 )
 from streettracker.common.fileio import read_json
+from streettracker.common.records import (
+    BestRead,
+    DvsaLabels,
+    DvsaRow,
+    PlateReadRow,
+    PlateRollup,
+    PlateStamps,
+    TrackRow,
+)
 from streettracker.common.schema import LEFT_TO_RIGHT, RIGHT_TO_LEFT
 from streettracker.common.session_files import SessionFiles
 
@@ -236,7 +245,7 @@ def skip_reason(session_dir: Path) -> str | None:
     for path in (files.data, files.alpr, files.alpr_by_track, files.vehicle_boxes):
         if not path.is_file():
             return f"no {path.name}"
-    stamps = read_json(files.static_plates, {})
+    stamps: PlateStamps = read_json(files.static_plates, {})
     if not isinstance(stamps, dict) or stamps.get("crop_mode") != "fullframe":
         return "plates not read with fullframe crops (re-run enrich)"
     if stamps.get("ocr_conf") != OCR_CONF_METHOD:
@@ -247,7 +256,7 @@ def skip_reason(session_dir: Path) -> str | None:
 
 
 def _car_tracks(
-    records: Iterable[Any], latitude: float, longitude: float
+    records: Iterable[TrackRow], latitude: float, longitude: float
 ) -> dict[int, dict[str, Any]]:
     """Car tracks that count toward a rate, with their direction and light."""
     cars: dict[int, dict[str, Any]] = {}
@@ -287,12 +296,12 @@ class _Scene:
             return None
         return scale_bbox((box[0], box[1], box[2], box[3]), self.sub_size, self.size)
 
-    def place(self, read: Mapping[str, Any]) -> dict[str, Any]:
+    def place(self, read: PlateReadRow) -> dict[str, Any]:
         """The read's crop path and the boxes the labelling page draws."""
         key = (int(read["track_id"]), int(read["snap_index"]))
         hint = self._scaled(hint_window(*key, self.fire_index, done_index=self.done_index))
         path, vehicle_box = crop_path(
-            read["det_bbox"],
+            _plate_box(read),
             self.vehicle_boxes.get(str(read["image"]), []),
             self.size,
             hint=hint,
@@ -307,6 +316,13 @@ class _Scene:
             "done_box": _as_list(self._scaled(self.done_index.get(key))),
             "image_size": list(self.size),
         }
+
+
+def _plate_box(read: PlateReadRow) -> list[int]:
+    """Where the plate is. :func:`_usable_reads` keeps the reads that say."""
+    box = read["det_bbox"]
+    assert box is not None
+    return [int(v) for v in box]
 
 
 def _as_list(box: IntBox | None) -> list[int] | None:
@@ -338,12 +354,10 @@ class _TrackContext:
     scene: _Scene
     gate: PlateGate
     support: Mapping[str, int]
-    track_best: Mapping[str, Any] | None
+    track_best: BestRead | None
 
 
-def _candidate(
-    sample: str, read: Mapping[str, Any], n_agree: int, context: _TrackContext
-) -> Candidate:
+def _candidate(sample: str, read: PlateReadRow, n_agree: int, context: _TrackContext) -> Candidate:
     """One read as an audit item: what the pipeline said about it, where it
     sits in the snap, and the stratum it is drawn from."""
     car, track_best = context.car, context.track_best
@@ -371,7 +385,7 @@ def _candidate(
         "ocr_text": plate,
         "ocr_conf": conf,
         "det_conf": read.get("det_conf"),
-        "det_bbox": [int(v) for v in read["det_bbox"]],
+        "det_bbox": _plate_box(read),
         "plate_colour": read.get("plate_colour"),
         "colour_suspect": bool(read.get("colour_suspect")),
         "static_suspect": bool(read.get("static_suspect")),
@@ -393,10 +407,12 @@ def _candidate(
     }
 
 
-def _usable_reads(alpr: Iterable[Any], cars: Mapping[int, Any]) -> dict[int, list[dict[str, Any]]]:
+def _usable_reads(
+    alpr: Iterable[PlateReadRow], cars: Mapping[int, Any]
+) -> dict[int, list[PlateReadRow]]:
     """Each car track's UK-shaped preferred-pipeline reads that have a plate
     box, suspects included."""
-    by_track: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    by_track: dict[int, list[PlateReadRow]] = defaultdict(list)
     for e in alpr:
         if not isinstance(e, dict) or e.get("pipeline") not in (None, "preferred"):
             continue
@@ -408,20 +424,18 @@ def _usable_reads(alpr: Iterable[Any], cars: Mapping[int, Any]) -> dict[int, lis
     return by_track
 
 
-def _rejected_read(
-    reads: Sequence[Mapping[str, Any]], best: Mapping[str, Any] | None
-) -> Mapping[str, Any] | None:
+def _rejected_read(reads: Sequence[PlateReadRow], best: BestRead | None) -> PlateReadRow | None:
     """The suspect read that would have been the track's best, if any: the
     most confident flagged read, when it beats the best the rollup kept."""
     flagged = [r for r in reads if r.get("static_suspect") or r.get("colour_suspect")]
     if not flagged:
         return None
     top = max(flagged, key=lambda r: float(r.get("ocr_conf") or 0.0))
-    kept = float((best or {}).get("ocr_conf") or 0.0) if best else -1.0
+    kept = float(best.get("ocr_conf") or 0.0) if best else -1.0
     return top if float(top.get("ocr_conf") or 0.0) > kept else None
 
 
-def _dvsa_details(plate: str, row: Mapping[str, Any], n_tracks: int) -> dict[str, Any]:
+def _dvsa_details(plate: str, row: DvsaRow, n_tracks: int) -> dict[str, Any]:
     from streettracker.analysis.makemodel.bodytype import body_type_for
     from streettracker.analysis.makemodel.colour import colour_class_for
 
@@ -439,7 +453,7 @@ def _dvsa_details(plate: str, row: Mapping[str, Any], n_tracks: int) -> dict[str
 
 
 def _dvsa_candidates(
-    labels: object, best_by_track: Mapping[int, Candidate], support: Mapping[str, int]
+    labels: DvsaLabels, best_by_track: Mapping[int, Candidate], support: Mapping[str, int]
 ) -> list[Candidate]:
     """One candidate per labelled track whose best read is the labelled
     plate. ``plate`` on each says which car it stands for."""
@@ -522,7 +536,7 @@ def session_pool(
     return pool
 
 
-def kept_best_reads(rollup: object) -> dict[int, dict[str, Any]]:
+def kept_best_reads(rollup: PlateRollup) -> dict[int, BestRead]:
     """``track_id -> best_preferred`` from a ``_alpr_by_track.json``."""
     tracks = rollup.get("tracks", []) if isinstance(rollup, dict) else []
     return {
@@ -532,7 +546,7 @@ def kept_best_reads(rollup: object) -> dict[int, dict[str, Any]]:
     }
 
 
-def _n_agree(read: Mapping[str, Any], track_reads: Sequence[Mapping[str, Any]]) -> int:
+def _n_agree(read: PlateReadRow, track_reads: Sequence[PlateReadRow]) -> int:
     """Other snaps of the track that read the same string, as the rollup
     counts it for the read it keeps."""
     return sum(
