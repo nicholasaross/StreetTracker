@@ -28,12 +28,12 @@ that matches the task before starting.
 and append the dated account (numbers, method, what it replaced) to the matching file in
 `docs/history/`. Don't add a correction under an old claim here: replace the claim.
 
-## Current state (2026-12-26)
+## Current state (2026-12-27)
 
 ### Live on the Orin
 
-- **Code `f888e37`**, pulled 2026-12-26 and started by a panel roll at 19:46 GMT. Rollback:
-  `git checkout 703a49f` + restart. JetPack 6, Python 3.10.
+- **Code `2967dbc`**, pulled 2026-12-27 and started by a panel roll at 08:48 GMT. Rollback:
+  `git checkout f888e37` + restart. JetPack 6, Python 3.10.
 - **`session_20261110_171836`** is the first session recorded with the summary-page stall fix
   (see [Device runtime notes](#device-runtime-notes-orin-nano-8gb-super)). The fix is confirmed
   on it (2026-11-13): tracks ending at a rebuild are at chance level, 29 against 21 expected.
@@ -42,12 +42,13 @@ and append the dated account (numbers, method, what it replaced) to the matching
   end-of-session JSON). Its roll on 2026-11-14 was the first shutdown on that code and went as
   designed: `_hourly.json`, `_meta.json` and `_data.json` landed in that order, with every one of
   its 1,276 finalised tracks in `_data.json`.
-- **The live session is `session_20261226_194635`**, the first in which no 4K snap can be written over
-  by a later one (see [People side](#people-side)). `session_20261226_110944` is the first without
-  camera-motion compensation (see
-  [Device runtime notes](#device-runtime-notes-orin-nano-8gb-super)): a frame takes 31 ms (`process`
-  in `frame_times`, median of the whole session) against 60 before. Every earlier session has been
-  pulled and enriched. `session_20261226_101309` is the first with `frame_times`.
+- **The live session is `session_20261227_084838`**, the first in which a track that is out of sight
+  asks for no 4K snaps, and every snap of a kept track is in its record (see
+  [Device runtime notes](#device-runtime-notes-orin-nano-8gb-super)). `session_20261226_194635` is the
+  first in which no 4K snap can be written over by a later one (see [People side](#people-side)). Every
+  session before that one has been pulled and enriched. `session_20261226_110944` is the first without
+  camera-motion compensation: a frame takes 31 ms (`process` in `frame_times`, median of the whole
+  session) against 60 before. `session_20261226_101309` is the first with `frame_times`.
   `session_20261225_162805` is the first since June to start with the clocks locked, and the first
   whose `_meta.json` holds `device_clocks` and `frames_dropped`.
 - **Config.** `vehicle_classes = [0,1,2,3,5,7,16]` (person, bicycle, car, motorcycle, bus, truck,
@@ -267,10 +268,8 @@ publishes `makemodel-<run>`.
   from their definition in `control/autostart.py` (`--check` says what differs on this PC). Check
   the task before launching a second copy. New data needs `POST /api/refresh` on the showcase; a
   code change needs a task restart. Stopping a task ends its site and all that the site started, so
-  stopping the panel kills its running jobs. **The PC still has the older tasks** (2026-12-27): until
-  `streettracker autostart` has run there, a stopped task leaves its site running. Stop a site before
-  the `git pull`, not after it: a running site uses changed pages at once, and its old code may be
-  unable to fill them.
+  stopping the panel kills its running jobs. Stop a site before the `git pull`, not after it: a
+  running site uses changed pages at once, and its old code may be unable to fill them.
 - **Windows slows down what a service starts.** Anything begun by Task Scheduler or WMI runs on
   the PC's efficiency cores, at about half speed, whatever its priority. Every `streettracker`
   command asks for the fast cores as it starts (`common/full_speed.py`). Children don't inherit
@@ -442,10 +441,10 @@ What each command makes of a damaged file is pinned in
   snapshotter drops a submit once `max_concurrent` snaps are in flight, so going track by track
   would let one car's pipeline fire take the slot another car's trigger needed.
 - **A track that is out of sight asks for no snaps, and it stays open until its last one has
-  landed** (2026-12-27; **the Orin doesn't run it yet**: it needs a `git pull` and a roll). In the
-  sessions before it, a tenth of the cars' 4K snaps were asked for after the last sighting. Of those,
-  0.5 % gave a usable plate, against 8.4 % of the others, and three in ten landed too late to be in
-  the record ([detail](docs/history/project.md#no-4k-snaps-of-a-track-that-is-out-of-sight-2026-12-27)).
+  landed** (from `session_20261227_084838` on). In the sessions before it, a tenth of the cars' 4K
+  snaps were asked for after the last sighting. Of those, 0.5 % gave a usable plate, against 8.4 % of
+  the others, and three in ten landed too late to be in the record
+  ([detail](docs/history/project.md#no-4k-snaps-of-a-track-that-is-out-of-sight-2026-12-27)).
 - **Shutdown.** The drain waits for the 4K snaps still on their way, then finalises the active
   tracks. It runs on the event loop (`runtime._drain_active`), not in a worker thread: a snap that
   lands updates its track from a callback there, and a thread that outlived its time limit would go
