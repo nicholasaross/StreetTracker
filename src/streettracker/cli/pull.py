@@ -425,13 +425,9 @@ def sftp_get_missing(
     # transfer) whose name is still on the Orin is re-fetched, which
     # overwrites the corpse; one the Orin has since pruned can't be
     # recovered and is left as-is.
-    local_intact: set[str] = set()
-    n_corrupt = 0
-    for p in local_session.glob(pattern):
-        if _is_intact_jpeg(p):
-            local_intact.add(p.name)
-        else:
-            n_corrupt += 1
+    local = {p.name: _is_intact_jpeg(p) for p in local_session.glob(pattern)}
+    local_intact = {name for name, intact in local.items() if intact}
+    n_corrupt = len(local) - len(local_intact)
     # Oldest-first (name as a stable tie-break) so an interrupted pull loses
     # the newest tail -- the files the device will prune last, and so the
     # ones a re-run can still recover.
@@ -449,58 +445,56 @@ def sftp_get_missing(
         print(f"[dry-run] sftp -b - would fetch {len(missing)} file(s) into {local_session}")
         return 0
 
-    batches = [b for b in _stripe(missing, max(1, min(jobs, len(missing)))) if b]
+    batches = _stripe(missing, max(1, min(jobs, len(missing))))
     if len(batches) > 1:
         print(f"[pull] {len(batches)} parallel sftp streams, oldest snap first", flush=True)
-    if len(batches) == 1:
-        failed = (
-            1 if _run_sftp_batch(host, user, key, remote_path, local_session, batches[0]) else 0
+    with ThreadPoolExecutor(max_workers=len(batches)) as pool:
+        codes = pool.map(
+            lambda names: _run_sftp_batch(host, user, key, remote_path, local_session, names),
+            batches,
         )
-    else:
-        with ThreadPoolExecutor(max_workers=len(batches)) as pool:
-            futures = [
-                pool.submit(_run_sftp_batch, host, user, key, remote_path, local_session, b)
-                for b in batches
-            ]
-            failed = sum(1 for f in futures if f.result() != 0)
+        failed = sum(1 for code in codes if code != 0)
+    landed = _report_arrivals(local_session, missing, remote)
+    if failed:
+        sys.exit(f"[pull] sftp failed ({failed} of {len(batches)} stream(s))")
+    return landed
 
-    # Per-file errors are swallowed by the `-get` prefix, so count what
-    # actually arrived rather than assuming the whole list landed.
-    landed = sum(1 for name in missing if _is_intact_jpeg(local_session / name))
 
-    # A file that is not a whole JPEG yet carries the device's mtime was
-    # copied faithfully: ``get -p`` stamps the remote mtime (whole seconds)
-    # only once a transfer completes, so a killed transfer's corpse never
-    # has it. Such a file is empty or cut short on the device itself -- the
-    # one being written when the device lost power or crashed (2026-10-23:
-    # vehicle_28768's three 4K snaps and HQ crop, all 0 bytes on the Orin).
-    # A re-run fetches the same bytes again, so it is reported apart from
-    # the files that never arrived.
-    def _device_copy(name: str) -> bool:
+def _report_arrivals(local_session: Path, names: list[str], remote: dict[str, float]) -> int:
+    """How many of ``names`` arrived whole, with a word on those that didn't.
+    Per-file errors are swallowed by the ``-get`` prefix, so this looks at
+    what is there rather than assuming the whole list landed.
+
+    A file that is not a whole JPEG yet carries the device's mtime was copied
+    faithfully: ``get -p`` stamps the remote mtime (whole seconds) only once a
+    transfer completes, so a killed transfer's corpse never has it. Such a
+    file is empty or cut short on the device itself -- the one being written
+    when the device lost power or crashed (2026-10-23: vehicle_28768's three
+    4K snaps and HQ crop, all 0 bytes on the Orin). A re-run fetches the same
+    bytes again, so it is reported apart from the files that never arrived."""
+
+    def device_copy(name: str) -> bool:
         try:
             return int((local_session / name).stat().st_mtime) == int(remote[name])
         except OSError:
             return False
 
-    damaged = sorted(
-        n for n in missing if not _is_intact_jpeg(local_session / n) and _device_copy(n)
-    )
-    lost = len(missing) - landed - len(damaged)
+    broken = [n for n in names if not _is_intact_jpeg(local_session / n)]
+    damaged = sorted(n for n in broken if device_copy(n))
+    lost = len(broken) - len(damaged)
     if damaged:
         shown = ", ".join(damaged[:4]) + (" ..." if len(damaged) > 4 else "")
         print(
-            f"[pull] NOTE: {len(damaged)} of {len(missing)} are empty or truncated on the "
+            f"[pull] NOTE: {len(damaged)} of {len(names)} are empty or truncated on the "
             f"device itself (being written when it lost power or crashed); a re-run will "
             f"not change them: {shown}"
         )
     if lost:
         print(
-            f"[pull] WARNING: {lost} of {len(missing)} did not land "
+            f"[pull] WARNING: {lost} of {len(names)} did not land "
             "(pruned on the device mid-pull, or a transfer error) -- re-run to retry"
         )
-    if failed:
-        sys.exit(f"[pull] sftp failed ({failed} of {len(batches)} stream(s))")
-    return landed
+    return len(names) - len(broken)
 
 
 def skip_existing_pull(

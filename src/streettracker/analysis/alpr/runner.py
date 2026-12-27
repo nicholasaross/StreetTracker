@@ -92,96 +92,64 @@ class PipelineRunner:
         # deferred — pipelines can import this module without cv2
         from streettracker.analysis.snap_assets import read_image
 
-        image_name = image_path.name
+        result = PlateResult(
+            image_path=str(image_path),
+            image_name=image_path.name,
+            track_id=track_id,
+            snap_index=snap_index,
+            class_name=class_name,
+            pipeline=self.name,
+            detection=None,
+            read=None,
+            crop_path=None,
+            pipeline_ms=0.0,
+        )
         with Timer() as t:
             try:
                 if image is None:
                     image = read_image(image_path)
                 if image is None:
-                    return PlateResult(
-                        image_path=str(image_path),
-                        image_name=image_name,
-                        track_id=track_id,
-                        snap_index=snap_index,
-                        class_name=class_name,
-                        pipeline=self.name,
-                        detection=None,
-                        read=None,
-                        crop_path=None,
-                        pipeline_ms=0.0,
-                        error="imread_failed",
-                    )
-
-                # Zero out parked-car / no-go regions before any detection
-                # runs. Rects are in the operator-supplied source_size
-                # coord system; scale to the actual snap dims (a Reolink
-                # firmware change could move from 4512x2512 to a different
-                # resolution without invalidating the mask). When
-                # source_size is unknown, assume the rects are already in
-                # snap pixel coords.
+                    result.error = "imread_failed"
+                    return result
                 if ghost_rects:
-                    h_img, w_img = image.shape[:2]
-                    if ghost_source_size:
-                        src_w, src_h = ghost_source_size
-                        sx = w_img / src_w if src_w > 0 else 1.0
-                        sy = h_img / src_h if src_h > 0 else 1.0
-                    else:
-                        sx = sy = 1.0
-                    for x1, y1, x2, y2 in ghost_rects:
-                        rx1 = max(0, min(int(x1 * sx), w_img))
-                        ry1 = max(0, min(int(y1 * sy), h_img))
-                        rx2 = max(0, min(int(x2 * sx), w_img))
-                        ry2 = max(0, min(int(y2 * sy), h_img))
-                        if rx2 > rx1 and ry2 > ry1:
-                            image[ry1:ry2, rx1:rx2] = 0
-
+                    _blank_rects(image, ghost_rects, ghost_source_size)
                 detection = self._detector.detect(image, bbox_hint=bbox_hint)
-                if detection is None:
-                    return PlateResult(
-                        image_path=str(image_path),
-                        image_name=image_name,
-                        track_id=track_id,
-                        snap_index=snap_index,
-                        class_name=class_name,
-                        pipeline=self.name,
-                        detection=None,
-                        read=None,
-                        crop_path=None,
-                        pipeline_ms=t.ms,
-                        error=None,
-                    )
-
-                crop = crop_with_padding(image, detection.bbox, pad_frac=self._plate_pad_frac)
-                crop_path = _save_crop(crop, crop_out_dir, image_name)
-                read = self._recognizer.recognize(crop)
+                if detection is not None:
+                    crop = crop_with_padding(image, detection.bbox, pad_frac=self._plate_pad_frac)
+                    crop_path = _save_crop(crop, crop_out_dir, image_path.name)
+                    read = self._recognizer.recognize(crop)
+                    # All three or none: a failure on the way leaves only its error.
+                    result.detection, result.crop_path, result.read = detection, crop_path, read
             except Exception as e:  # noqa: BLE001 — surfaced into PlateResult.error
-                return PlateResult(
-                    image_path=str(image_path),
-                    image_name=image_name,
-                    track_id=track_id,
-                    snap_index=snap_index,
-                    class_name=class_name,
-                    pipeline=self.name,
-                    detection=None,
-                    read=None,
-                    crop_path=None,
-                    pipeline_ms=t.ms,
-                    error=f"{type(e).__name__}: {e}",
-                )
+                result.error = f"{type(e).__name__}: {e}"
+        result.pipeline_ms = t.ms
+        return result
 
-        return PlateResult(
-            image_path=str(image_path),
-            image_name=image_name,
-            track_id=track_id,
-            snap_index=snap_index,
-            class_name=class_name,
-            pipeline=self.name,
-            detection=detection,
-            read=read,
-            crop_path=crop_path,
-            pipeline_ms=t.ms,
-            error=None,
-        )
+
+def _blank_rects(
+    image: np.ndarray,
+    rects: list[tuple[int, int, int, int]],
+    source_size: tuple[int, int] | None,
+) -> None:
+    """Zero out the parked-car / no-go regions of a picture.
+
+    The rects are in the operator-supplied ``source_size`` coord system; they
+    are scaled to the actual snap dims (a Reolink firmware change could move
+    from 4512x2512 to a different resolution without invalidating the mask).
+    When ``source_size`` is unknown, assume the rects are already in snap
+    pixel coords."""
+    h_img, w_img = image.shape[:2]
+    sx = sy = 1.0
+    if source_size:
+        src_w, src_h = source_size
+        sx = w_img / src_w if src_w > 0 else 1.0
+        sy = h_img / src_h if src_h > 0 else 1.0
+    for x1, y1, x2, y2 in rects:
+        rx1 = max(0, min(int(x1 * sx), w_img))
+        ry1 = max(0, min(int(y1 * sy), h_img))
+        rx2 = max(0, min(int(x2 * sx), w_img))
+        ry2 = max(0, min(int(y2 * sy), h_img))
+        image[ry1:ry2, rx1:rx2] = 0  # nothing, when the rect is outside the picture
 
 
 def _save_crop(crop_bgr: np.ndarray, out_dir: Path, image_name: str) -> str:

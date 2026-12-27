@@ -48,6 +48,10 @@ from __future__ import annotations
 import math
 import statistics
 from collections import defaultdict
+from dataclasses import dataclass
+from itertools import combinations
+
+_Box = tuple[float, float, float, float]
 
 # A within-track pair is informative only when the affine prediction
 # says the plate should have moved at least this far (4K px). Below
@@ -82,14 +86,14 @@ DEFAULT_MARK_RADIUS_PX = 35.0
 _UV_CLAMP = 3.0
 
 
-def _center(bbox: list[int] | tuple[float, float, float, float]) -> tuple[float, float]:
+def _center(bbox: list[int] | _Box) -> tuple[float, float]:
     return ((bbox[0] + bbox[2]) / 2.0, (bbox[1] + bbox[3]) / 2.0)
 
 
 def _predicted_motion(
     det_c: tuple[float, float],
-    car_a: tuple[float, float, float, float],
-    car_b: tuple[float, float, float, float],
+    car_a: _Box,
+    car_b: _Box,
 ) -> tuple[float, float]:
     """Where should a car-attached point at ``det_c`` (snap A) move by
     snap B, given the car bbox went from ``car_a`` to ``car_b``?
@@ -110,7 +114,106 @@ def _predicted_motion(
     return (px - det_c[0], py - det_c[1])
 
 
-def find_static_spots(  # noqa: C901
+@dataclass(frozen=True, slots=True)
+class _Detection:
+    """A plate found in one snap, in the snap's own pixels."""
+
+    cx: float
+    cy: float
+    width: float
+    track_id: int
+    snap_index: int
+    text: str
+
+
+def _detections(records: list[dict]) -> list[_Detection]:
+    dets: list[_Detection] = []
+    for r in records:
+        bb = r.get("det_bbox")
+        # Reads from the fullframe bottom-centre retry are often parked
+        # cars; learning spots from them flagged moving cars' plates that
+        # pass the same pixels. mark_static_suspects still checks them.
+        if not bb or r.get("bottom_retry"):
+            continue
+        cx, cy = _center(bb)
+        dets.append(
+            _Detection(
+                cx=cx,
+                cy=cy,
+                width=float(bb[2] - bb[0]),
+                track_id=int(r["track_id"]),
+                snap_index=int(r["snap_index"]),
+                text=r.get("ocr_text") or "",
+            )
+        )
+    return dets
+
+
+def _compare_with_the_car(
+    dets: list[_Detection],
+    car_index: dict[tuple[int, int], tuple[int, int, int, int]],
+    scale: tuple[float, float],
+    *,
+    min_predicted_px: float,
+    static_motion_frac: float,
+) -> tuple[set[int], set[tuple[int, int]]]:
+    """The affine test, on every two snaps of a track: did the plate move the
+    way its car did? Returns the numbers of the detections that stayed put,
+    and the ``(track_id, snap_index)`` of those that went with the car."""
+    sx, sy = scale
+    by_track: dict[int, list[tuple[int, _Box]]] = defaultdict(list)
+    for i, d in enumerate(dets):
+        bb = car_index.get((d.track_id, d.snap_index))
+        if bb is not None:
+            by_track[d.track_id].append((i, (bb[0] * sx, bb[1] * sy, bb[2] * sx, bb[3] * sy)))
+
+    stayed: set[int] = set()
+    went_along: set[tuple[int, int]] = set()
+    for seen in by_track.values():
+        for (ia, car_a), (ib, car_b) in combinations(seen, 2):
+            a, b = dets[ia], dets[ib]
+            pred = _predicted_motion((a.cx, a.cy), car_a, car_b)
+            pred_mag = math.hypot(*pred)
+            if pred_mag < min_predicted_px:
+                continue  # ambiguous: vanishing zone / crawling car
+            act = (b.cx - a.cx, b.cy - a.cy)
+            resid = math.hypot(act[0] - pred[0], act[1] - pred[1])
+            if math.hypot(*act) <= static_motion_frac * pred_mag:
+                stayed |= {ia, ib}
+            elif resid <= (
+                DEFAULT_CONSISTENT_RESID_FRAC * pred_mag + DEFAULT_CONSISTENT_RESID_FLOOR_PX
+            ):
+                went_along |= {(a.track_id, a.snap_index), (b.track_id, b.snap_index)}
+    return stayed, went_along
+
+
+def _many_tracks_one_plate(
+    dets: list[_Detection], *, min_tracks: int, pos_sd_px: float, width_rsd: float
+) -> bool:
+    """The (strict) cross-track rule: many tracks found a plate at one tight
+    position, always about as wide."""
+    if len({d.track_id for d in dets}) < min_tracks:
+        return False
+    pos_sd = max(statistics.pstdev([d.cx for d in dets]), statistics.pstdev([d.cy for d in dets]))
+    widths = [d.width for d in dets]
+    mean_w = statistics.fmean(widths)
+    w_rsd = statistics.pstdev(widths) / mean_w if mean_w > 0 else 1.0
+    return pos_sd <= pos_sd_px and w_rsd <= width_rsd
+
+
+def _spot(dets: list[_Detection], source: str) -> dict:
+    return {
+        "cx": round(statistics.fmean(d.cx for d in dets), 1),
+        "cy": round(statistics.fmean(d.cy for d in dets), 1),
+        "n_dets": len(dets),
+        "n_tracks": len({d.track_id for d in dets}),
+        "width_px": round(statistics.median(d.width for d in dets), 1),
+        "source": source,
+        "texts": sorted({d.text for d in dets if d.text})[:8],
+    }
+
+
+def find_static_spots(
     records: list[dict],
     car_index: dict[tuple[int, int], tuple[int, int, int, int]] | None = None,
     sub_size: tuple[int, int] | None = None,
@@ -136,115 +239,41 @@ def find_static_spots(  # noqa: C901
     ``(track_id, snap_index)`` whose detection provably moves with its
     car (immune from marking).
     """
-    car_index = car_index or {}
-    scale: tuple[float, float] | None = None
-    if sub_size and img_size and sub_size[0] > 0 and sub_size[1] > 0:
-        scale = (img_size[0] / sub_size[0], img_size[1] / sub_size[1])
-
-    # cx, cy, width, track_id, snap_index, text -- one row per detection
-    dets: list[tuple[float, float, float, int, int, str]] = []
-    by_track: dict[int, list[int]] = defaultdict(list)
-    for r in records:
-        bb = r.get("det_bbox")
-        if not bb:
-            continue
-        # Reads from the fullframe bottom-centre retry are often parked
-        # cars; learning spots from them flagged moving cars' plates that
-        # pass the same pixels. mark_static_suspects still checks them.
-        if r.get("bottom_retry"):
-            continue
-        cx, cy = _center(bb)
-        tid = int(r["track_id"])
-        dets.append(
-            (cx, cy, float(bb[2] - bb[0]), tid, int(r["snap_index"]), r.get("ocr_text") or "")
-        )
-        by_track[tid].append(len(dets) - 1)
-
-    def car_img_bbox(tid: int, snap: int) -> tuple[float, float, float, float] | None:
-        if scale is None:
-            return None
-        bb = car_index.get((tid, snap))
-        if bb is None:
-            return None
-        sx, sy = scale
-        return (bb[0] * sx, bb[1] * sy, bb[2] * sx, bb[3] * sy)
-
-    seed_idx: set[int] = set()
+    dets = _detections(records)
+    seeds: set[int] = set()
     consistent_keys: set[tuple[int, int]] = set()
-    for tid, idxs in by_track.items():
-        for a in range(len(idxs)):
-            ia = idxs[a]
-            da = dets[ia]
-            car_a = car_img_bbox(tid, da[4])
-            if car_a is None:
-                continue
-            for b in range(a + 1, len(idxs)):
-                ib = idxs[b]
-                db = dets[ib]
-                car_b = car_img_bbox(tid, db[4])
-                if car_b is None:
-                    continue
-                pred = _predicted_motion((da[0], da[1]), car_a, car_b)
-                pred_mag = math.hypot(*pred)
-                if pred_mag < min_predicted_px:
-                    continue  # ambiguous: vanishing zone / crawling car
-                act = (db[0] - da[0], db[1] - da[1])
-                act_mag = math.hypot(*act)
-                resid = math.hypot(act[0] - pred[0], act[1] - pred[1])
-                if act_mag <= static_motion_frac * pred_mag:
-                    seed_idx.add(ia)
-                    seed_idx.add(ib)
-                elif resid <= (
-                    DEFAULT_CONSISTENT_RESID_FRAC * pred_mag + DEFAULT_CONSISTENT_RESID_FLOOR_PX
-                ):
-                    consistent_keys.add((tid, da[4]))
-                    consistent_keys.add((tid, db[4]))
+    if car_index and sub_size and img_size and sub_size[0] > 0 and sub_size[1] > 0:
+        seeds, consistent_keys = _compare_with_the_car(
+            dets,
+            car_index,
+            (img_size[0] / sub_size[0], img_size[1] / sub_size[1]),
+            min_predicted_px=min_predicted_px,
+            static_motion_frac=static_motion_frac,
+        )
 
     # Spatial clustering: a 3x3-neighbourhood cluster becomes a spot
     # when it contains affine-static seeds, or independently satisfies
     # the (strict) cross-track parked-plate signature.
-    cell = radius_px
     grid: dict[tuple[int, int], list[int]] = defaultdict(list)
     for i, d in enumerate(dets):
-        grid[(int(d[0] // cell), int(d[1] // cell))].append(i)
-
+        grid[(int(d.cx // radius_px), int(d.cy // radius_px))].append(i)
+    around = [(dx, dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)]
     spots: list[dict] = []
-    for key in grid:
-        members: list[int] = []
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                members.extend(grid.get((key[0] + dx, key[1] + dy), ()))
-        if not members:
-            continue
-        n_seeds = sum(1 for i in members if i in seed_idx)
-        has_seed = n_seeds >= 2
-        cross = False
-        tids = {dets[i][3] for i in members}
-        if len(tids) >= cross_min_tracks:
-            xs = [dets[i][0] for i in members]
-            ys = [dets[i][1] for i in members]
-            ws = [dets[i][2] for i in members]
-            pos_sd = max(statistics.pstdev(xs), statistics.pstdev(ys))
-            mean_w = statistics.fmean(ws)
-            w_rsd = statistics.pstdev(ws) / mean_w if mean_w > 0 else 1.0
-            cross = pos_sd <= cross_pos_sd_px and w_rsd <= cross_width_rsd
-        if not (has_seed or cross):
-            continue
+    for gx, gy in grid:
+        members = [i for dx, dy in around for i in grid.get((gx + dx, gy + dy), ())]
+        cluster = [dets[i] for i in members]
         # Spot geometry from the seed dets when present (they are the
         # proven-static ones); otherwise from the whole cluster.
-        core = [i for i in members if i in seed_idx] if has_seed else members
-        texts = sorted({dets[i][5] for i in core if dets[i][5]})[:8]
-        spots.append(
-            {
-                "cx": round(statistics.fmean(dets[i][0] for i in core), 1),
-                "cy": round(statistics.fmean(dets[i][1] for i in core), 1),
-                "n_dets": len(core),
-                "n_tracks": len({dets[i][3] for i in core}),
-                "width_px": round(statistics.median(dets[i][2] for i in core), 1),
-                "source": "within_track" if has_seed else "cross_track",
-                "texts": texts,
-            }
-        )
+        proven = [dets[i] for i in members if i in seeds]
+        if len(proven) >= 2:
+            spots.append(_spot(proven, "within_track"))
+        elif _many_tracks_one_plate(
+            cluster,
+            min_tracks=cross_min_tracks,
+            pos_sd_px=cross_pos_sd_px,
+            width_rsd=cross_width_rsd,
+        ):
+            spots.append(_spot(cluster, "cross_track"))
 
     # collapse near-duplicate spots from overlapping neighbourhoods
     spots.sort(key=lambda s: (-s["n_dets"], s["cx"], s["cy"]))
