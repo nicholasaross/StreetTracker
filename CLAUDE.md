@@ -251,8 +251,9 @@ publishes `makemodel-<run>`.
    session files, with one copy of each shared helper (same day), the old tools removed
    (same day: [what went, and how to get it back](docs/history/project.md#old-tools-retired-2026-12-26)),
    a lighter gallery with a refresh that reads only what changed (same day), no 4K snaps of
-   a track that is out of sight (2026-12-27), and the PC's scheduled tasks and CI's versions kept
-   in the repo (same day).
+   a track that is out of sight (2026-12-27), the PC's scheduled tasks and CI's versions kept
+   in the repo (same day), and the longest functions split
+   (same day: [what is where now](docs/history/project.md#the-longest-functions-split-2026-12-27)).
    The rest are unapproved proposals; ask before starting one.
 4. **JetPack 7.** Blocked until `scripts/check_jp7_wheel.ps1` exits 0. Stay on JetPack 6; the
    plan is in [`docs/deployment.md`](docs/deployment.md#jetpack-7-upgrade-plan).
@@ -551,13 +552,13 @@ sees them. Either run from PowerShell / cmd, or prefix with
 
 ## Tests and CI
 
-Tests at HEAD (2026-12-27): **about 2,300 passing on the dev box, on Python 3.10.**
+Tests at HEAD (2026-12-27): **about 2,400 passing on the dev box, on Python 3.10.**
 CI runs them in two jobs: `test` (no torch; the 9 torch-gated classifier modules
 skip there) and `test-torch` (the `test_makemodel` directory, which holds those 9
-modules among its 210 tests, on CPU wheels). CI also
+modules among its 219 tests, on CPU wheels). CI also
 enforces `ruff check`, `ruff format --check`, `mypy` (`[tool.mypy]` in
-`pyproject.toml`) and a complexity limit of 15: the functions already over it
-carry `# noqa: C901` on their definition, so drop the marker when you split one.
+`pyproject.toml`) and a complexity limit of 15. No function is over it: split one
+that grows past it, and don't exempt it with a `# noqa: C901`.
 The tracked `.claude/*.py` scripts are checked too, without being run: CI runs
 pyflakes over them (`ruff check --select F .claude/`), and
 `tests/test_claude_scripts.py` fails when one uses a package name that no longer
@@ -600,7 +601,7 @@ make, model, year and colour, a per-car metadata editor and the `/stats` traffic
   `class_suspect` tracks are excluded. Speed is in px/s unless `configs/showcase.json` sets a
   calibration; mph is approximate (one global factor, no perspective).
 - **A refresh reads only the sessions that changed** (2 to 3 s; the first build after a start takes
-  about 30). `/stats` keeps one tally per session (`web/stats._tally_session`), and the gallery keeps
+  about 30). `/stats` keeps one tally per session (`web/stats_tally.py`), and the gallery keeps
   what it read of each session and that session's cars (`web/aggregate._session_cars`). Three rules
   follow:
   - Anything read per session must be listed in `_stats_files` or `_session_files`, or a change to it

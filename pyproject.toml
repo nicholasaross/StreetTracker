@@ -123,10 +123,9 @@ src = ["src", "tests"]
 select = ["E", "F", "I", "B", "UP", "SIM", "C4", "C901"]
 
 [tool.ruff.lint.mccabe]
-# A ratchet, not a target. The functions already over this limit on
-# 2026-11-10 carry a `# noqa: C901` at their definition; anything new, or
-# anything that grows past the limit, fails lint. When you split one of the
-# marked functions, drop its noqa.
+# No function in src/ or tests/ is over this limit, so none carries a
+# `# noqa: C901` (the last were split on 2026-12-27). One that grows past it
+# fails lint: split it.
 max-complexity = 15
 
 [tool.ruff.lint.per-file-ignores]

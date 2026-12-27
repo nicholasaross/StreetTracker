@@ -49,7 +49,7 @@ minutes ([measurements](history/project.md#a-faster-enrich-2026-12-25)).
 ## Showcase website
 
 `streettracker showcase` serves a local website (`src/streettracker/web/`:
-`aggregate.py` + `metadata.py` + `stats.py` + `server.py` + `pages.py` + jinja2
+`aggregate.py` + `metadata.py` + `classify.py` + `stats*.py` + `server.py` + `pages.py` + jinja2
 `templates/`) that browses the _enriched_ cars across every session in an
 output root — plate-read (ANPR) cars joined to DVSA make/model/year/colour —
 with the regularly-appearing ones featured, plus a per-car metadata editor
@@ -108,8 +108,10 @@ uv run streettracker showcase --output-root output   # http://127.0.0.1:8090/
   each page, and every other request, for 1.3-2.6 s. It now takes about 0.1 s.
 - **Statistics page** (`/stats`, `web/stats.build_stats`) — each session's
   contribution is computed once and kept until one of that session's files
-  changes (`_tally_session`, `common/filememo.py`), so a refresh re-reads only
-  the sessions that changed; the first build after a start reads them all.
+  changes (`web/stats_tally.py`, `common/filememo.py`), so a refresh re-reads only
+  the sessions that changed; the first build after a start reads them all. The
+  speeds are worked out in `web/stats_speeds.py`, and the arrival waves of
+  `/schedule` in `web/stats_patterns.py`.
   Traffic analytics
   over **all** vehicle tracks (`class_name=="car"`, not just the plated subset;
   bucketed by camera-local `time_start`, so a multi-date session splits
@@ -133,7 +135,8 @@ uv run streettracker showcase --output-root output   # http://127.0.0.1:8090/
 ## Operator control panel
 
 `streettracker control` serves a standalone web app (`src/streettracker/control/`:
-`server.py` + `orin.py` + `introspect.py` + jinja2 `templates/`) on the dev box
+`server.py` + `orin.py` + `introspect.py` + jinja2 `templates/`; the package's
+docstring lists every module) on the dev box
 that lets the **operator drive the day-to-day procedures without Claude attached
 — zero tokens once running**. It is a sibling to the showcase site (separate
 port, separate concern), built on the same aiohttp + jinja2 + dependency-free
@@ -167,7 +170,7 @@ pwsh -NoProfile -File scripts/control_panel.ps1      # the same in a window of i
   the device's clocks are not locked, which is how a reboot leaves them, and
   names the command that locks them. A row in the session table says "missed
   N % of frames" when the tracker had no time for 3 % or more of the frames the
-  camera sent (`introspect.SLOW_MISSED_SHARE`). Sessions recorded before the
+  camera sent (`local_sessions.SLOW_MISSED_SHARE`). Sessions recorded before the
   runtime counted those frames show nothing, slow or not.
 
 **Phase 1 — decision radiator (shipped, read-only).** Orin live-session status
@@ -175,7 +178,7 @@ pwsh -NoProfile -File scripts/control_panel.ps1      # the same in a window of i
 `remote_inventory`), local session inventory + enrichment badges (ALPR / DVSA /
 vehicles / make-model), corpus stats (`runs/uk_crops_*/manifest.json`),
 production-model metadata, training-run make@1 charts, and **retrain / promote
-recommendations with the evidence numbers** (`introspect.retrain_recommendation`
+recommendations with the evidence numbers** (`recommend.retrain_recommendation`
 / `promote_recommendation`; defaults: retrain if +15 % cars / +3 makes / +5k
 crops vs the model's recorded training corpus, promote if a run beats production
 make@1 by ≥0.5 pp). Reuses `cli.pull` SSH/inventory helpers (made non-fatal +
