@@ -2,13 +2,14 @@
 
 These avoid pulling in torch / the plate models by exercising:
 - the top-level dispatcher's routing into each ALPR subcommand
-- the snap-discovery and per-track rollup helpers in ``cli.alpr_run``
+- snap discovery, and the per-track rollup helpers in ``cli.alpr_run``
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
+from streettracker.analysis.snap_assets import discover_vehicle_snaps
 from streettracker.cli import alpr_run
 
 
@@ -40,7 +41,7 @@ def test_discover_snaps_filters_to_vehicle(tmp_path: Path) -> None:
     (tmp_path / "vehicle_1_hq.jpg").write_bytes(b"")
     (tmp_path / "vehicle_1.jpg").write_bytes(b"")
 
-    snaps = alpr_run._discover_snaps(tmp_path)
+    snaps = discover_vehicle_snaps(tmp_path)
     names = [p.name for (p, *_rest) in snaps]
     # Vehicle main snaps only, sorted
     assert names == [

@@ -5,8 +5,10 @@ The trajectories are synthetic: a box moving along a straight stripe of road.
 
 from __future__ import annotations
 
+import random
 from itertools import permutations
 
+import numpy as np
 import pytest
 
 from streettracker.common.door_zone import DoorZone
@@ -91,6 +93,122 @@ def test_road_gate_rejects_point_outside_polygon() -> None:
     gate = RoadGate.from_config(cfg, FW, FH)
     # Top-left corner of frame -- well outside the central stripe.
     assert not gate.contains(20.0, 20.0)
+
+
+def test_the_axis_is_the_long_direction_of_any_road() -> None:
+    """Checked against numpy's own eigenvectors, on 300 roads traced at random.
+    The axis points down the picture, towards the camera, and the road runs
+    from 0 at its far end to 1 at its near end."""
+    rng = random.Random(5)
+    flipped = 0
+    for _ in range(300):
+        polygon = [(rng.random(), rng.random()) for _ in range(rng.randint(3, 8))]
+        gate = RoadGate.from_config(
+            RoadGateConfig(polygon_frac=polygon, trigger_t_prime=[0.5]), FW, FH
+        )
+        points = np.array(polygon) * (FW, FH)
+        assert gate.polygon_px == [tuple(p) for p in points]
+        assert (gate.centroid_x, gate.centroid_y) == pytest.approx(points.mean(axis=0))
+        _values, vectors = np.linalg.eigh(np.cov(points.T, bias=True))
+        longest = vectors[:, 1]
+        if longest[1] < 0:
+            longest, flipped = -longest, flipped + 1
+        assert (gate.axis_x, gate.axis_y) == pytest.approx(tuple(longest), abs=1e-6)
+        along = (points - points.mean(axis=0)) @ longest
+        assert (gate.t_min_raw, gate.t_max_raw) == pytest.approx((along.min(), along.max()))
+        ends = [gate.t_norm(*p) for p in points]
+        assert (min(ends), max(ends)) == pytest.approx((0.0, 1.0))  # type: ignore[type-var]
+    assert 50 < flipped < 250  # both ways round were tried
+
+
+@pytest.mark.parametrize(
+    ("polygon", "axis"),
+    [
+        (ROAD_POLY, (1.0, 0.0)),
+        ([(0.45, 0.1), (0.55, 0.1), (0.55, 0.9), (0.45, 0.9)], (0.0, 1.0)),
+    ],
+)
+def test_a_road_along_an_edge_of_the_picture(
+    polygon: list[tuple[float, float]], axis: tuple[float, float]
+) -> None:
+    gate = RoadGate.from_config(RoadGateConfig(polygon_frac=polygon, trigger_t_prime=[0.5]), FW, FH)
+    assert (gate.axis_x, gate.axis_y) == pytest.approx(axis, abs=1e-9)
+
+
+@pytest.mark.parametrize(
+    ("wrong", "message"),
+    [
+        ({"polygon_frac": ROAD_POLY[:2]}, "road polygon needs at least 3 vertices"),
+        ({"trigger_t_prime": []}, "road gate has no triggers"),
+        (
+            {"trigger_directions": ["both"]},
+            "trigger_directions length must match trigger_t_prime length (1 vs 2)",
+        ),
+        (
+            {"trigger_directions": ["both", "up"]},
+            "invalid trigger direction 'up'; expected one of ('forward', 'reverse', 'both')",
+        ),
+        (
+            {"t_usable_frac": (0.5, 0.5)},
+            "t_usable_frac must satisfy 0 <= lo < hi <= 1, got (0.5, 0.5)",
+        ),
+        (
+            {"t_usable_frac": (-0.1, 0.5)},
+            "t_usable_frac must satisfy 0 <= lo < hi <= 1, got (-0.1, 0.5)",
+        ),
+        (
+            {"pipeline_t_usable_by_direction": {"both": (0.1, 0.2)}},
+            "pipeline_t_usable_by_direction key must be 'forward' or 'reverse', got 'both'",
+        ),
+        (
+            {"pipeline_t_usable_by_direction": {"forward": 0.3}},
+            "pipeline_t_usable_by_direction['forward'] must be a [lo, hi] pair, got 0.3",
+        ),
+        (
+            {"pipeline_t_usable_by_direction": {"reverse": (0.3,)}},
+            "pipeline_t_usable_by_direction['reverse'] must be a [lo, hi] pair, got (0.3,)",
+        ),
+        (
+            {"pipeline_t_usable_by_direction": {"reverse": ("a", "b")}},
+            "pipeline_t_usable_by_direction['reverse'] must be a [lo, hi] pair, got ('a', 'b')",
+        ),
+        (
+            {"pipeline_t_usable_by_direction": {"forward": (0.1, 0.2), "reverse": (0.5, 1.1)}},
+            "pipeline_t_usable_by_direction['reverse'] must satisfy 0 <= lo < hi <= 1, "
+            "got (0.5, 1.1)",
+        ),
+    ],
+)
+def test_a_road_gate_that_makes_no_sense_is_refused(wrong: dict, message: str) -> None:
+    settings = {"polygon_frac": ROAD_POLY, "trigger_t_prime": [0.25, 0.75], **wrong}
+    with pytest.raises(ValueError) as raised:
+        RoadGate.from_config(RoadGateConfig(**settings), FW, FH)
+    assert str(raised.value) == message
+
+
+def test_the_gates_settings_are_kept_as_given() -> None:
+    gate = RoadGate.from_config(
+        RoadGateConfig(
+            polygon_frac=ROAD_POLY,
+            trigger_t_prime=[0.25, 0.75],
+            trigger_directions=["forward", "reverse"],
+            t_usable_frac=(0.1, 0.45),
+            pipeline_t_usable_by_direction={"forward": [0.1, 0.2], "reverse": [0.3, 0.6]},  # type: ignore[dict-item]
+        ),
+        FW,
+        FH,
+    )
+    assert (gate.t_usable_lo, gate.t_usable_hi) == (0.1, 0.45)
+    assert gate.triggers_t_prime == (0.25, 0.75)
+    assert gate.trigger_directions == ("forward", "reverse")
+    assert (gate.pipeline_band_forward, gate.pipeline_band_reverse) == ((0.1, 0.2), (0.3, 0.6))
+    one = RoadGateConfig(
+        polygon_frac=ROAD_POLY,
+        trigger_t_prime=[0.5],
+        pipeline_t_usable_by_direction={"reverse": (0.3, 0.6)},
+    )
+    gate = RoadGate.from_config(one, FW, FH)
+    assert (gate.pipeline_band_forward, gate.pipeline_band_reverse) == (None, (0.3, 0.6))
 
 
 def test_left_to_right_traversal_fires_three_trigger_crossings() -> None:
@@ -929,6 +1047,14 @@ def test_pipeline_reverse_band_extends_beyond_base_band() -> None:
         )
         fires_fwd += int(d.should_fire)
     assert fires_fwd == 0
+
+
+def test_pipeline_uses_the_base_band_while_a_car_stands_still() -> None:
+    """Standing still tells nothing about where it is going."""
+    p = _band_planner({"forward": (0.1, 0.2), "reverse": (0.8, 0.9)}, t_usable=(0.3, 0.6))
+    box = _bbox_at(_t_to_x(0.5), FH * 0.5)
+    decisions = [p.consider_pipeline(1, box, f, wall_ms=1000.0 * (f + 1)) for f in range(3)]
+    assert [d.reason for d in decisions] == ["pipeline"] * 3
 
 
 def test_pipeline_band_validation_errors() -> None:

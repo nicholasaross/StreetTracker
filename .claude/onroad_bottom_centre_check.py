@@ -78,6 +78,11 @@ from streettracker.analysis.alpr.preferred import FastPlateOcrRecognizer, OpenIm
 from streettracker.analysis.alpr.runner import PipelineRunner
 from streettracker.analysis.alpr.staticfilter import find_static_spots, mark_static_suspects
 from streettracker.analysis.dvsa import is_canonical_uk_plate
+from streettracker.analysis.snap_assets import (
+    load_bbox_index,
+    load_done_bbox_index,
+    resolve_bbox_hint_window,
+)
 from streettracker.common.geometry import iou
 
 SNAP_W, SNAP_H = 4512, 2512
@@ -183,8 +188,8 @@ def main() -> None:
     directions = {tid: str(r.get("direction") or "") for tid, r in data.items()}
     poly = load_road_polygon(args.road_polygon)
     assert poly, "road polygon needed"
-    bbox_index, sub_size = ar._load_bbox_index(sd)
-    done_index = ar._load_done_bbox_index(sd)
+    bbox_index, sub_size = load_bbox_index(sd)
+    done_index = load_done_bbox_index(sd)
     ghost_rects, ghost_src = ar._load_ghost_mask(args.ghost_mask)
 
     # 1. snaps the retry can reach.
@@ -195,7 +200,7 @@ def main() -> None:
         cached = boxes_by_img.get(r["image"])
         if not cached:
             continue
-        hint = ar._resolve_bbox_hint_window(
+        hint = resolve_bbox_hint_window(
             Path(r["image_path"]), r["track_id"], r["snap_index"], bbox_index, sub_size,
             lookahead=3, done_index=done_index,
         )

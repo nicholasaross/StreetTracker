@@ -38,7 +38,7 @@ from typing import Any
 
 from aiohttp import web
 
-from streettracker.control import introspect, jobs, orin, playbooks
+from streettracker.control import introspect, jobs, orin, playbooks, read_cache, training
 from streettracker.web.pages import BRAND_SVGS, picture, render, set_up_pages
 
 logger = logging.getLogger(__name__)
@@ -82,7 +82,7 @@ class _State:
         # Persist whatever this scan newly learned. A no-op when nothing
         # changed, so the steady-state poll costs nothing extra; the point is
         # that the NEXT panel start doesn't re-glob 400k files.
-        introspect.save_cache()
+        read_cache.save_cache()
 
     def refresh_orin(self) -> None:
         self.orin = orin.orin_live_snapshot(
@@ -148,6 +148,17 @@ def _require_local(request: web.Request) -> None:
         raise web.HTTPForbidden(text="control actions are restricted to localhost")
 
 
+async def _json_object(request: web.Request) -> dict[str, Any]:
+    """The request's body, which has to be a JSON object."""
+    try:
+        body = await request.json()
+    except ValueError:  # includes json.JSONDecodeError
+        raise web.HTTPBadRequest(text="body must be JSON") from None
+    if not isinstance(body, dict):
+        raise web.HTTPBadRequest(text="body must be a JSON object")
+    return body
+
+
 # ----------------------------------------------------------------------
 # Routes
 # ----------------------------------------------------------------------
@@ -210,12 +221,7 @@ async def _api_job(request: web.Request) -> web.Response:
 async def _api_submit_job(request: web.Request) -> web.Response:
     """Launch a documented process as a job (localhost-only)."""
     _require_local(request)
-    try:
-        body = await request.json()
-    except ValueError:  # includes json.JSONDecodeError
-        raise web.HTTPBadRequest(text="body must be JSON") from None
-    if not isinstance(body, dict):
-        raise web.HTTPBadRequest(text="body must be a JSON object")
+    body = await _json_object(request)
     kind = body.get("kind")
     if kind not in ALLOWED_JOB_KINDS:
         raise web.HTTPBadRequest(text=f"unknown or disallowed job kind: {kind!r}")
@@ -247,15 +253,9 @@ async def _api_playbook(request: web.Request) -> web.Response:
     return web.json_response(runner.snapshot(pb))
 
 
-async def _api_submit_playbook(request: web.Request) -> web.Response:  # noqa: C901
-    """Launch a multi-step playbook (localhost-only; destructive ones need confirm)."""
-    _require_local(request)
-    try:
-        body = await request.json()
-    except ValueError:
-        raise web.HTTPBadRequest(text="body must be JSON") from None
-    if not isinstance(body, dict):
-        raise web.HTTPBadRequest(text="body must be a JSON object")
+def _playbook_asked_for(body: dict[str, Any]) -> str:
+    """The playbook's name. Refuses one that doesn't exist, and a destructive
+    one that the operator hasn't confirmed."""
     name = body.get("name")
     if not isinstance(name, str):
         raise web.HTTPBadRequest(text="name must be a string")
@@ -264,19 +264,25 @@ async def _api_submit_playbook(request: web.Request) -> web.Response:  # noqa: C
         raise web.HTTPBadRequest(text=f"unknown playbook: {name!r}")
     if meta["destructive"] and body.get("confirm") is not True:
         raise web.HTTPBadRequest(text=f"'{name}' is destructive — resubmit with confirm=true")
+    return name
 
-    state = request.app[STATE]
-    ctx = playbooks.PlaybookContext(
+
+def _playbook_context(state: _State) -> playbooks.PlaybookContext:
+    return playbooks.PlaybookContext(
         output_root=state.output_root,
         runs_dir=state.runs_dir,
-        model_path=state.model_path or introspect.production_model_path(),
+        model_path=state.model_path or training.production_model_path(),
         orin_host=state.orin_host,
         orin_user=state.orin_user,
         orin_key=state.orin_key,
         remote_parent=state.remote_parent,
         target=str(state.output_root),
     )
-    kwargs: dict[str, Any] = {}
+
+
+async def _playbook_args(name: str, body: dict[str, Any], state: _State) -> dict[str, Any]:
+    """What this playbook takes besides the context: the operator's choices,
+    and for a roll the session that the device is recording."""
     if name == "enrich":
         session = body.get("session")
         if (
@@ -285,8 +291,8 @@ async def _api_submit_playbook(request: web.Request) -> web.Response:  # noqa: C
             or not (state.output_root / session).is_dir()
         ):
             raise web.HTTPBadRequest(text="enrich requires a valid local session")
-        kwargs["session"] = session
-    elif name == "roll":
+        return {"session": session}
+    if name == "roll":
         # Resolve the live session over SSH; refuse if the device is down/idle.
         snap = await asyncio.to_thread(
             orin.orin_live_snapshot,
@@ -297,27 +303,36 @@ async def _api_submit_playbook(request: web.Request) -> web.Response:  # noqa: C
         )
         if not snap.reachable or snap.service_active != "active" or not snap.live_session:
             raise web.HTTPBadRequest(text="roll needs the device reachable and actively recording")
-        kwargs["old_session"] = snap.live_session
-    elif name == "build-train":
+        return {"old_session": snap.live_session}
+    if name == "build-train":
         cap = body.get("max_per_car")
-        if cap is not None:
-            if isinstance(cap, bool) or not isinstance(cap, int) or not 1 <= cap <= 100_000:
-                raise web.HTTPBadRequest(text="max_per_car must be a positive whole number")
-            kwargs["max_per_car"] = cap
-    elif name == "promote":
+        if cap is None:
+            return {}
+        if isinstance(cap, bool) or not isinstance(cap, int) or not 1 <= cap <= 100_000:
+            raise web.HTTPBadRequest(text="max_per_car must be a positive whole number")
+        return {"max_per_car": cap}
+    if name == "promote":
         run = body.get("run")
         if run is not None and not isinstance(run, str):
             raise web.HTTPBadRequest(text="run must be a string")
-        if run:
-            kwargs["run_name"] = run
+        return {"run_name": run} if run else {}
+    return {}
 
+
+async def _api_submit_playbook(request: web.Request) -> web.Response:
+    """Launch a multi-step playbook (localhost-only; destructive ones need confirm)."""
+    _require_local(request)
+    body = await _json_object(request)
+    name = _playbook_asked_for(body)
+    state = request.app[STATE]
+    args = await _playbook_args(name, body, state)
     try:
-        label, steps = playbooks.build_playbook(name, ctx, **kwargs)
+        label, steps = playbooks.build_playbook(name, _playbook_context(state), **args)
     except ValueError as exc:
         raise web.HTTPBadRequest(text=str(exc)) from None
     runner = request.app[PLAYBOOKS]
     try:
-        pb = runner.submit(name, steps, label=label, target=kwargs.get("session"))
+        pb = runner.submit(name, steps, label=label, target=args.get("session"))
     except playbooks.PlaybookBusy as exc:
         raise web.HTTPConflict(text=str(exc)) from None
     return web.json_response(runner.snapshot(pb))
@@ -477,7 +492,7 @@ def build_app(
     # re-globs every session directory and re-parses every data.json. That cost
     # is O(files under output/) and lands exactly when you restart the panel
     # after a big pull -- cold OS cache, disk still busy with the enrich.
-    introspect.load_cache(output_root)
+    read_cache.load_cache(output_root)
 
     # allow_torch=False keeps startup off the torch import path; the background
     # rescan fills model metadata in moments.

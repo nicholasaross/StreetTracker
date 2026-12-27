@@ -371,23 +371,26 @@ def _strip_comments(data: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in data.items() if not k.startswith("_")}
 
 
-def _load(cls: Any, data: Any, path: str) -> Any:  # noqa: C901
+# The plain field types: the JSON value each one takes, and what an error calls it.
+_PLAIN: dict[Any, tuple[type | tuple[type, ...], str]] = {
+    bool: (bool, "bool"),
+    int: (int, "int"),
+    float: ((int, float), "number"),  # 60 instead of 60.0 is a common JSON convention
+    str: (str, "string"),
+    Path: (str, "string for Path"),
+}
+
+
+def _load(cls: Any, data: Any, path: str) -> Any:
     """Recursive type-driven loader.
 
     ``path`` is the JSON path of the current node, used purely for
     error messages.
     """
-    # Optional / Union (e.g. ``SnapGateSpec | None``).
     origin = typing.get_origin(cls)
+    # Optional / Union (e.g. ``SnapGateSpec | None``).
     if origin is typing.Union or origin is types.UnionType:
-        args = [a for a in typing.get_args(cls) if a is not type(None)]
-        if data is None:
-            if type(None) in typing.get_args(cls):
-                return None
-            raise ConfigError(f"{path}: expected {cls}, got null")
-        if len(args) != 1:
-            raise ConfigError(f"{path}: complex unions not supported in config schema ({cls})")
-        return _load(args[0], data, path)
+        return _load_optional(cls, data, path)
 
     # Dataclass -- recurse over declared fields.
     if dataclasses.is_dataclass(cls) and isinstance(cls, type):
@@ -397,26 +400,8 @@ def _load(cls: Any, data: Any, path: str) -> Any:  # noqa: C901
             )
         return _load_dataclass(cls, _strip_comments(data), path)
 
-    # Tuple of fixed type (e.g. ``tuple[float, ...]``).
     if origin is tuple:
-        if not isinstance(data, list):
-            raise ConfigError(f"{path}: expected list for tuple field, got {type(data).__name__}")
-        # Use a distinct name from the list-typed ``args`` bound in
-        # the Union branch above; mypy otherwise complains about the
-        # re-assignment narrowing list[Any] -> tuple[Any, ...].
-        tuple_args = typing.get_args(cls)
-        # ``tuple[X, ...]`` -- homogenous, variable-length
-        if len(tuple_args) == 2 and tuple_args[1] is Ellipsis:
-            return tuple(_load(tuple_args[0], v, f"{path}[{i}]") for i, v in enumerate(data))
-        # ``tuple[X, Y]`` -- fixed-length, mixed types
-        if len(data) != len(tuple_args):
-            raise ConfigError(
-                f"{path}: expected exactly {len(tuple_args)} elements, got {len(data)}"
-            )
-        return tuple(
-            _load(t, v, f"{path}[{i}]")
-            for i, (t, v) in enumerate(zip(tuple_args, data, strict=True))
-        )
+        return _load_tuple(typing.get_args(cls), data, path)
 
     # Dict (left untyped for now -- e.g. tracking.by_class).
     if origin is dict or cls is dict:
@@ -424,37 +409,46 @@ def _load(cls: Any, data: Any, path: str) -> Any:  # noqa: C901
             raise ConfigError(f"{path}: expected object, got {type(data).__name__}")
         return data
 
-    # Path: JSON string -> pathlib.Path
-    if cls is Path:
-        if not isinstance(data, str):
-            raise ConfigError(f"{path}: expected string for Path, got {type(data).__name__}")
-        return Path(data)
-
-    # Primitives.
-    if cls is bool:
-        # Check bool BEFORE int (bool is a subclass of int in Python).
-        if not isinstance(data, bool):
-            raise ConfigError(f"{path}: expected bool, got {type(data).__name__}")
-        return data
-    if cls is int:
-        if isinstance(data, bool) or not isinstance(data, int):
-            raise ConfigError(f"{path}: expected int, got {type(data).__name__}")
-        return data
-    if cls is float:
-        # Accept int as float (common JSON convention -- 60 instead of 60.0).
-        if isinstance(data, bool) or not isinstance(data, (int, float)):
-            raise ConfigError(f"{path}: expected number, got {type(data).__name__}")
-        return float(data)
-    if cls is str:
-        if not isinstance(data, str):
-            raise ConfigError(f"{path}: expected string, got {type(data).__name__}")
-        return data
+    if cls in _PLAIN:
+        takes, name = _PLAIN[cls]
+        # In Python a bool is an int as well. Here only a bool field takes one.
+        if not isinstance(data, takes) or (isinstance(data, bool) and cls is not bool):
+            raise ConfigError(f"{path}: expected {name}, got {type(data).__name__}")
+        return cls(data)
 
     # Any / object -- pass through (rare; only fields explicitly typed Any).
     if cls is Any:
         return data
 
     raise ConfigError(f"{path}: unsupported config field type {cls!r}")
+
+
+def _load_optional(cls: Any, data: Any, path: str) -> Any:
+    """A field of one type, or ``None`` if its declaration says so."""
+    declared = typing.get_args(cls)
+    if data is None:
+        if type(None) in declared:
+            return None
+        raise ConfigError(f"{path}: expected {cls}, got null")
+    kinds = [a for a in declared if a is not type(None)]
+    if len(kinds) != 1:
+        raise ConfigError(f"{path}: complex unions not supported in config schema ({cls})")
+    return _load(kinds[0], data, path)
+
+
+def _load_tuple(kinds: tuple[Any, ...], data: Any, path: str) -> tuple[Any, ...]:
+    """A JSON list, as a tuple of ``kinds``."""
+    if not isinstance(data, list):
+        raise ConfigError(f"{path}: expected list for tuple field, got {type(data).__name__}")
+    # ``tuple[X, ...]`` -- homogenous, variable-length
+    if len(kinds) == 2 and kinds[1] is Ellipsis:
+        kinds = (kinds[0],) * len(data)
+    # ``tuple[X, Y]`` -- fixed-length, mixed types
+    if len(data) != len(kinds):
+        raise ConfigError(f"{path}: expected exactly {len(kinds)} elements, got {len(data)}")
+    return tuple(
+        _load(kind, v, f"{path}[{i}]") for i, (kind, v) in enumerate(zip(kinds, data, strict=True))
+    )
 
 
 def _load_dataclass(cls: type, data: dict[str, Any], path: str) -> Any:

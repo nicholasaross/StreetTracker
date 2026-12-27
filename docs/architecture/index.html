@@ -853,7 +853,7 @@ const N = {
   lead: 'Labels each identified car as resident, YMCA staff, visitor or brief from when it arrives and leaves, and mines recurring arrival waves into a weekly timetable.',
   specs: sp([['Buckets (4,164 cars)', 'visitor 2,403 · brief 685 · YMCA staff 68 · resident 32 · unclassified 976'], ['Signal', 'first crossing of the day; IN = R→L toward homes and gym'], ['Schedule', 'recurring waves over 134 days, typical stay from departure lag']]),
   html: '<p>Owner tags are deliberately not a resident prior: visiting family get tagged too.</p>',
-  files: ['src/streettracker/web/classify.py', 'src/streettracker/web/stats.py'], rel: ['web-showcase', 'en-vehicles'] },
+  files: ['src/streettracker/web/classify.py', 'src/streettracker/web/stats_patterns.py'], rel: ['web-showcase', 'en-vehicles'] },
 
 /* ---------------- training ---------------- */
 'ml-overview': { pid: 'ML', kind: 'Training', title: 'Training loop', lead: 'build → train → compare → promote, run by the control panel\'s build-train and promote playbooks.',
@@ -934,7 +934,7 @@ const N = {
   lead: 'Browses the enriched, plate-identified cars across every session, plus traffic, people and schedule statistics.',
   specs: sp([['Routes', '<code>/</code> · <code>/car/{plate}</code> · <code>/stats</code> · <code>/people</code> · <code>/schedule</code> · <code>/api/cars</code> · <code>/api/stats</code> · <code>PUT /api/cars/{plate}/metadata</code> · <code>POST /api/refresh</code>'], ['Data', 'read from the session sidecars and kept per session; only writes <code>showcase_metadata.json</code>'], ['Refresh', '2–3 s: reads only the sessions that changed'], ['Access', 'binds 127.0.0.1 by default; images through a <code>.jpg</code>-only route'], ['Hosting', 'Scheduled Task <code>StreetTrackerShowcase</code>; answers about 30 s after a start']]),
   html: '<p>The gallery page holds a row of data for every car and draws the cards 100 at a time as it is scrolled. Search, filters and favourites work on the rows, so they also find cars that have no card yet.</p><p>What was read of a session is kept until something it depends on changes: its files, the plate gate, or how often other sessions read the same plates. A start reads every session.</p><p>A code change needs a service restart. Stop the service before the <code>git pull</code>, because a running site uses changed pages at once.</p>',
-  files: ['src/streettracker/web/server.py', 'src/streettracker/web/aggregate.py', 'src/streettracker/web/stats.py', 'src/streettracker/web/classify.py'], rel: ['en-vehicles', 'en-classify', 'en-people'] },
+  files: ['src/streettracker/web/server.py', 'src/streettracker/web/aggregate.py', 'src/streettracker/web/stats.py', 'src/streettracker/web/stats_tally.py', 'src/streettracker/web/classify.py'], rel: ['en-vehicles', 'en-classify', 'en-people'] },
 'web-control': { pid: 'WEB-3', kind: 'Web app · dev box', title: 'Operator control panel (:8095)',
   imgs: [[A + 'site_control.webp', 'Dashboard: Orin status and pull estimate, production model and corpus, recommendations, playbooks, jobs.'], [A + 'site_training.webp', '/training during a B6 run (July 2026 capture from docs/assets).']],
   lead: 'Lets the operator run pulls, enrichment, training and promotion with no Claude session attached.',

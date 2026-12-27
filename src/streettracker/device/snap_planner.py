@@ -306,6 +306,25 @@ def compute_quality_score(
     return area_score * sharp_score
 
 
+def _centre(bbox: tuple[float, float, float, float]) -> tuple[float, float]:
+    x1, y1, x2, y2 = bbox
+    return (x1 + x2) * 0.5, (y1 + y2) * 0.5
+
+
+def _motion(prev_t: float | None, cur_t: float) -> TriggerDirection | None:
+    """Which way a track moves along the road, from its last two positions
+    there. ``None`` while that can't be told: on its first frame, and while it
+    stands still."""
+    if prev_t is None:
+        return None
+    delta = cur_t - prev_t
+    if delta > 1e-9:
+        return "forward"
+    if delta < -1e-9:
+        return "reverse"
+    return None
+
+
 def _pick_pipeline_interval(
     gate_cfg: RoadGateConfig,
     prev_tp: float | None,
@@ -319,20 +338,13 @@ def _pick_pipeline_interval(
     chosen direction's override is missing / non-positive) returns
     the base ``pipeline_interval_ms``.
     """
-    base = gate_cfg.pipeline_interval_ms
+    direction = _motion(prev_tp, cur_tp)
     overrides = gate_cfg.pipeline_interval_ms_by_direction
-    if not overrides or prev_tp is None:
-        return base
-    delta = cur_tp - prev_tp
-    if delta > 1e-9:
-        direction = "forward"
-    elif delta < -1e-9:
-        direction = "reverse"
-    else:
-        return base
+    if not overrides or direction is None:
+        return gate_cfg.pipeline_interval_ms
     candidate = overrides.get(direction)
     if candidate is None or candidate <= 0:
-        return base
+        return gate_cfg.pipeline_interval_ms
     return int(candidate)
 
 
@@ -346,6 +358,85 @@ def _bbox_area_frac(
     fw, fh = frame_size
     frame_area = max(1.0, float(fw) * float(fh))
     return (bw * bh) / frame_area
+
+
+def _checked_directions(cfg: RoadGateConfig) -> tuple[TriggerDirection, ...]:
+    """Each trigger's direction filter; ``"both"`` where the config has none."""
+    if cfg.trigger_directions is None:
+        return tuple("both" for _ in cfg.trigger_t_prime)
+    if len(cfg.trigger_directions) != len(cfg.trigger_t_prime):
+        raise ValueError(
+            "trigger_directions length must match trigger_t_prime length "
+            f"({len(cfg.trigger_directions)} vs {len(cfg.trigger_t_prime)})"
+        )
+    for d in cfg.trigger_directions:
+        if d not in _VALID_DIRECTIONS:
+            raise ValueError(
+                f"invalid trigger direction {d!r}; expected one of {_VALID_DIRECTIONS}"
+            )
+    return tuple(cfg.trigger_directions)
+
+
+def _checked_pipeline_bands(cfg: RoadGateConfig) -> dict[str, tuple[float, float]]:
+    """The pipeline bands that the config sets for one direction of motion."""
+    bands: dict[str, tuple[float, float]] = {}
+    for key, val in (cfg.pipeline_t_usable_by_direction or {}).items():
+        if key not in ("forward", "reverse"):
+            raise ValueError(
+                f"pipeline_t_usable_by_direction key must be 'forward' or 'reverse', got {key!r}"
+            )
+        try:
+            lo, hi = float(val[0]), float(val[1])
+        except (TypeError, ValueError, IndexError) as exc:
+            raise ValueError(
+                f"pipeline_t_usable_by_direction[{key!r}] must be a [lo, hi] pair, got {val!r}"
+            ) from exc
+        if not 0.0 <= lo < hi <= 1.0:
+            raise ValueError(
+                f"pipeline_t_usable_by_direction[{key!r}] must satisfy "
+                f"0 <= lo < hi <= 1, got {val!r}"
+            )
+        bands[key] = (lo, hi)
+    return bands
+
+
+def _principal_axis(
+    points: list[tuple[float, float]],
+) -> tuple[tuple[float, float], tuple[float, float]]:
+    """The centroid of ``points`` and the unit vector along which they are
+    spread the most (PCA), turned so that it points down the image. The road
+    runs that way toward the camera: its closest segment has the largest y."""
+    n = len(points)
+    cx = sum(p[0] for p in points) / n
+    cy = sum(p[1] for p in points) / n
+    # 2x2 covariance over the vertex set.
+    sxx = syy = sxy = 0.0
+    for x, y in points:
+        dx = x - cx
+        dy = y - cy
+        sxx += dx * dx
+        syy += dy * dy
+        sxy += dx * dy
+    sxx /= n
+    syy /= n
+    sxy /= n
+    # Largest eigenvalue of [[sxx, sxy], [sxy, syy]] and its eigenvector.
+    tr = sxx + syy
+    det = sxx * syy - sxy * sxy
+    disc = max(0.0, (tr * tr) * 0.25 - det)
+    lam = tr * 0.5 + disc**0.5
+    # Eigenvector: solve (sxx - lam) ex + sxy ey = 0.
+    if abs(sxy) > 1e-9:
+        ex, ey = lam - syy, sxy
+    else:
+        # Diagonal covariance: principal axis is whichever axis has
+        # the larger variance.
+        ex, ey = (1.0, 0.0) if sxx >= syy else (0.0, 1.0)
+    norm = (ex * ex + ey * ey) ** 0.5
+    ex, ey = ex / norm, ey / norm
+    if ey < 0:
+        ex, ey = -ex, -ey
+    return (cx, cy), (ex, ey)
 
 
 @dataclass(slots=True)
@@ -381,109 +472,37 @@ class RoadGate:
     pipeline_band_reverse: tuple[float, float] | None = None
 
     @classmethod
-    def from_config(cls, cfg: RoadGateConfig, frame_w: int, frame_h: int) -> RoadGate:  # noqa: C901
+    def from_config(cls, cfg: RoadGateConfig, frame_w: int, frame_h: int) -> RoadGate:
         if len(cfg.polygon_frac) < 3:
             raise ValueError("road polygon needs at least 3 vertices")
         if not cfg.trigger_t_prime:
             raise ValueError("road gate has no triggers")
-        if cfg.trigger_directions is None:
-            directions: tuple[TriggerDirection, ...] = tuple("both" for _ in cfg.trigger_t_prime)
-        else:
-            if len(cfg.trigger_directions) != len(cfg.trigger_t_prime):
-                raise ValueError(
-                    "trigger_directions length must match trigger_t_prime length "
-                    f"({len(cfg.trigger_directions)} vs {len(cfg.trigger_t_prime)})"
-                )
-            for d in cfg.trigger_directions:
-                if d not in _VALID_DIRECTIONS:
-                    raise ValueError(
-                        f"invalid trigger direction {d!r}; expected one of {_VALID_DIRECTIONS}"
-                    )
-            directions = tuple(cfg.trigger_directions)
+        directions = _checked_directions(cfg)
         # Polygon in pixel coords for the active frame size.
         poly_px = [(fx * frame_w, fy * frame_h) for fx, fy in cfg.polygon_frac]
-        # Centroid + PCA principal axis on pixel coords.
-        n = len(poly_px)
-        cx = sum(p[0] for p in poly_px) / n
-        cy = sum(p[1] for p in poly_px) / n
-        # 2x2 covariance over the vertex set.
-        sxx = syy = sxy = 0.0
-        for x, y in poly_px:
-            dx = x - cx
-            dy = y - cy
-            sxx += dx * dx
-            syy += dy * dy
-            sxy += dx * dy
-        sxx /= n
-        syy /= n
-        sxy /= n
-        # Largest eigenvalue of [[sxx, sxy], [sxy, syy]] and its eigenvector.
-        tr = sxx + syy
-        det = sxx * syy - sxy * sxy
-        disc = max(0.0, (tr * tr) * 0.25 - det)
-        lam = tr * 0.5 + disc**0.5
-        # Eigenvector: solve (sxx - lam) ex + sxy ey = 0.
-        if abs(sxy) > 1e-9:
-            ex, ey = lam - syy, sxy
-        else:
-            # Diagonal covariance: principal axis is whichever axis has
-            # the larger variance.
-            ex, ey = (1.0, 0.0) if sxx >= syy else (0.0, 1.0)
-        norm = (ex * ex + ey * ey) ** 0.5
-        ex, ey = ex / norm, ey / norm
-        # Orient axis so it points toward "near" (image y increases
-        # downward; in our camera setup the closest road segment has
-        # the largest y). Flip if the axis points the wrong way.
-        if ey < 0:
-            ex, ey = -ex, -ey
+        (cx, cy), (ex, ey) = _principal_axis(poly_px)
         # Project each polygon vertex onto the axis to find t-range.
         ts = [(x - cx) * ex + (y - cy) * ey for x, y in poly_px]
-        t_min = min(ts)
-        t_max = max(ts)
         t_usable_lo, t_usable_hi = cfg.t_usable_frac
         if not 0.0 <= t_usable_lo < t_usable_hi <= 1.0:
             raise ValueError(
                 f"t_usable_frac must satisfy 0 <= lo < hi <= 1, got {cfg.t_usable_frac}"
             )
-        band_fwd: tuple[float, float] | None = None
-        band_rev: tuple[float, float] | None = None
-        if cfg.pipeline_t_usable_by_direction:
-            for key, val in cfg.pipeline_t_usable_by_direction.items():
-                if key not in ("forward", "reverse"):
-                    raise ValueError(
-                        f"pipeline_t_usable_by_direction key must be 'forward' or "
-                        f"'reverse', got {key!r}"
-                    )
-                try:
-                    lo, hi = float(val[0]), float(val[1])
-                except (TypeError, ValueError, IndexError) as exc:
-                    raise ValueError(
-                        f"pipeline_t_usable_by_direction[{key!r}] must be a "
-                        f"[lo, hi] pair, got {val!r}"
-                    ) from exc
-                if not 0.0 <= lo < hi <= 1.0:
-                    raise ValueError(
-                        f"pipeline_t_usable_by_direction[{key!r}] must satisfy "
-                        f"0 <= lo < hi <= 1, got {val!r}"
-                    )
-                if key == "forward":
-                    band_fwd = (lo, hi)
-                else:
-                    band_rev = (lo, hi)
+        bands = _checked_pipeline_bands(cfg)
         return cls(
             polygon_px=poly_px,
             axis_x=ex,
             axis_y=ey,
             centroid_x=cx,
             centroid_y=cy,
-            t_min_raw=t_min,
-            t_max_raw=t_max,
+            t_min_raw=min(ts),
+            t_max_raw=max(ts),
             t_usable_lo=t_usable_lo,
             t_usable_hi=t_usable_hi,
             triggers_t_prime=tuple(cfg.trigger_t_prime),
             trigger_directions=directions,
-            pipeline_band_forward=band_fwd,
-            pipeline_band_reverse=band_rev,
+            pipeline_band_forward=bands.get("forward"),
+            pipeline_band_reverse=bands.get("reverse"),
         )
 
     def contains(self, px: float, py: float) -> bool:
@@ -630,6 +649,14 @@ class SnapPlanner:
         self._numbers_given[track_id] += 1
         return self._numbers_given[track_id]
 
+    def _track_state(self, track_id: int) -> _TrackState:
+        """What the track has fired so far. A new track starts from nothing."""
+        st = self._state.get(track_id)
+        if st is None:
+            st = _TrackState()
+            self._state[track_id] = st
+        return st
+
     def consider(
         self,
         track_id: int,
@@ -653,16 +680,10 @@ class SnapPlanner:
         if gate is None:
             return SnapDecision(False, "out_of_gate", 0.0)
         cfg = self.config
-        st = self._state.get(track_id)
-        if st is None:
-            st = _TrackState()
-            self._state[track_id] = st
+        st = self._track_state(track_id)
 
         score = compute_quality_score(bbox, self.frame_size, sharpness)
-        x1, y1, x2, y2 = bbox
-        cx = (x1 + x2) * 0.5
-        cy = (y1 + y2) * 0.5
-
+        cx, cy = _centre(bbox)
         if not gate.contains(cx, cy):
             st.prev_t_prime = None
             return SnapDecision(False, "outside_road_polygon", score)
@@ -752,15 +773,11 @@ class SnapPlanner:
         if self.door_zone is None or not is_person:
             return SnapDecision(False, "out_of_gate", 0.0)
 
-        cx = (bbox[0] + bbox[2]) * 0.5
-        cy = (bbox[1] + bbox[3]) * 0.5
+        cx, cy = _centre(bbox)
         cx_frac = cx / self.frame_width
         point = [cx_frac, cy / self.frame_height]
 
-        st = self._state.get(track_id)
-        if st is None:
-            st = _TrackState()
-            self._state[track_id] = st
+        st = self._track_state(track_id)
         prev_x = st.prev_door_x
         st.prev_door_x = cx_frac
 
@@ -858,17 +875,11 @@ class SnapPlanner:
         if gate_cfg.pipeline_interval_ms <= 0:
             return SnapDecision(False, "out_of_gate", 0.0)
 
-        st = self._state.get(track_id)
-        if st is None:
-            st = _TrackState()
-            self._state[track_id] = st
+        st = self._track_state(track_id)
         st.last_seen_wall_ms = wall_ms
 
-        x1, _y1, x2, _y2 = bbox
-        cx = (x1 + x2) * 0.5
-        cy = (bbox[1] + bbox[3]) * 0.5
-
         gate = self._road_gate
+        cx, cy = _centre(bbox)
         if not gate.contains(cx, cy):
             self._close_in_band_span(st, wall_ms)
             st.prev_pipeline_tp = None
@@ -889,19 +900,12 @@ class SnapPlanner:
         # known.
         prev_tn = st.prev_pipeline_tp
         st.prev_pipeline_tp = cur_tn
-        direction: str | None = None
-        if prev_tn is not None:
-            delta = cur_tn - prev_tn
-            if delta > 1e-9:
-                direction = "forward"
-            elif delta < -1e-9:
-                direction = "reverse"
 
         # Per-direction pipeline band (absolute t_norm). Unknown
         # direction or no override -> the base usable band, which keeps
         # the pre-feature behaviour byte-identical for configs without
         # ``pipeline_t_usable_by_direction``.
-        band_lo, band_hi = gate.pipeline_band(direction)
+        band_lo, band_hi = gate.pipeline_band(_motion(prev_tn, cur_tn))
         if not band_lo <= cur_tn <= band_hi:
             self._close_in_band_span(st, wall_ms)
             return SnapDecision(False, "out_of_gate", 0.0)

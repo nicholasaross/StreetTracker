@@ -88,6 +88,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -353,6 +354,66 @@ def classify_kind(
     return "walker"
 
 
+def _person_row(
+    r: dict[str, Any],
+    *,
+    m_per_px: float | None,
+    jogger_min_m_s: float,
+    dog_ids: list[int],
+    bike_ids: list[int],
+    walk_id: int,
+    door_origin: str,
+) -> PersonTrack:
+    """One person's record, with what the other tracks add to it."""
+    speed_px_s = float(r.get("speed_px_s") or 0.0)
+    speed_m_s = round(speed_px_s * m_per_px, 2) if m_per_px is not None else None
+    num_detections = int(r.get("num_detections") or 0)
+    return PersonTrack(
+        track_id=r["track_id"],
+        time_start=r.get("time_start") or "",
+        time_end=r.get("time_end") or "",
+        time_start_unix=float(r.get("time_start_unix") or 0.0),
+        time_end_unix=float(r.get("time_end_unix") or 0.0),
+        direction=r.get("direction") or "",
+        duration_visible=float(r.get("duration_visible") or 0.0),
+        speed_px_s=speed_px_s,
+        speed_m_s=speed_m_s,
+        num_detections=num_detections,
+        kind=classify_kind(
+            speed_m_s=speed_m_s,
+            num_detections=num_detections,
+            has_bicycle=bool(bike_ids),
+            jogger_min_m_s=jogger_min_m_s,
+        ),
+        dog_walker=bool(dog_ids),
+        walk_id=walk_id,
+        dog_track_ids=dog_ids,
+        bicycle_track_ids=bike_ids,
+        color=r.get("color") or "unknown",
+        door_origin=door_origin,
+    )
+
+
+def _stamp_round_trips(
+    rows: list[PersonTrack], *, min_gap_s: float, max_gap_s: float
+) -> tuple[list[float], int | None]:
+    """Pair the walks that go out with those that come back, and give the rows
+    of both the outbound walk's id. Returns the minutes away of each pair,
+    shortest first, and how many pairs chance alone would give (``None`` when
+    the record is too short to say)."""
+    walks = _aggregate_walks(rows)
+    pairs = pair_round_trips(
+        walks, min_gap_s=min_gap_s, max_gap_s=max_gap_s, could_be_same=_could_be_same_walker
+    )
+    n_chance = chance_round_trips(
+        walks, min_gap_s=min_gap_s, max_gap_s=max_gap_s, could_be_same=_could_be_same_walker
+    )
+    round_trip_of = {w.walk_id: there.walk_id for there, back in pairs for w in (there, back)}
+    for p in rows:
+        p.round_trip_id = round_trip_of.get(p.walk_id)
+    return sorted((back.start_unix - there.end_unix) / 60.0 for there, back in pairs), n_chance
+
+
 def build_people(
     records: list[dict[str, Any]],
     *,
@@ -375,10 +436,8 @@ def build_people(
     # class_suspect = the runtime's kinematics guardrail (car-shaped
     # "person" bboxes, i.e. persistently misclassified parked cars);
     # excluded from people analytics but counted in the summary.
-    persons = [r for r in records if r.get("class_name") == "person" and not r.get("class_suspect")]
-    n_suspect = sum(
-        1 for r in records if r.get("class_name") == "person" and r.get("class_suspect")
-    )
+    everyone = [r for r in records if r.get("class_name") == "person"]
+    persons = [r for r in everyone if not r.get("class_suspect")]
     dogs = [r for r in records if r.get("class_name") == "dog"]
     bikes = [r for r in records if r.get("class_name") == "bicycle"]
 
@@ -390,77 +449,37 @@ def build_people(
     )
     walk_by_person = group_walks(persons, gap_s=walk_gap_s)
     door_by_person = door_origin_for_records(records, door_zone) if door_zone else {}
-
-    out: list[PersonTrack] = []
-    for r in persons:
-        tid = r["track_id"]
-        speed_px_s = float(r.get("speed_px_s") or 0.0)
-        speed_m_s = round(speed_px_s * m_per_px, 2) if m_per_px is not None else None
-        num_detections = int(r.get("num_detections") or 0)
-        dog_ids = sorted(dog_by_person.get(tid, []))
-        bike_ids = sorted(bike_by_person.get(tid, []))
-        out.append(
-            PersonTrack(
-                track_id=tid,
-                time_start=r.get("time_start") or "",
-                time_end=r.get("time_end") or "",
-                time_start_unix=float(r.get("time_start_unix") or 0.0),
-                time_end_unix=float(r.get("time_end_unix") or 0.0),
-                direction=r.get("direction") or "",
-                duration_visible=float(r.get("duration_visible") or 0.0),
-                speed_px_s=speed_px_s,
-                speed_m_s=speed_m_s,
-                num_detections=num_detections,
-                kind=classify_kind(
-                    speed_m_s=speed_m_s,
-                    num_detections=num_detections,
-                    has_bicycle=bool(bike_ids),
-                    jogger_min_m_s=jogger_min_m_s,
-                ),
-                dog_walker=bool(dog_ids),
-                walk_id=walk_by_person.get(tid, tid),
-                dog_track_ids=dog_ids,
-                bicycle_track_ids=bike_ids,
-                color=r.get("color") or "unknown",
-                door_origin=door_by_person.get(tid, ""),
-            )
+    out = [
+        _person_row(
+            r,
+            m_per_px=m_per_px,
+            jogger_min_m_s=jogger_min_m_s,
+            dog_ids=sorted(dog_by_person.get(r["track_id"], [])),
+            bike_ids=sorted(bike_by_person.get(r["track_id"], [])),
+            walk_id=walk_by_person[r["track_id"]],
+            door_origin=door_by_person.get(r["track_id"], ""),
         )
+        for r in persons
+    ]
+    away_minutes, n_chance = _stamp_round_trips(out, min_gap_s=rt_min_gap_s, max_gap_s=rt_max_gap_s)
 
-    # Out-and-back pairing over walk aggregates; stamp both members'
-    # fragments with the outbound walk's id.
-    walk_aggs = _aggregate_walks(out)
-    pairs = pair_round_trips(
-        walk_aggs,
-        min_gap_s=rt_min_gap_s,
-        max_gap_s=rt_max_gap_s,
-        could_be_same=_could_be_same_walker,
-    )
-    n_chance = chance_round_trips(
-        walk_aggs,
-        min_gap_s=rt_min_gap_s,
-        max_gap_s=rt_max_gap_s,
-        could_be_same=_could_be_same_walker,
-    )
-    round_trip_of = {w.walk_id: there.walk_id for there, back in pairs for w in (there, back)}
-    for p in out:
-        p.round_trip_id = round_trip_of.get(p.walk_id)
-    away_minutes = sorted((back.start_unix - there.end_unix) / 60.0 for there, back in pairs)
-
+    kinds = Counter(p.kind for p in out)
+    n_walks = len(set(walk_by_person.values()))
     summary = {
         "n_person_tracks": len(out),
-        "walkers": sum(1 for p in out if p.kind == "walker"),
-        "joggers": sum(1 for p in out if p.kind == "jogger"),
-        "cyclists": sum(1 for p in out if p.kind == "cyclist"),
+        "walkers": kinds["walker"],
+        "joggers": kinds["jogger"],
+        "cyclists": kinds["cyclist"],
         "dog_walkers": sum(1 for p in out if p.dog_walker),
         "n_dog_tracks": len(dogs),
         "n_dogs_paired": sum(len(v) for v in dog_by_person.values()),
         "n_bicycle_tracks": len(bikes),
         "n_bicycles_paired": sum(len(v) for v in bike_by_person.values()),
-        "n_suspect_excluded": n_suspect,
+        "n_suspect_excluded": len(everyone) - len(persons),
         # Distinct walks after BotSORT-split merging; the difference to
         # n_person_tracks is how many fragments were folded in.
-        "walks": len(set(walk_by_person.values())),
-        "n_split_merged": len(out) - len(set(walk_by_person.values())),
+        "walks": n_walks,
+        "n_split_merged": len(out) - n_walks,
         # Out-and-back estimate: pairs of opposite-direction walks that
         # look like the same person going and coming back (same day by
         # construction -- the gap ceiling). round_trips is the RAW pair

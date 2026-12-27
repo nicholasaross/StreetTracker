@@ -20,38 +20,30 @@ import json
 import sys
 import time
 from collections import defaultdict
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 from streettracker.analysis.alpr.base import OCR_CONF_METHOD
 from streettracker.analysis.alpr.plate_colour import PLATE_COLOUR_METHOD, mark_colour_suspects
 from streettracker.analysis.alpr.runner import Detector, PipelineRunner
+from streettracker.analysis.alpr.staticfilter import find_static_spots, mark_static_suspects
 from streettracker.analysis.snap_assets import (
-    discover_vehicle_snaps as _discover_snaps,
-)
-from streettracker.analysis.snap_assets import (
-    image_size as _image_size,
-)
-from streettracker.analysis.snap_assets import (
-    load_bbox_index as _load_bbox_index,
-)
-from streettracker.analysis.snap_assets import (
-    load_done_bbox_index as _load_done_bbox_index,
-)
-from streettracker.analysis.snap_assets import (
+    discover_vehicle_snaps,
+    image_size,
+    load_bbox_index,
+    load_done_bbox_index,
     read_ahead,
-)
-from streettracker.analysis.snap_assets import (
-    resolve_bbox_hint as _resolve_bbox_hint,
-)
-from streettracker.analysis.snap_assets import (
-    resolve_bbox_hint_window as _resolve_bbox_hint_window,
-)
-from streettracker.analysis.snap_assets import (
-    snap_rate as _snap_rate,
+    resolve_bbox_hint,
+    resolve_bbox_hint_window,
+    snap_rate,
 )
 from streettracker.common.fileio import atomic_write_text, read_json, require_json
 from streettracker.common.recover import needs_recovery, not_finalised_reason
 from streettracker.common.session_files import SessionFiles
+
+_Snap = tuple[Path, int, int, str]  # the picture, its track, its number, the track's class
+_Box = tuple[int, int, int, int]
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -211,7 +203,7 @@ def _build_parser() -> argparse.ArgumentParser:
     return ap
 
 
-def main(argv: list[str] | None = None) -> int:  # noqa: C901
+def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
 
     session_dir: Path = args.session_dir
@@ -224,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
         print(f"[alpr] {not_finalised_reason(session_dir)}", file=sys.stderr)
         return 2
 
-    snaps = _discover_snaps(session_dir)
+    snaps = discover_vehicle_snaps(session_dir)
     if not snaps:
         print(f"no vehicle_*_main_*.jpg snaps in {session_dir}", file=sys.stderr)
         return 1
@@ -233,54 +225,102 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
     print(f"[alpr] {len(snaps)} vehicle snaps")
 
     runner = _build_pipeline(args)
-
-    # Load per-snap BotSORT bboxes if the session was recorded against a
-    # runtime that persists them. ``None`` means we don't have a hint
-    # and detectors fall back to whatever they do (PreCrop -> YOLO,
-    # others -> full image). Sub-stream frame size from SessionMeta
-    # lets us scale into the 4K snap's coord system at load time.
-    bbox_index, sub_size = _load_bbox_index(session_dir)
-    done_index = _load_done_bbox_index(session_dir)
-    if done_index:
-        print(
-            f"[alpr] {len(done_index)} completion-time bboxes available "
-            f"(exact car positions; window fallback for the rest)"
-        )
-    if bbox_index:
-        print(
-            f"[alpr] loaded {len(bbox_index)} per-snap bboxes "
-            f"(sub-stream {sub_size}); pre-crop hints active"
-        )
-    elif args.pre_crop:
-        print(
-            "[alpr] no per-snap bboxes in data.json -- pre-crop will "
-            "use the YOLO largest-vehicle-bbox fallback (older session?)"
-        )
-
+    boxes = _load_car_boxes(session_dir, pre_crop=args.pre_crop)
     ghost_rects, ghost_src = _load_ghost_mask(args.ghost_mask)
     if ghost_rects:
         print(f"[alpr] ghost mask: {len(ghost_rects)} rect(s) loaded (source_size={ghost_src})")
 
-    all_records: list[dict] = []
-    print(f"[alpr] running pipeline: {runner.name}")
-    crop_dir = session_dir / "alpr_crops" / runner.name
-    start = time.perf_counter()
-    pictures = read_ahead(path for path, *_ in snaps)
-    for i, ((image_path, tid, snap_index, cls), image) in enumerate(
-        zip(snaps, pictures, strict=True), 1
-    ):
-        if args.hint_lookahead > 0:
-            hint = _resolve_bbox_hint_window(
+    reads = _read_plates(
+        runner,
+        snaps,
+        boxes,
+        session_dir / "alpr_crops" / runner.name,
+        lookahead=args.hint_lookahead,
+        ghost_rects=ghost_rects,
+        ghost_source_size=ghost_src,
+    )
+    files = SessionFiles(session_dir)
+    if not args.no_static_filter:
+        _mark_static_plates(reads, snaps, boxes, files, crop_mode=args.crop_mode)
+    if not args.no_colour_check:
+        _mark_other_cars_plates(reads, session_dir)
+
+    atomic_write_text(files.alpr, json.dumps(reads, indent=2))
+    print(f"[alpr] wrote {files.alpr}")
+    atomic_write_text(files.alpr_by_track, json.dumps(_rollup_by_track(reads), indent=2))
+    print(f"[alpr] wrote {files.alpr_by_track}")
+    _report_unreadable(reads)
+    return 0
+
+
+@dataclass(frozen=True, slots=True)
+class _CarBoxes:
+    """Where the tracker saw each snap's car, in sub-stream pixels: when the
+    snap was asked for, and (from 2026-06-13 on) when it had landed."""
+
+    asked: dict[tuple[int, int], _Box]
+    landed: dict[tuple[int, int], _Box]
+    sub_size: tuple[int, int] | None
+
+    def hint(self, snap: _Snap, *, lookahead: int) -> _Box | None:
+        """Where to look for the car, in the picture's own pixels. ``None``
+        when nobody saw it: the detectors then fall back to whatever they do
+        (PreCrop to its vehicle model, the others to the full image)."""
+        image_path, tid, snap_index, _cls = snap
+        if lookahead > 0:
+            return resolve_bbox_hint_window(
                 image_path,
                 tid,
                 snap_index,
-                bbox_index,
-                sub_size,
-                lookahead=args.hint_lookahead,
-                done_index=done_index,
+                self.asked,
+                self.sub_size,
+                lookahead=lookahead,
+                done_index=self.landed,
             )
-        else:
-            hint = _resolve_bbox_hint(image_path, tid, snap_index, bbox_index, sub_size)
+        return resolve_bbox_hint(image_path, tid, snap_index, self.asked, self.sub_size)
+
+
+def _load_car_boxes(session_dir: Path, *, pre_crop: bool) -> _CarBoxes:
+    """The boxes the session's records hold. There are none in a folder of
+    loose snaps, nor in a session recorded before the runtime kept them."""
+    asked, sub_size = load_bbox_index(session_dir)
+    landed = load_done_bbox_index(session_dir)
+    if landed:
+        print(
+            f"[alpr] {len(landed)} completion-time bboxes available "
+            f"(exact car positions; window fallback for the rest)"
+        )
+    if asked:
+        print(
+            f"[alpr] loaded {len(asked)} per-snap bboxes "
+            f"(sub-stream {sub_size}); pre-crop hints active"
+        )
+    elif pre_crop:
+        print(
+            "[alpr] no per-snap bboxes in data.json -- pre-crop will "
+            "use the YOLO largest-vehicle-bbox fallback (older session?)"
+        )
+    return _CarBoxes(asked, landed, sub_size)
+
+
+def _read_plates(
+    runner: PipelineRunner,
+    snaps: list[_Snap],
+    boxes: _CarBoxes,
+    crop_dir: Path,
+    *,
+    lookahead: int,
+    ghost_rects: list[_Box],
+    ghost_source_size: tuple[int, int] | None,
+) -> list[dict]:
+    """Every snap's result, as the row it becomes in ``_alpr.json``. The panel
+    reads its progress from the ``N/total done`` lines."""
+    print(f"[alpr] running pipeline: {runner.name}")
+    reads: list[dict] = []
+    start = time.perf_counter()
+    pictures = read_ahead(path for path, *_ in snaps)
+    for i, (snap, image) in enumerate(zip(snaps, pictures, strict=True), 1):
+        image_path, tid, snap_index, cls = snap
         result = runner.run(
             image_path,
             tid,
@@ -288,95 +328,94 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
             cls,
             crop_dir,
             image=image,
-            bbox_hint=hint,
+            bbox_hint=boxes.hint(snap, lookahead=lookahead),
             ghost_rects=ghost_rects,
-            ghost_source_size=ghost_src,
+            ghost_source_size=ghost_source_size,
         )
-        all_records.append(result.to_json())
+        reads.append(result.to_json())
         if i % 10 == 0 or i == len(snaps):
             print(f"  [{runner.name}] {i}/{len(snaps)} done")
         if result.error == "imread_failed" and _is_empty(str(image_path)):
-            # Nothing to fix (see the NOTE at the end), so not an ERROR
-            # line for the panel's issue scanner.
+            # Nothing to fix (see _report_unreadable), so not an ERROR line
+            # for the panel's issue scanner.
             print(f"  [{runner.name}] {image_path.name}: skipped (empty file)")
         elif result.error:
             print(f"  [{runner.name}] {image_path.name}: ERROR {result.error}")
-    print(f"[alpr] {runner.name}: {_snap_rate(len(snaps), time.perf_counter() - start)}")
+    print(f"[alpr] {runner.name}: {snap_rate(len(snaps), time.perf_counter() - start)}")
+    return reads
 
-    files = SessionFiles(session_dir)
 
-    if not args.no_static_filter:
-        from streettracker.analysis.alpr.staticfilter import (
-            find_static_spots,
-            mark_static_suspects,
-        )
+def _mark_static_plates(
+    reads: list[dict],
+    snaps: list[_Snap],
+    boxes: _CarBoxes,
+    files: SessionFiles,
+    *,
+    crop_mode: str,
+) -> None:
+    """Mark the reads of plates that stand still (parked cars), and write the
+    map of them."""
+    # The box at landing is the car's true position; older sessions only have
+    # the one at firing, which still gives the affine-consistency check
+    # something to work with.
+    spots, consistent = find_static_spots(
+        reads, {**boxes.asked, **boxes.landed}, boxes.sub_size, _first_snap_size(snaps)
+    )
+    n_suspect = mark_static_suspects(reads, spots, consistent)
+    atomic_write_text(
+        files.static_plates,
+        json.dumps(
+            {
+                # Provenance stamp: which crop path produced this
+                # session's ALPR results. The control panel reads it
+                # to badge sessions as re-enriched (fullframe) vs
+                # needing a re-run -- see control.local_sessions.session_info.
+                "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "crop_mode": crop_mode,
+                "ocr_conf": OCR_CONF_METHOD,
+                "spots": spots,
+                "n_suspect_reads": n_suspect,
+            },
+            indent=2,
+        ),
+    )
+    print(
+        f"[alpr] static-plate filter: {len(spots)} static spot(s), "
+        f"{n_suspect} detection(s) marked static_suspect "
+        f"(excluded from the by-track rollup); map -> {files.static_plates.name}"
+    )
 
-        # Completion-time bboxes are the car's true position; fall back
-        # to fire-time bboxes for older sessions so the affine-
-        # consistency check still has something to work with.
-        car_index = {**bbox_index, **done_index}
-        img_size = _first_snap_size(snaps)
-        spots, consistent = find_static_spots(all_records, car_index, sub_size, img_size)
-        n_suspect = mark_static_suspects(all_records, spots, consistent)
-        from datetime import datetime, timezone
 
-        atomic_write_text(
-            files.static_plates,
-            json.dumps(
-                {
-                    # Provenance stamp: which crop path produced this
-                    # session's ALPR results. The control panel reads it
-                    # to badge sessions as re-enriched (fullframe) vs
-                    # needing a re-run -- see introspect.session_info.
-                    "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                    "crop_mode": args.crop_mode,
-                    "ocr_conf": OCR_CONF_METHOD,
-                    "spots": spots,
-                    "n_suspect_reads": n_suspect,
-                },
-                indent=2,
-            ),
-        )
-        print(
-            f"[alpr] static-plate filter: {len(spots)} static spot(s), "
-            f"{n_suspect} detection(s) marked static_suspect "
-            f"(excluded from the by-track rollup); map -> {files.static_plates.name}"
-        )
+def _mark_other_cars_plates(reads: list[dict], session_dir: Path) -> None:
+    """Mark the reads whose plate has the wrong colour for the way the track
+    was going: it is on another car."""
+    colour = mark_colour_suspects(reads, session_dir, _direction_by_track(session_dir))
+    _stamp(session_dir, plate_colour=PLATE_COLOUR_METHOD)
+    print(
+        f"[alpr] plate-colour check: {colour['suspect']} read(s) marked colour_suspect "
+        f"(plate colour contradicts the track's direction; excluded from the rollup); "
+        f"labels { {k: v for k, v in colour.items() if k != 'suspect'} }"
+    )
 
-    if not args.no_colour_check:
-        colour = mark_colour_suspects(all_records, session_dir, _direction_by_track(session_dir))
-        _stamp(session_dir, plate_colour=PLATE_COLOUR_METHOD)
-        print(
-            f"[alpr] plate-colour check: {colour['suspect']} read(s) marked colour_suspect "
-            f"(plate colour contradicts the track's direction; excluded from the rollup); "
-            f"labels { {k: v for k, v in colour.items() if k != 'suspect'} }"
-        )
 
-    atomic_write_text(files.alpr, json.dumps(all_records, indent=2))
-    print(f"[alpr] wrote {files.alpr}")
+def _report_unreadable(reads: list[dict]) -> None:
+    """Say how many snaps couldn't be opened and what to do about it, in one
+    line for the operator and the panel's issue detector instead of an error
+    per record.
 
-    rollup = _rollup_by_track(all_records)
-    atomic_write_text(files.alpr_by_track, json.dumps(rollup, indent=2))
-    print(f"[alpr] wrote {files.alpr_by_track}")
-
-    # Corrupt-input summary. imread failures are unreadable snaps, not a
-    # processing fault -- almost always a full-size zero-filled / tail-
-    # truncated file left by an interrupted pull. Surface it as one clear
-    # line so the operator (and the panel's issue detector) sees the
-    # cause and the fix, instead of digging through per-record errors.
-    unreadable = [r for r in all_records if r.get("error") == "imread_failed"]
-    # 0-byte snaps are a different case: the file was empty on the device
-    # itself, the one being written when it lost power or crashed (pull
-    # reports these as a NOTE). An interrupted pull leaves full-size
-    # zero-filled files instead, so a re-pull can fix those but not these.
+    An unreadable snap is no processing fault. It is almost always a full-size
+    file of zeros, or one cut short, left by an interrupted pull, which another
+    pull puts right. A 0-byte snap is a different case: it was empty on the
+    device itself, the one being written when it lost power or crashed (pull
+    reports these as a NOTE too), so pulling it again won't help."""
+    unreadable = [r for r in reads if r.get("error") == "imread_failed"]
     n_empty = sum(1 for r in unreadable if _is_empty(r.get("image_path")))
     n_corrupt = len(unreadable) - n_empty
     if n_corrupt:
-        pct = 100.0 * n_corrupt / len(all_records) if all_records else 0.0
         print(
-            f"[alpr] WARNING: {n_corrupt}/{len(all_records)} snaps unreadable "
-            f"({pct:.1f}%) -- corrupt/zero-filled inputs, most likely an "
-            f"interrupted pull. Re-run `streettracker pull --skip-existing` "
+            f"[alpr] WARNING: {n_corrupt}/{len(reads)} snaps unreadable "
+            f"({100.0 * n_corrupt / len(reads):.1f}%) -- corrupt/zero-filled inputs, most "
+            f"likely an interrupted pull. Re-run `streettracker pull --skip-existing` "
             f"for this session to re-fetch them (fixed to overwrite corrupt "
             f"local files), then re-run alpr-run."
         )
@@ -386,7 +425,6 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
             f"device lost power or crashed while writing them; they were skipped and a "
             f"re-pull only helps if the device still holds them intact."
         )
-    return 0
 
 
 def _is_empty(image_path: str | None) -> bool:
@@ -396,9 +434,7 @@ def _is_empty(image_path: str | None) -> bool:
         return False
 
 
-def _first_snap_size(
-    snaps: list[tuple[Path, int, int, str]],
-) -> tuple[int, int] | None:
+def _first_snap_size(snaps: list[_Snap]) -> tuple[int, int] | None:
     """Pixel size of the first readable snap (header-only read).
 
     The static filter needs it to scale sub-stream car bboxes into
@@ -406,7 +442,7 @@ def _first_snap_size(
     resolution, so the first is representative.
     """
     for image_path, _tid, _snap, _cls in snaps:
-        size = _image_size(image_path)
+        size = image_size(image_path)
         if size is not None:
             return size
     return None
@@ -414,7 +450,7 @@ def _first_snap_size(
 
 def _load_ghost_mask(
     path: Path | None,
-) -> tuple[list[tuple[int, int, int, int]], tuple[int, int] | None]:
+) -> tuple[list[_Box], tuple[int, int] | None]:
     """Load parked-car/no-go rects from a per-install JSON file.
 
     Schema: ``{"source_size": [w, h], "rects_4k": [[x1,y1,x2,y2], ...]}``.
@@ -438,7 +474,7 @@ def _load_ghost_mask(
         print(f"[alpr] --ghost-mask {path}: parse error ({e}), ignoring", file=sys.stderr)
         return [], None
     rects = spec.get("rects_4k") or []
-    out: list[tuple[int, int, int, int]] = []
+    out: list[_Box] = []
     for r in rects:
         try:
             x1, y1, x2, y2 = (int(v) for v in r)

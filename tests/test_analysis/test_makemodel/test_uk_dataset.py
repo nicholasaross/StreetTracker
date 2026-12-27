@@ -590,6 +590,195 @@ def test_extract_crops_plate_mode_skips_plate_outside_any_vehicle(tmp_path: Path
     assert stats["n_no_vehicle"] == 1
 
 
+_PLATE_AT = (250, 180, 280, 190)
+_CAR_AT = (200.0, 100.0, 320.0, 200.0, 0.9)
+
+
+def _street(root: Path, name: str, cars: dict[int, dict]) -> Path:
+    """A session with one picture per snap. Each car (by track ID) has its
+    ``plate`` as it was read, and a ``size`` per snap: how large its plate and
+    its box are, since the larger one is the closer car."""
+    import cv2
+
+    sess = root / name
+    sess.mkdir(parents=True)
+    records, reads = [], []
+    x1, y1, x2, y2 = _PLATE_AT
+    for track, car in cars.items():
+        for n, size in enumerate(car["sizes"], 1):
+            cv2.imwrite(
+                str(sess / f"vehicle_{track}_main_{n}.jpg"), np.full((300, 400, 3), 90, np.uint8)
+            )
+            reads.append(
+                {
+                    "track_id": track,
+                    "snap_index": n,
+                    "det_bbox": [x1, y1, x2 + size, y2],
+                    "ocr_text": car["plate"],
+                    "ocr_conf": 0.97,
+                }
+            )
+        numbers = list(range(1, len(car["sizes"]) + 1))
+        hints = [[60, 40, 200 + size, 180] for size in car["sizes"]]
+        records.append({"track_id": track, "main_snaps": numbers, "main_snap_bboxes": hints})
+    (sess / f"{name}_data.json").write_text(json.dumps(records))
+    (sess / f"{name}_meta.json").write_text(json.dumps({"frame_size": [640, 360]}))
+    (sess / f"{name}_alpr.json").write_text(json.dumps(reads))
+    return sess
+
+
+def _label(sess: Path, labels: dict[str, dict]) -> None:
+    (sess / f"{sess.name}_dvsa_labels.json").write_text(json.dumps({"labels": labels}))
+
+
+@pytest.mark.parametrize("mode", ["hint", "plate"])
+def test_extract_crops_leaves_out_what_it_cannot_use(tmp_path: Path, mode: str) -> None:
+    """A car without a label, a label without a make, a box beside the picture
+    and a picture that can't be opened."""
+    cars = {
+        1: {"plate": "AB12CDE", "sizes": [0, 0, 0, 0]},
+        2: {"plate": "CD34EFG", "sizes": [0]},
+        3: {"plate": "EF56GHJ", "sizes": [0]},
+    }
+    sess = _street(tmp_path, "session_t", cars)
+    _label(
+        sess,
+        {
+            "AB12CDE": {"make": "Ford", "track_ids": [1]},
+            "EF56GHJ": {"make": "UNKNOWN", "track_ids": [3]},
+        },
+    )
+    records = json.loads((sess / "session_t_data.json").read_text())
+    records[0]["main_snap_bboxes"][2] = [700, 40, 800, 180]
+    (sess / "session_t_data.json").write_text(json.dumps(records))
+    (sess / "vehicle_1_main_4.jpg").write_bytes(b"")
+
+    stats = extract_crops(
+        [sess],
+        tmp_path / "crops",
+        min_cars_per_make=1,
+        crop_mode=mode,
+        vehicle_detector=_StubDetector([_CAR_AT]),
+    )
+    # Only the hint says where to cut; in plate mode the third snap's car is
+    # where its plate is.
+    taken = {"hint": ["1", "2"], "plate": ["1", "2", "3"]}[mode]
+    samples = json.loads((tmp_path / "crops" / "manifest.json").read_text())["samples"]
+    assert [Path(s["path"]).stem.split("_")[-1] for s in samples] == taken
+    assert {s["car"] for s in samples} == {"AB12CDE"}
+    assert (stats["n_cars"], stats["n_crops"]) == (1, len(taken))
+    assert (stats["n_snaps_unanchored"], stats["n_no_vehicle"]) == (0, 0)
+
+
+@pytest.mark.parametrize("mode", ["hint", "plate"])
+def test_extract_crops_manifest_and_counts(tmp_path: Path, mode: str) -> None:
+    """Two sessions, one car in both, a make with too few cars, and a car whose
+    colour and body type nobody knows. Each car's closest pictures come first,
+    and only two of them are kept."""
+    first = _street(
+        tmp_path,
+        "session_a",
+        {
+            1: {"plate": "AB12CDE", "sizes": [10, 30, 20]},
+            2: {"plate": "CD34EFG", "sizes": [5]},
+            3: {"plate": "EF56GHJ", "sizes": [40]},
+        },
+    )
+    _label(
+        first,
+        {
+            "AB12CDE": {
+                "make": "Ford",
+                "model": "FOCUS",
+                "primary_colour": "Blue",
+                "track_ids": [1],
+            },
+            "CD34EFG": {"make": "Ford", "model": "?", "track_ids": [2]},
+            "EF56GHJ": {
+                "make": "Porsche",
+                "model": "911",
+                "primary_colour": "Black",
+                "track_ids": [3],
+            },
+        },
+    )
+    second = _street(tmp_path, "session_b", {7: {"plate": "AB12CDE", "sizes": [15, 25]}})
+    _label(
+        second,
+        {
+            "AB12CDE": {
+                "make": "FORD",
+                "model": "FOCUS",
+                "primary_colour": "Blue",
+                "track_ids": [7],
+            }
+        },
+    )
+    out = tmp_path / "crops"
+    stats = extract_crops(
+        [first, second],
+        out,
+        min_cars_per_make=2,
+        max_per_car=2,
+        pad_frac=0.1,
+        crop_mode=mode,
+        vehicle_detector=_StubDetector([_CAR_AT]),
+    )
+
+    def sample(name: str, car: str, body: str, colour: str) -> dict:
+        path = f"FORD/{name}.jpg"
+        return {"path": path, "make": "FORD", "car": car, "body_type": body, "colour": colour}
+
+    assert json.loads((out / "manifest.json").read_text()) == {
+        "makes": ["FORD"],
+        "body_types": ["hatchback"],
+        "colours": ["blue"],
+        "min_cars_per_make": 2,
+        "max_per_car": 2,
+        "crop_mode": mode,
+        "pad_frac": 0.1,
+        "output_size": 224,
+        "samples": [
+            sample("AB12CDE_session_a_1_2", "AB12CDE", "hatchback", "blue"),
+            sample("AB12CDE_session_b_7_2", "AB12CDE", "hatchback", "blue"),
+            sample("CD34EFG_session_a_2_1", "CD34EFG", "", ""),
+        ],
+    }
+    assert stats == {
+        "n_makes": 1,
+        "n_body_types": 1,
+        "n_cars_body_labelled": 1,
+        "body_car_counts": {"hatchback": 1},
+        "n_colours": 1,
+        "n_cars_colour_labelled": 1,
+        "colour_car_counts": {"blue": 1},
+        "n_cars": 2,
+        "n_cars_cropped": 2,
+        "n_crops": 3,
+        "crop_mode": mode,
+        "n_snaps_unanchored": 0,
+        "n_no_vehicle": 0,
+        "make_car_counts": {"FORD": 2},
+    }
+    assert sorted(p.name for p in out.iterdir()) == ["FORD", "manifest.json"]
+    # In plate mode the boxes are kept for the classifiers, for each session.
+    for sess in (first, second):
+        kept = (sess / f"{sess.name}_vehicle_boxes.json").exists()
+        assert kept is (mode == "plate")
+
+
+def test_extract_crops_takes_a_cars_latest_label(tmp_path: Path) -> None:
+    """The register can say something else later on: the car was resprayed."""
+    sessions = []
+    for name, colour in (("session_a", "Blue"), ("session_b", "Red")):
+        sess = _street(tmp_path, name, {1: {"plate": "AB12CDE", "sizes": [0]}})
+        _label(sess, {"AB12CDE": {"make": "Ford", "primary_colour": colour, "track_ids": [1]}})
+        sessions.append(sess)
+    extract_crops(sessions, tmp_path / "crops", min_cars_per_make=1)
+    samples = json.loads((tmp_path / "crops" / "manifest.json").read_text())["samples"]
+    assert [s["colour"] for s in samples] == ["red", "red"]
+
+
 def test_extract_crops_rejects_unknown_crop_mode(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="crop_mode"):
         extract_crops([], tmp_path / "c", crop_mode="fullframe")
@@ -726,6 +915,89 @@ def test_trainer_legacy_corpus_has_no_crop_metadata(tmp_path: Path) -> None:
     assert train_main([*args, "--num-workers", "0", "--no-pretrained", "--cpu"]) == 0
     _model, meta = load_checkpoint(out / "best.pt")
     assert "crop_mode" not in meta and "crop_pad_frac" not in meta
+
+
+def _train_with_scores(
+    crops: Path, out: Path, monkeypatch: pytest.MonkeyPatch, scores: list[float], **config: object
+) -> tuple[dict, dict]:
+    """Run the trainer with ``scores`` as its validation results. Returns its
+    summary and what its first epoch was given."""
+    import streettracker.analysis.makemodel.uk_dataset as uk
+    from streettracker.analysis.makemodel.training import TrainConfig
+
+    left, given = list(scores), {}
+
+    def one_epoch(model, loader, optimizer, losses, device, scaler, *, amp):  # noqa: ANN001
+        given.setdefault("frozen", not any(p.requires_grad for p in model.backbone.parameters()))
+        given.setdefault("weight", losses["make"].weight)
+        given.setdefault("batches", len(loader))
+        given.setdefault("lr", optimizer.param_groups[0]["lr"])
+        optimizer.step()
+        return 0.5
+
+    def score(model, loader, device, *, amp):  # noqa: ANN001
+        return {"make": {1: left.pop(0), 5: 1.0}}
+
+    monkeypatch.setattr(uk, "train_one_epoch", one_epoch)
+    monkeypatch.setattr(uk, "evaluate", score)
+    settings = {"batch_size": 2, "num_workers": 0, "pretrained": False, "force_cpu": True}
+    summary = uk.train_uk_make(crops, out, TrainConfig(**{**settings, **config}))  # type: ignore[arg-type]
+    return summary, given
+
+
+def test_training_stops_after_two_epochs_without_a_better_score(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from streettracker.analysis.makemodel.model import load_checkpoint
+
+    _write_dataset(tmp_path / "crops")
+    summary, _given = _train_with_scores(
+        tmp_path / "crops",
+        tmp_path / "run",
+        monkeypatch,
+        [0.5, 0.4, 0.6, 0.6, 0.5, 0.9],  # an equal score is not a better one
+        epochs=6,
+        patience=2,
+    )
+    assert (summary["best_epoch"], summary["best_val_make_top1"]) == (3, 0.6)
+    assert [row["val_make_top1"] for row in summary["history"]] == [0.5, 0.4, 0.6, 0.6, 0.5]
+    _model, meta = load_checkpoint(tmp_path / "run" / "best.pt")
+    assert (meta["epoch"], meta["val_make_top1"], meta["make_names"]) == (3, 0.6, ["AUDI", "FORD"])
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[-2] == "[makemodel-uk] early stop after 5 epochs"
+    assert lines[-1].startswith("[makemodel-uk] done: best make@1=0.600 (epoch 3) -> ")
+    assert json.loads((tmp_path / "run" / "history.json").read_text()) == summary
+    assert list(summary) == [
+        "best_epoch",
+        "best_val_make_top1",
+        "makes",
+        "history",
+        "corpus",
+        "crop_mode",
+        "crop_pad_frac",
+        "seed",
+    ]
+
+
+def test_training_settings_reach_the_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _write_dataset(tmp_path / "crops")
+    _summary, given = _train_with_scores(
+        tmp_path / "crops", tmp_path / "a", monkeypatch, [0.5], epochs=1
+    )
+    assert given["frozen"] is False
+    assert given["weight"].shape == (2,)  # one weight per make, the rarer make the higher
+    assert given["lr"] == 1e-4
+    _summary, given = _train_with_scores(
+        tmp_path / "crops",
+        tmp_path / "b",
+        monkeypatch,
+        [0.5],
+        epochs=1,
+        freeze_backbone=True,
+        class_weighting=False,
+    )
+    assert given["frozen"] is True
+    assert given["weight"] is None
 
 
 @pytest.mark.parametrize("left", [None, b"", b'{"labels": {"AB1', b"\x00" * 64])

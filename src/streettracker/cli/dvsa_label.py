@@ -38,6 +38,7 @@ import datetime
 import json
 import logging
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -273,36 +274,155 @@ def _load_existing(path: Path) -> dict[str, Any]:
     return prev
 
 
-def _write_output(
-    path: Path,
-    *,
-    session_label: str,
-    labels: dict[str, dict[str, Any]],
-    unknown: list[str],
-    skipped_non_canonical: list[str],
-    n_high_conf_plates: int,
-    conf_threshold: float | None = None,
-    gate: PlateGate | None = None,
-) -> None:
-    payload: dict[str, Any] = {
-        "session": session_label,
-        "labelled_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-        "n_high_conf_plates": n_high_conf_plates,
-        # The confidence gate this harvest's track attributions reflect.
-        "conf_threshold": conf_threshold,
-        # The full plate gate (mode + settings) since 2026-10-04.
-        "plate_gate": gate.to_json() if gate is not None else None,
-        "n_labelled": len(labels),
-        "n_unknown": len(unknown),
-        "n_skipped_non_canonical": len(skipped_non_canonical),
-        "labels": labels,
-        "unknown": sorted(set(unknown)),
-        "skipped_non_canonical": sorted(set(skipped_non_canonical)),
-    }
-    atomic_write_json(path, payload)
+@dataclasses.dataclass(slots=True)
+class _Harvest:
+    """The labels file, and what this run adds to it."""
+
+    path: Path
+    session_label: str
+    gate: PlateGate
+    n_plates: int  # the distinct plates that pass the gate now
+    labels: dict[str, dict[str, Any]]
+    unknown: set[str]
+    skipped_non_canonical: set[str]
+
+    @classmethod
+    def open(
+        cls,
+        files: SessionFiles,
+        gate: PlateGate,
+        *,
+        n_plates: int,
+        skipped_non_canonical: list[str],
+        re_label: bool,
+    ) -> _Harvest:
+        """Go on from the file as it is, or start afresh when every plate is
+        to be asked about again. The skipped plates add up over the runs: the
+        list is there to see what the shape filter keeps out."""
+        existing = _load_existing(files.dvsa_labels)
+        harvest = cls(
+            path=files.dvsa_labels,
+            session_label=files.label,
+            gate=gate,
+            n_plates=n_plates,
+            labels=dict(existing["labels"]),
+            unknown=set(existing["unknown"]),
+            skipped_non_canonical=set(existing["skipped_non_canonical"]),
+        )
+        if re_label:
+            harvest.labels.clear()
+            harvest.unknown.clear()
+            harvest.skipped_non_canonical.clear()
+        harvest.skipped_non_canonical.update(skipped_non_canonical)
+        return harvest
+
+    def knows(self, plate: str) -> bool:
+        """DVSA has answered for this plate, if only to say it has no such car."""
+        return plate in self.labels or plate in self.unknown
+
+    def clear_orphans(self, plates: set[str]) -> int:
+        """Take the tracks off every labelled plate that is not among
+        ``plates``, those with a read in the current rollup; returns how many.
+
+        The plate keeps its DVSA data. Without this, a parked-beacon plate
+        whose every read was suppressed (no genuine sighting left) would
+        retain its stale host tracks from an older harvest -- and keep feeding
+        mislabelled crops to the training corpus."""
+        orphans = [r for p, r in self.labels.items() if p not in plates and r.get("track_ids")]
+        for row in orphans:
+            row["track_ids"] = []
+        return len(orphans)
+
+    def save(self) -> None:
+        payload: dict[str, Any] = {
+            "session": self.session_label,
+            "labelled_at": datetime.datetime.now(datetime.timezone.utc).isoformat(
+                timespec="seconds"
+            ),
+            "n_high_conf_plates": self.n_plates,
+            # The confidence gate this harvest's track attributions reflect.
+            "conf_threshold": self.gate.min_conf,
+            # The full plate gate (mode + settings) since 2026-10-04.
+            "plate_gate": self.gate.to_json(),
+            "n_labelled": len(self.labels),
+            "n_unknown": len(self.unknown),
+            "n_skipped_non_canonical": len(self.skipped_non_canonical),
+            "labels": self.labels,
+            "unknown": sorted(self.unknown),
+            "skipped_non_canonical": sorted(self.skipped_non_canonical),
+        }
+        atomic_write_json(self.path, payload)
 
 
-def main(argv: list[str] | None = None) -> int:  # noqa: C901
+def _find_parked(session_dir: Path, gate: PlateGate) -> ParkedDetection | None:
+    """The parked cars whose plate the passing tracks read, so that it is not
+    attributed (and DVSA-labelled) onto every track that drove past them.
+    Needs the per-image reads + track records; ``None`` when either file is
+    absent or damaged."""
+    entries = load_alpr_entries(session_dir)
+    records = read_json(SessionFiles(session_dir).data)
+    if not entries or not records:
+        return None
+    # Every read that could be looked up must be clusterable.
+    detection = detect_parked(
+        entries, records, min_read_conf=min(PARKED_MIN_READ_CONF, gate.min_conf)
+    )
+    if detection.episodes:
+        n_tracks = len({k[0] for k in detection.suppressed})
+        print(
+            f"[dvsa-label] parked-plate suppression: "
+            f"{len(detection.episodes)} beacon(s); "
+            f"{len(detection.suppressed)} reads across "
+            f"{n_tracks} passing tracks re-anchored or dropped"
+        )
+    return detection
+
+
+def _look_up(client: DvsaClient, requests_: list[_PlateRequest], harvest: _Harvest) -> Counter[str]:
+    """Ask DVSA about each plate the harvest doesn't know yet, and bring the
+    tracks of the others up to date. Returns how many of the lookups gave a
+    ``"label"``, came back ``"unknown"`` or ``"failed"``."""
+    # The plates that are in the file cost nothing, so the count is of
+    # lookups, not of plates.
+    n_lookups = sum(1 for r in requests_ if not harvest.knows(r.plate))
+    made: Counter[str] = Counter()
+    _report_lookups(0, n_lookups)
+    for req in requests_:
+        if harvest.knows(req.plate):
+            # REPLACE the tracks rather than union: the request set is
+            # recomputed in full from the current rollup each run, so a
+            # plain re-run both picks up newly-surfaced tracks and scrubs
+            # stale attributions (e.g. parked-beacon hosts suppressed by
+            # the stationary-plate filter) from an older harvest.
+            if req.plate in harvest.labels:
+                harvest.labels[req.plate]["track_ids"] = sorted(set(req.track_ids))
+            continue
+        try:
+            result = client.lookup_plate(req.plate)
+        except Exception as exc:
+            logger.error(
+                "[dvsa-label] %s lookup failed: %s: %s",
+                req.plate,
+                type(exc).__name__,
+                exc,
+            )
+            made["failed"] += 1
+        else:
+            if result is None:
+                harvest.unknown.add(req.plate)
+                made["unknown"] += 1
+            else:
+                harvest.labels[req.plate] = _result_to_json(result, req.plate_conf, req.track_ids)
+                made["label"] += 1
+            # Persist after every successful lookup so a SIGKILL doesn't
+            # lose the work. Cheap -- the output is < 1 MB even for a
+            # multi-day soak.
+            harvest.save()
+        _report_lookups(made.total(), n_lookups)  # a failed lookup is still one made
+    return made
+
+
+def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
@@ -310,7 +430,6 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
 
     session_dir: Path = args.session_dir.resolve()
     files = SessionFiles(session_dir)
-    out_path = files.dvsa_labels
 
     if not files.alpr_by_track.exists():
         print(
@@ -333,42 +452,18 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
     except ValueError as exc:
         print(f"[dvsa-label] {exc}", file=sys.stderr)
         return 2
-    conf_threshold = gate.min_conf
     # Cross-session plate support for the combined gate: every session's rollup
     # under the output root (the session's parent directory).
     support = load_plate_support(session_dir.parent) if gate.needs_support else None
 
     cfg = DvsaConfig.from_json_file(args.config)
     by_track = require_json(files.alpr_by_track)
-
-    # Stationary-beacon suppression: keep parked cars' plates from being
-    # attributed (and DVSA-labelled) onto every track that drove past
-    # them. Needs the per-image reads + track records; silently skipped
-    # when either file is absent or damaged.
-    detection: ParkedDetection | None = None
-    if not args.no_parked_suppression:
-        entries = load_alpr_entries(session_dir)
-        records = read_json(files.data)
-        if entries and records:
-            # Every read that could be looked up must be clusterable.
-            detection = detect_parked(
-                entries, records, min_read_conf=min(PARKED_MIN_READ_CONF, conf_threshold)
-            )
-            if detection.episodes:
-                n_tracks = len({k[0] for k in detection.suppressed})
-                print(
-                    f"[dvsa-label] parked-plate suppression: "
-                    f"{len(detection.episodes)} beacon(s); "
-                    f"{len(detection.suppressed)} reads across "
-                    f"{n_tracks} passing tracks re-anchored or dropped"
-                )
-
     requests_, skipped_non_canonical = _collect_plate_requests(
         by_track,
         gate,
         support=support,
         canonical_only=not args.include_non_canonical,
-        detection=detection,
+        detection=None if args.no_parked_suppression else _find_parked(session_dir, gate),
     )
     n_tracks_billed = sum(len(r.track_ids) for r in requests_)
     print(
@@ -382,119 +477,31 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
         )
     )
 
-    existing = _load_existing(out_path)
-    existing_labels: dict[str, dict[str, Any]] = dict(existing["labels"])
-    existing_unknown: set[str] = set(existing["unknown"])
-    # Merge the run's skipped set with any prior skipped record; the
-    # output is the cumulative diagnostic, not just this run's.
-    existing_skipped: set[str] = set(existing["skipped_non_canonical"]) | set(skipped_non_canonical)
-    if args.re_label:
-        # Drop everything; we'll re-query every plate.
-        existing_labels.clear()
-        existing_unknown.clear()
-        existing_skipped = set(skipped_non_canonical)
-
-    # A labelled plate with NO anchored tracks in the current rollup keeps
-    # its DVSA data but loses its track attributions. Without this, a
-    # parked-beacon plate whose every read was suppressed (no genuine
-    # sighting left) would retain its stale host tracks from an older
-    # harvest -- and keep feeding mislabelled crops to the training
-    # corpus.
-    request_plates = {r.plate for r in requests_}
-    n_orphaned = 0
-    for plate, row in existing_labels.items():
-        if plate not in request_plates and row.get("track_ids"):
-            row["track_ids"] = []
-            n_orphaned += 1
+    harvest = _Harvest.open(
+        files,
+        gate,
+        n_plates=len(requests_),
+        skipped_non_canonical=skipped_non_canonical,
+        re_label=args.re_label,
+    )
+    n_orphaned = harvest.clear_orphans({r.plate for r in requests_})
     if n_orphaned:
         print(
             f"[dvsa-label] cleared track_ids on {n_orphaned} labelled "
             f"plate(s) with no remaining anchored tracks"
         )
 
-    client = DvsaClient(cfg)
-
-    # The plates this run will ask DVSA about. The rest are already in the
-    # file and cost nothing, so the count is of lookups, not of plates.
-    in_scope = requests_[: args.limit] if args.limit else requests_
-    n_lookups = sum(
-        1 for r in in_scope if r.plate not in existing_labels and r.plate not in existing_unknown
-    )
-    looked_up = 0
-    _report_lookups(looked_up, n_lookups)
-
-    processed = 0
-    new_labels = 0
-    new_unknown = 0
-    api_errors = 0
-    for req in requests_:
-        if args.limit and processed >= args.limit:
-            break
-        processed += 1
-        if req.plate in existing_labels or req.plate in existing_unknown:
-            # Already known -- still refresh track_ids without an API
-            # call. REPLACE rather than union: the request set is
-            # recomputed in full from the current rollup each run, so a
-            # plain re-run both picks up newly-surfaced tracks and scrubs
-            # stale attributions (e.g. parked-beacon hosts suppressed by
-            # the stationary-plate filter) from an older harvest.
-            if req.plate in existing_labels:
-                row = existing_labels[req.plate]
-                row["track_ids"] = sorted(set(req.track_ids))
-            continue
-        looked_up += 1
-        try:
-            result = client.lookup_plate(req.plate)
-        except Exception as exc:
-            logger.error(
-                "[dvsa-label] %s lookup failed: %s: %s",
-                req.plate,
-                type(exc).__name__,
-                exc,
-            )
-            api_errors += 1
-            _report_lookups(looked_up, n_lookups)  # a failed lookup is still one made
-            continue
-        if result is None:
-            existing_unknown.add(req.plate)
-            new_unknown += 1
-        else:
-            existing_labels[req.plate] = _result_to_json(result, req.plate_conf, req.track_ids)
-            new_labels += 1
-        # Persist after every successful lookup so a SIGKILL doesn't
-        # lose the work. Cheap -- the output is < 1 MB even for a
-        # multi-day soak.
-        _write_output(
-            out_path,
-            session_label=files.label,
-            labels=existing_labels,
-            unknown=sorted(existing_unknown),
-            skipped_non_canonical=sorted(existing_skipped),
-            n_high_conf_plates=len(requests_),
-            conf_threshold=conf_threshold,
-            gate=gate,
-        )
-        _report_lookups(looked_up, n_lookups)
-
-    # Final flush: ensures the output is updated even when the loop
-    # ran zero iterations (e.g. every plate was already known but the
-    # skipped_non_canonical list grew this run).
-    _write_output(
-        out_path,
-        session_label=files.label,
-        labels=existing_labels,
-        unknown=sorted(existing_unknown),
-        skipped_non_canonical=sorted(existing_skipped),
-        n_high_conf_plates=len(requests_),
-        conf_threshold=conf_threshold,
-        gate=gate,
-    )
-
+    # A negative limit asks for nothing, so it costs nothing.
+    in_scope = requests_[: max(args.limit, 0)] if args.limit else requests_
+    made = _look_up(DvsaClient(cfg), in_scope, harvest)
+    # Also when there was nothing to look up: the tracks may have changed, or
+    # the list of skipped plates may have grown.
+    harvest.save()
     print(
-        f"[dvsa-label] wrote {out_path}: {len(existing_labels)} labelled, "
-        f"{len(existing_unknown)} unknown, {len(existing_skipped)} skipped "
-        f"(non-canonical), {api_errors} api errors "
-        f"({new_labels} new labels + {new_unknown} new unknown this run)"
+        f"[dvsa-label] wrote {harvest.path}: {len(harvest.labels)} labelled, "
+        f"{len(harvest.unknown)} unknown, {len(harvest.skipped_non_canonical)} skipped "
+        f"(non-canonical), {made['failed']} api errors "
+        f"({made['label']} new labels + {made['unknown']} new unknown this run)"
     )
     return 0
 

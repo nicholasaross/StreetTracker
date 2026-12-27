@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -25,6 +26,7 @@ from streettracker.common.config import (
     StreamConfig,
     StreetTrackerConfig,
     TrackingConfig,
+    _load,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -288,6 +290,73 @@ def test_dataclass_field_rejects_array() -> None:
     data["camera"] = ["192.168.1.72", "admin", "pw"]
     with pytest.raises(ConfigError, match="expected object for CameraConfig"):
         StreetTrackerConfig.from_dict(data)
+
+
+@pytest.mark.parametrize(
+    ("section", "key", "value", "message"),
+    [
+        ("inference", "conf_threshold", "0.3", "expected number, got str"),
+        ("inference", "conf_threshold", True, "expected number, got bool"),
+        ("inference", "vehicle_classes", 2, "expected list for tuple field, got int"),
+        ("tracking", "by_class", [], "expected object, got list"),
+        ("camera", "ip", None, "expected string, got NoneType"),
+    ],
+)
+def test_a_wrong_type_names_its_place(section: str, key: str, value: object, message: str) -> None:
+    data = _full_minimal()
+    data[section][key] = value
+    with pytest.raises(ConfigError) as raised:
+        StreetTrackerConfig.from_dict(data)
+    assert str(raised.value) == f"$.{section}.{key}: {message}"
+
+
+@pytest.mark.parametrize(
+    ("kind", "value", "message"),
+    [
+        (int | str, None, f"$.x: expected {int | str}, got null"),
+        (int | str, 5, f"$.x: complex unions not supported in config schema ({int | str})"),
+        (int | None, "5", "$.x: expected int, got str"),
+        (
+            tuple[tuple[float, float], ...],
+            [[0, 1], [2, "3"]],
+            "$.x[1][1]: expected number, got str",
+        ),
+        (tuple[int, str], [1, 2], "$.x[1]: expected string, got int"),
+        (tuple[int, str], [1], "$.x: expected exactly 2 elements, got 1"),
+        (dict, [], "$.x: expected object, got list"),
+        (CameraConfig, None, "$.x: expected object for CameraConfig, got NoneType"),
+        (bytes, "5", f"$.x: unsupported config field type {bytes!r}"),
+    ],
+)
+def test_what_the_loader_says_about_each_kind_of_field(
+    kind: Any, value: object, message: str
+) -> None:
+    """Some of these no settings file can cause today: they guard the next
+    field that is added."""
+    with pytest.raises(ConfigError) as raised:
+        _load(kind, value, "$.x")
+    assert str(raised.value) == message
+
+
+@pytest.mark.parametrize(
+    ("kind", "value", "loaded"),
+    [
+        (int | None, None, None),
+        (int | None, 5, 5),
+        (float, 5, 5.0),
+        (tuple[int, ...], [], ()),
+        (tuple[int, str], [1, "a"], (1, "a")),
+        (dict[str, int], {"a": "not checked"}, {"a": "not checked"}),
+        (Path, "a/b", Path("a/b")),
+        (Any, ["as", {"it": "is"}], ["as", {"it": "is"}]),
+        (bool, False, False),
+    ],
+)
+def test_what_the_loader_makes_of_each_kind_of_field(
+    kind: Any, value: object, loaded: object
+) -> None:
+    got = _load(kind, value, "$.x")
+    assert got == loaded and type(got) is type(loaded)
 
 
 # ----------------------------------------------------------------------

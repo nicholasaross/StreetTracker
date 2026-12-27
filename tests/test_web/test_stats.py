@@ -19,13 +19,10 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from streettracker.common.schema import TrackRecord
 from streettracker.web.server import build_app
-from streettracker.web.stats import (
-    _DOW,
-    MPH_PER_M_S,
-    _infer_schedules,
-    _speed_ranking,
-    build_stats,
-)
+from streettracker.web.stats import build_stats
+from streettracker.web.stats_patterns import infer_schedules
+from streettracker.web.stats_speeds import MPH_PER_M_S, speed_ranking
+from streettracker.web.stats_tally import DOW
 
 _FAKE_JPEG = b"\xff\xd8\xff\xe0X\xff\xd9"
 
@@ -177,7 +174,7 @@ def test_dow_and_heatmap(tmp_path: Path) -> None:
         ],
     )
     s = build_stats(tmp_path)
-    assert s.dow[_DOW[wd]]["total"] == 2
+    assert s.dow[DOW[wd]]["total"] == 2
     assert s.heatmap[wd][12] == 2
 
 
@@ -212,7 +209,7 @@ def test_infer_schedules_finds_recurring_wave() -> None:
     for d in mondays:
         arrivals[0] += [(d, 9 * 60)] * 15  # 09:00 arrival wave (R->L)
         departures[0] += [(d, 10 * 60)] * 15  # 10:00 departure wave (L->R)
-    sched = _infer_schedules(arrivals, departures)
+    sched = infer_schedules(arrivals, departures)
     mon = [r for r in sched if r["weekday"] == "Mon"]
     assert mon, "expected a Monday wave"
     top = mon[0]
@@ -225,7 +222,7 @@ def test_infer_schedules_finds_recurring_wave() -> None:
 def test_infer_schedules_ignores_sparse_noise() -> None:
     # A couple of scattered arrivals on too few dates is not a schedule.
     arrivals = {2: [("2026-06-03", 600), ("2026-06-10", 700)]}
-    assert _infer_schedules(arrivals, {}) == []
+    assert infer_schedules(arrivals, {}) == []
 
 
 def test_persons_excluded(tmp_path: Path) -> None:
@@ -515,14 +512,14 @@ def test_hsv_colour_never_used(tmp_path: Path) -> None:
 
 
 def test_speed_ranking_orders_gates_and_annotates() -> None:
-    """_speed_ranking: fastest-first, sample-size gated, n + 95% margin carried."""
+    """speed_ranking: fastest-first, sample-size gated, n + 95% margin carried."""
     groups = {
         "FAST": [200.0] * 50,  # tight, big -> top, tiny margin
         "SLOW": [100.0] * 50,
         "NOISY": [500.0, 100.0] * 25,  # big spread -> wide margin, n=50
         "TINY": [999.0] * 5,  # below min_n -> excluded despite huge mean
     }
-    rows = _speed_ranking(groups, factor=None, unit="px/s", min_n=40, top=5)
+    rows = speed_ranking(groups, factor=None, unit="px/s", min_n=40, top=5)
     assert [r["name"] for r in rows] == ["NOISY", "FAST", "SLOW"]  # mean 300>200>100
     assert "TINY" not in {r["name"] for r in rows}  # gated out
     fast = next(r for r in rows if r["name"] == "FAST")
@@ -534,7 +531,7 @@ def test_speed_ranking_orders_gates_and_annotates() -> None:
 
 def test_speed_ranking_top_n_limit() -> None:
     groups = {name: [float(100 + i)] * 40 for i, name in enumerate("ABCDEFG")}
-    assert len(_speed_ranking(groups, factor=None, unit="px/s", min_n=40, top=5)) == 5
+    assert len(speed_ranking(groups, factor=None, unit="px/s", min_n=40, top=5)) == 5
 
 
 def test_fastest_by_make_and_colour_through_build_stats(tmp_path: Path) -> None:
@@ -986,16 +983,16 @@ async def test_api_stats_includes_people(client: TestClient) -> None:
 @pytest.fixture
 def session_reads(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Names of the sessions build_stats actually read, in order."""
-    from streettracker.web import stats as stats_mod
+    from streettracker.web import stats_tally
 
     reads: list[str] = []
-    real = stats_mod._tally_session
+    real = stats_tally._tally_session
 
     def counting(session_dir: Path):  # type: ignore[no-untyped-def]
         reads.append(session_dir.name)
         return real(session_dir)
 
-    monkeypatch.setattr(stats_mod, "_tally_session", counting)
+    monkeypatch.setattr(stats_tally, "_tally_session", counting)
     return reads
 
 

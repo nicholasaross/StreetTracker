@@ -129,6 +129,29 @@ def test_run_detector_exception_surfaces_into_error_field(
     assert res.pipeline_ms > 0
 
 
+class _ExplodingRecognizer:
+    name = "boom-ocr"
+
+    def recognize(self, crop_bgr):  # noqa: ANN001
+        raise RuntimeError("kaboom")
+
+
+def test_a_plate_that_cannot_be_read_leaves_only_the_error(
+    vehicle_snap: Path, tmp_path: Path
+) -> None:
+    found = PlateDetection(bbox=(40, 80, 160, 120), det_confidence=0.9)
+    runner = PipelineRunner("boom", _FakeDetector(detection=found), _ExplodingRecognizer())
+    res = runner.run(
+        image_path=vehicle_snap,
+        track_id=1,
+        snap_index=1,
+        class_name="vehicle",
+        crop_out_dir=tmp_path / "crops",
+    )
+    assert res.error == "RuntimeError: kaboom"
+    assert (res.detection, res.crop_path, res.read) == (None, None, None)
+
+
 def test_run_ghost_rects_zero_image_before_detect(tmp_path: Path) -> None:
     """ghost_rects zero-fills the image rect before the detector sees
     it. Verified by giving the detector a stub that records the
@@ -384,3 +407,55 @@ def test_run_reads_the_picture_it_is_given(tmp_path: Path) -> None:
     assert res.error is None
     assert seen[0].shape == (100, 200, 3)
     assert (seen[0][:, :50] == 0).all() and (seen[0][:, 50:] == 7).all()
+
+
+@pytest.mark.parametrize(
+    ("rects", "source_size", "blanked"),
+    [
+        ([(500, 50, 600, 100)], None, 0),  # right of the picture
+        ([(50, 100, 50, 150)], None, 0),  # no width
+        ([(-20, -10, 10, 5)], None, 10 * 5),  # half outside: the part inside is blanked
+        ([(0, 0, 10, 5), (100, 100, 110, 105)], None, 2 * 10 * 5),
+        ([(0, 0, 10, 5)], (0, 0), 10 * 5),  # a size of nothing means no scaling
+    ],
+)
+def test_ghost_rects_at_the_edges(
+    tmp_path: Path,
+    rects: list[tuple[int, int, int, int]],
+    source_size: tuple[int, int] | None,
+    blanked: int,
+) -> None:
+    picture = np.full((216, 384, 3), 200, dtype=np.uint8)
+    runner = PipelineRunner("fake", _FakeDetector(detection=None), _FakeRecognizer(read=None))
+    res = runner.run(
+        image_path=tmp_path / "vehicle_1_main_1.jpg",
+        track_id=1,
+        snap_index=1,
+        class_name="vehicle",
+        crop_out_dir=tmp_path / "crops",
+        image=picture,
+        ghost_rects=rects,
+        ghost_source_size=source_size,
+    )
+    assert res.error is None
+    assert int((picture[:, :, 0] == 0).sum()) == blanked
+
+
+def test_every_result_says_which_picture_it_is_about(vehicle_snap: Path, tmp_path: Path) -> None:
+    """The five ways out of ``run`` give the same facts about the picture."""
+    det = PlateDetection(bbox=(40, 80, 160, 120), det_confidence=0.92)
+    read = PlateRead(text="AB12CDE", ocr_confidence=0.88, raw_text="AB12 CDE")
+    outcomes = [
+        (_FakeDetector(det), _FakeRecognizer(read), vehicle_snap),
+        (_FakeDetector(det), _FakeRecognizer(None), vehicle_snap),
+        (_FakeDetector(None), _FakeRecognizer(None), vehicle_snap),
+        (_ExplodingDetector(), _FakeRecognizer(None), vehicle_snap),
+        (_FakeDetector(None), _FakeRecognizer(None), tmp_path / "vehicle_1_main_1_gone.jpg"),
+    ]
+    for detector, recognizer, path in outcomes:
+        res = PipelineRunner("fake", detector, recognizer).run(
+            path, 42, 7, "vehicle", tmp_path / "crops"
+        )
+        assert (res.image_path, res.image_name) == (str(path), path.name)
+        assert (res.track_id, res.snap_index, res.class_name) == (42, 7, "vehicle")
+        assert res.pipeline == "fake"

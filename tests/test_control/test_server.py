@@ -274,6 +274,70 @@ async def test_submit_playbook_rejects_unknown_name(client: TestClient) -> None:
     assert r.status == 400
 
 
+@pytest.mark.parametrize("route", ["/api/jobs", "/api/playbooks"])
+async def test_a_request_has_to_be_a_json_object(client: TestClient, route: str) -> None:
+    for body, why in [
+        (b"kind=pull", "body must be JSON"),
+        (b"", "body must be JSON"),
+        (b'["enrich"]', "body must be a JSON object"),
+    ]:
+        r = await client.post(route, data=body)
+        assert (r.status, await r.text()) == (400, why)
+
+
+@pytest.mark.parametrize(
+    ("body", "why"),
+    [
+        ({}, "name must be a string"),
+        ({"name": 5}, "name must be a string"),
+        ({"name": "wat"}, "unknown playbook: 'wat'"),
+        ({"name": "roll"}, "'roll' is destructive — resubmit with confirm=true"),
+        ({"name": "roll", "confirm": "yes"}, "'roll' is destructive — resubmit with confirm=true"),
+        ({"name": "enrich"}, "enrich requires a valid local session"),
+        ({"name": "enrich", "session": "../output"}, "enrich requires a valid local session"),
+        (
+            {"name": "build-train", "max_per_car": 100_001},
+            "max_per_car must be a positive whole number",
+        ),
+        ({"name": "promote", "confirm": True, "run": 5}, "run must be a string"),
+    ],
+)
+async def test_a_playbook_request_is_refused_with_the_reason(
+    client: TestClient, body: dict, why: str
+) -> None:
+    """The dashboard shows it to the operator."""
+    r = await client.post("/api/playbooks", json=body)
+    assert (r.status, await r.text()) == (400, why)
+    assert client.server.app[server.PLAYBOOKS].list() == []
+
+
+async def test_a_playbook_knows_the_panels_folders_and_device(
+    client: TestClient, env: dict[str, Path]
+) -> None:
+    with patch(
+        "streettracker.control.server.playbooks.build_playbook", return_value=("Promote", [])
+    ) as m:
+        named = {"name": "promote", "confirm": True, "run": "uk_make_1"}
+        assert (await client.post("/api/playbooks", json=named)).status == 200
+        assert (await client.post("/api/playbooks", json={**named, "run": ""})).status == 200
+    first, second = m.call_args_list
+    assert first.kwargs == {"run_name": "uk_make_1"}
+    assert second.kwargs == {}  # the panel picks the run itself
+    state, ctx = client.server.app[server.STATE], first.args[1]
+    assert (ctx.output_root, ctx.runs_dir, ctx.model_path) == (
+        env["out"],
+        env["runs"],
+        env["model"],
+    )
+    assert (ctx.orin_host, ctx.orin_user, ctx.orin_key, ctx.remote_parent) == (
+        state.orin_host,
+        state.orin_user,
+        state.orin_key,
+        state.remote_parent,
+    )
+    assert ctx.target == str(env["out"])
+
+
 async def test_submit_enrich_requires_valid_session(client: TestClient) -> None:
     assert (await client.post("/api/playbooks", json={"name": "enrich"})).status == 400
     bad = await client.post("/api/playbooks", json={"name": "enrich", "session": "nope"})
@@ -349,7 +413,7 @@ async def test_submit_build_train_passes_the_cap(client: TestClient) -> None:
 @pytest.mark.parametrize("bad", [0, -1, "30", True, 2.5])
 async def test_submit_build_train_rejects_a_bad_cap(client: TestClient, bad: object) -> None:
     r = await client.post("/api/playbooks", json={"name": "build-train", "max_per_car": bad})
-    assert r.status == 400
+    assert (r.status, await r.text()) == (400, "max_per_car must be a positive whole number")
 
 
 async def test_destructive_playbooks_need_confirm(client: TestClient) -> None:
@@ -357,11 +421,21 @@ async def test_destructive_playbooks_need_confirm(client: TestClient) -> None:
     assert (await client.post("/api/playbooks", json={"name": "promote"})).status == 400
 
 
-async def test_roll_requires_reachable_recording_device(client: TestClient) -> None:
-    down = OrinStatus(reachable=False, checked_at=0.0)
-    with patch("streettracker.control.server.orin.orin_live_snapshot", return_value=down):
+@pytest.mark.parametrize(
+    "found",
+    [
+        {"reachable": False},
+        # The newest session's folder stays when the tracker stops.
+        {"reachable": True, "service_active": "inactive", "live_session": "session_old"},
+        {"reachable": True, "service_active": "active", "live_session": None},
+    ],
+)
+async def test_roll_requires_reachable_recording_device(client: TestClient, found: dict) -> None:
+    device = OrinStatus(checked_at=0.0, **found)
+    with patch("streettracker.control.server.orin.orin_live_snapshot", return_value=device):
         r = await client.post("/api/playbooks", json={"name": "roll", "confirm": True})
-    assert r.status == 400
+    why = "roll needs the device reachable and actively recording"
+    assert (r.status, await r.text()) == (400, why)
 
 
 async def test_roll_resolves_live_session_and_dispatches(client: TestClient) -> None:

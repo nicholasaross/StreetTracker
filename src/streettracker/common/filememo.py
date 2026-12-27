@@ -9,8 +9,8 @@ computed from does.
 
 It holds values in memory, for the life of the process. Nothing can go stale:
 the files' state is checked on every lookup, so a changed file is a miss. The
-control panel has its own variant (``control.introspect._by_mtime``), which
-also persists to disk and so only takes values that survive a JSON round trip.
+control panel has its own variant (``control.read_cache.by_mtime``), which also
+persists to disk and so only takes values that survive a JSON round trip.
 """
 
 from __future__ import annotations

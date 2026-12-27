@@ -37,7 +37,6 @@ one car's pooled trips and returns a :class:`VehicleClassification`.
 from __future__ import annotations
 
 import statistics
-from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -203,7 +202,176 @@ def _band(score: float) -> str:
     return "low"
 
 
-def classify_vehicle(  # noqa: C901
+@dataclass(frozen=True, slots=True)
+class _Habits:
+    """What a car's trips show, before anything is made of it."""
+
+    n_in: int  # passes toward the homes and the gym
+    n_out: int
+    n_days: int
+    days_out_first: int  # the days whose first crossing was OUT
+    pairs: list[_Pair]  # its round trips
+    chance: int | None  # how many of them coincidence alone would give
+    median_dwell: float | None  # minutes
+    weekday_frac: float
+    median_arrival: str | None  # "HH:MM"
+    arrival_std: float | None  # minutes
+
+    @property
+    def days_in_first(self) -> int:
+        return self.n_days - self.days_out_first
+
+    @property
+    def n_out_first(self) -> int:
+        """Its round trips that start with leaving."""
+        return sum(1 for p in self.pairs if p.polarity == "out_first")
+
+    @property
+    def net_out(self) -> int:
+        """How many more of those there are than coincidence would give."""
+        return self.n_out_first - (self.chance or 0)
+
+    def evidence(self) -> dict[str, Any]:
+        """The figures the car's page lists, in its order."""
+        ev: dict[str, Any] = {
+            "in_passes": self.n_in,
+            "out_passes": self.n_out,
+            "n_days": self.n_days,
+            "days_out_first": self.days_out_first,
+            "days_in_first": self.days_in_first,
+            "round_trips": len(self.pairs),
+            "round_trips_chance": self.chance,
+            "round_trips_in_first": len(self.pairs) - self.n_out_first,
+            "round_trips_out_first": self.n_out_first,
+            "median_dwell_min": (
+                round(self.median_dwell, 1) if self.median_dwell is not None else None
+            ),
+            "arrival_weekday_frac": round(self.weekday_frac, 2),
+        }
+        if self.median_arrival is not None:
+            ev["median_arrival"] = self.median_arrival
+        if self.arrival_std is not None:
+            ev["arrival_std_min"] = round(self.arrival_std, 1)
+        ev["net_out_round_trips"] = self.net_out
+        return ev
+
+
+def _habits(ts: list[_Trip]) -> _Habits:
+    # The direction of each day's first crossing.
+    first_move: dict[str, str] = {}
+    for t in ts:  # in time order
+        day = _activity_date(t.iso)
+        if day is not None:
+            first_move.setdefault(day, t.direction)
+
+    # Same-day round-trip pairing -> polarity + dwell, with a chance floor.
+    # Dwell for the visitor/staff split comes from IN-first stays (falling
+    # back to whatever pairs exist).
+    pairs = _pair_trips(ts)
+    stays = [p for p in pairs if p.polarity == "in_first"] or pairs
+
+    # Arrival regularity (IN legs) for the staff rota signal.
+    in_minutes = [m for t in ts if t.direction == _IN and (m := _minute_of_day(t.iso)) is not None]
+    weekdays = [wd for t in ts if (wd := _weekday(t.iso)) is not None]
+    arrival = int(statistics.median(in_minutes)) if in_minutes else None
+    return _Habits(
+        n_in=sum(1 for t in ts if t.direction == _IN),
+        n_out=sum(1 for t in ts if t.direction == _OUT),
+        n_days=len(first_move),
+        days_out_first=sum(1 for d in first_move.values() if d == _OUT),
+        pairs=pairs,
+        chance=chance_round_trips(ts, min_gap_s=PAIR_MIN_GAP_S, max_gap_s=PAIR_MAX_GAP_S),
+        median_dwell=statistics.median(p.dwell_min for p in stays) if stays else None,
+        weekday_frac=sum(1 for wd in weekdays if wd < 5) / len(weekdays) if weekdays else 0.0,
+        median_arrival=f"{arrival // 60:02d}:{arrival % 60:02d}" if arrival is not None else None,
+        arrival_std=statistics.pstdev(in_minutes) if len(in_minutes) >= 2 else None,
+    )
+
+
+# --- the decision cascade --------------------------------------------------
+# One question per bucket, asked in the order of classify_vehicle. Each gives
+# the bucket, the reason in words and a score, or None for "ask the next one".
+_Verdict = tuple[str, str, float]
+
+
+def _one_way_only(h: _Habits) -> _Verdict | None:
+    """A car we only ever caught going one way carries no order information --
+    in a closed pocket it must travel both ways, so a one-direction record is
+    a read-rate artifact (ANPR is direction-asymmetric), not behaviour."""
+    if h.n_in and h.n_out:
+        return None
+    only = "arriving" if h.n_in else "leaving"
+    return UNCLASSIFIED, f"only ever caught {only} — can't tell its travel pattern apart", 0.0
+
+
+def _lives_here(h: _Habits) -> _Verdict | None:
+    """Genuine leave-then-return ABOVE the coincidence floor (or a strongly
+    leaves-first daily pattern sustained over many days). This is deliberately
+    strict: a mere arrive-bias, a single parked stint, or a few coincidental
+    out-and-backs are NOT enough -- such cars fall through to visitor. See the
+    RESIDENT_* constants."""
+    long_known = 0.1 * _clamp(h.n_days / 30.0)
+    if h.net_out >= RESIDENT_RT_EXCESS and h.days_out_first >= h.days_in_first:
+        reason = (
+            f"leaves and returns {h.net_out} more times than coincidence "
+            f"({h.n_out_first} round trips vs ~{h.chance or 0} by chance)"
+        )
+        return RESIDENT, reason, 0.5 + 0.3 * _clamp(h.net_out / 8.0) + long_known
+    if (
+        h.days_out_first >= RESIDENT_OUT_RATIO * h.days_in_first
+        and h.days_out_first >= RESIDENT_MIN_OUT_DAYS
+        and h.n_days >= RESIDENT_MIN_DAYS
+    ):
+        reason = (
+            f"leaves first on {h.days_out_first} of {h.n_days} days "
+            f"(vs {h.days_in_first} arrivals-first)"
+        )
+        return RESIDENT, reason, 0.5 + long_known
+    return None
+
+
+def _drops_off(h: _Habits) -> _Verdict | None:
+    """A true drop-off/courier NEVER stays long; a car with even a modest share
+    of multi-hour stays is a visitor with variable dwell, not "brief"."""
+    n = len(h.pairs)
+    brief = [p.dwell_min for p in h.pairs if p.dwell_min <= BRIEF_MAX_MIN]
+    n_long = sum(1 for p in h.pairs if p.dwell_min > BRIEF_LONG_MIN)
+    if not n or len(brief) / n < 0.6 or n_long / n >= BRIEF_LONG_SHARE_MAX:
+        return None
+    reason = f"{len(brief)}/{n} passes were in-and-out (~{statistics.median(brief):.0f} min)"
+    return BRIEF, reason, 0.45 + 0.3 * _clamp(len(brief) / 3.0)
+
+
+def _works_there(h: _Habits) -> _Verdict | None:
+    """A work rota: most weekdays, the same time each morning, a long stay."""
+    rota = (
+        h.n_days >= STAFF_MIN_DAYS
+        and h.weekday_frac >= STAFF_WEEKDAY_FRAC
+        and (h.arrival_std is None or h.arrival_std <= STAFF_ARRIVAL_STD_MAX)
+    )
+    if not rota or (h.median_dwell is not None and h.median_dwell <= VISITOR_MAX_MIN):
+        return None
+    net_pairs = max(0, len(h.pairs) - (h.chance or 0))
+    score = 0.4 + 0.2 * _clamp(net_pairs / 3.0) + 0.2 * _clamp(h.n_days / 6.0)
+    if h.median_dwell is None:
+        reason = f"arrives {h.median_arrival} on most weekdays (work-rota pattern)"
+        return YMCA_STAFF, reason, score
+    reason = f"arrives {h.median_arrival} on weekdays, stays ~{h.median_dwell / 60:.1f} h"
+    return YMCA_STAFF, reason, score + 0.15
+
+
+def _visits(h: _Habits) -> _Verdict:
+    if h.days_out_first > h.days_in_first:
+        reason = "appears to leave-and-return, but no more than coincidence"
+    elif h.median_dwell is not None:
+        reason = f"arrives, stays ~{h.median_dwell:.0f} min, then leaves"
+    else:
+        reason = "arrives then leaves (short-stay pattern)"
+    dwell_known = 0.1 if h.median_dwell is not None else 0.0
+    return VISITOR, reason, 0.4 + 0.2 * _clamp(h.n_days / 20.0) + dwell_known
+
+
+def classify_vehicle(
     trips: list[Trip],
     *,
     parked_episodes: list[dict[str, Any]] | tuple[Any, ...] = (),
@@ -220,153 +388,23 @@ def classify_vehicle(  # noqa: C901
     docstring for the model.
     """
     ts = _to_trips(list(trips))
-    n = len(ts)
-    ev: dict[str, Any] = {"n_sightings": n}
-
+    ev: dict[str, Any] = {"n_sightings": len(ts)}
     if parked_episodes:
         ev["parked_episodes"] = len(parked_episodes)
-
-    if n < MIN_SIGHTINGS:
+    if len(ts) < MIN_SIGHTINGS:
         return VehicleClassification(UNCLASSIFIED, "low", 0.0, "Too few sightings to classify.", ev)
 
-    dirs = Counter(t.direction for t in ts)
-    ev["in_passes"] = dirs.get(_IN, 0)
-    ev["out_passes"] = dirs.get(_OUT, 0)
-    # A car we only ever caught going one way carries no order information --
-    # in a closed pocket it must travel both ways, so a one-direction record is
-    # a read-rate artifact (ANPR is direction-asymmetric), not behaviour.
-    has_both = ev["in_passes"] > 0 and ev["out_passes"] > 0
-
-    # Activity-day grouping + the day's-first-crossing polarity vote.
-    by_day: dict[str, list[_Trip]] = defaultdict(list)
-    for t in ts:
-        d = _activity_date(t.iso)
-        if d is not None:
-            by_day[d].append(t)
-    ev["n_days"] = len(by_day)
-    days_out_first = days_in_first = 0
-    for day_trips in by_day.values():
-        first = min(day_trips, key=lambda t: t.start_unix).direction
-        if first == _OUT:
-            days_out_first += 1
-        elif first == _IN:
-            days_in_first += 1
-    ev["days_out_first"] = days_out_first
-    ev["days_in_first"] = days_in_first
-
-    # Same-day round-trip pairing -> polarity + dwell, with a chance floor.
-    pairs = _pair_trips(ts)
-    chance = chance_round_trips(ts, min_gap_s=PAIR_MIN_GAP_S, max_gap_s=PAIR_MAX_GAP_S)
-    in_first = [p for p in pairs if p.polarity == "in_first"]
-    out_first = [p for p in pairs if p.polarity == "out_first"]
-    ev["round_trips"] = len(pairs)
-    ev["round_trips_chance"] = chance
-    ev["round_trips_in_first"] = len(in_first)
-    ev["round_trips_out_first"] = len(out_first)
-    net_pairs = len(pairs) - chance if chance is not None else len(pairs)
-    net_pairs = max(0, net_pairs)
-    # Dwell for the visitor/staff split comes from IN-first stays (falling
-    # back to whatever pairs exist).
-    dwell_src = in_first or pairs
-    median_dwell = statistics.median(p.dwell_min for p in dwell_src) if dwell_src else None
-    ev["median_dwell_min"] = round(median_dwell, 1) if median_dwell is not None else None
-
-    # Arrival regularity (IN legs) for the staff rota signal.
-    in_minutes = [m for t in ts if t.direction == _IN and (m := _minute_of_day(t.iso)) is not None]
-    weekdays = [wd for t in ts if (wd := _weekday(t.iso)) is not None]
-    weekday_frac = (sum(1 for wd in weekdays if wd < 5) / len(weekdays)) if weekdays else 0.0
-    arrival_std = statistics.pstdev(in_minutes) if len(in_minutes) >= 2 else None
-    ev["arrival_weekday_frac"] = round(weekday_frac, 2)
-    if in_minutes:
-        med_arr = int(statistics.median(in_minutes))
-        ev["median_arrival"] = f"{med_arr // 60:02d}:{med_arr % 60:02d}"
-    if arrival_std is not None:
-        ev["arrival_std_min"] = round(arrival_std, 1)
-    staffish = (
-        len(by_day) >= STAFF_MIN_DAYS
-        and weekday_frac >= STAFF_WEEKDAY_FRAC
-        and (arrival_std is None or arrival_std <= STAFF_ARRIVAL_STD_MAX)
+    h = _habits(ts)
+    bucket, why, score = (
+        _one_way_only(h) or _lives_here(h) or _drops_off(h) or _works_there(h) or _visits(h)
     )
-
-    reason: list[str] = []
-    reason.append(f"seen {n}× over {len(by_day)} day{'s' if len(by_day) != 1 else ''}")
-
-    # --- decision cascade --------------------------------------------------
-    # Resident = genuine leave-then-return ABOVE the coincidence floor (or a
-    # strongly leaves-first daily pattern sustained over many days). This is
-    # deliberately strict: a mere arrive-bias, a single parked stint, or a few
-    # coincidental out-and-backs are NOT enough -- such cars fall through to
-    # visitor. See the RESIDENT_* constants.
-    brief_pairs = [p for p in pairs if p.dwell_min <= BRIEF_MAX_MIN]
-    long_pairs = [p for p in pairs if p.dwell_min > BRIEF_LONG_MIN]
-    # A true drop-off/courier NEVER stays long; a car with even a modest share
-    # of multi-hour stays is a visitor with variable dwell, not "brief".
-    is_brief = (
-        bool(pairs)
-        and len(brief_pairs) / len(pairs) >= 0.6
-        and len(long_pairs) / len(pairs) < BRIEF_LONG_SHARE_MAX
-    )
-    net_out_rt = len(out_first) - (chance or 0)
-    ev["net_out_round_trips"] = net_out_rt
-    resident_by_rt = net_out_rt >= RESIDENT_RT_EXCESS and days_out_first >= days_in_first
-    resident_by_daily = (
-        days_out_first >= RESIDENT_OUT_RATIO * days_in_first
-        and days_out_first >= RESIDENT_MIN_OUT_DAYS
-        and len(by_day) >= RESIDENT_MIN_DAYS
-    )
-
-    if not has_both:
-        bucket = UNCLASSIFIED
-        only = "arriving" if ev["in_passes"] else "leaving"
-        reason.append(f"only ever caught {only} — can't tell its travel pattern apart")
-        score = 0.0
-    elif resident_by_rt or resident_by_daily:
-        bucket = RESIDENT
-        if resident_by_rt:
-            reason.append(
-                f"leaves and returns {net_out_rt} more times than coincidence "
-                f"({len(out_first)} round trips vs ~{chance or 0} by chance)"
-            )
-            score = 0.5 + 0.3 * _clamp(net_out_rt / 8.0) + 0.1 * _clamp(len(by_day) / 30.0)
-        else:
-            reason.append(
-                f"leaves first on {days_out_first} of {len(by_day)} days "
-                f"(vs {days_in_first} arrivals-first)"
-            )
-            score = 0.5 + 0.1 * _clamp(len(by_day) / 30.0)
-    elif is_brief:
-        bucket = BRIEF
-        reason.append(
-            f"{len(brief_pairs)}/{len(pairs)} passes were in-and-out "
-            f"(~{statistics.median(p.dwell_min for p in brief_pairs):.0f} min)"
-        )
-        score = 0.45 + 0.3 * _clamp(len(brief_pairs) / 3.0)
-    elif staffish and (median_dwell is None or median_dwell > VISITOR_MAX_MIN):
-        bucket = YMCA_STAFF
-        arrives = ev.get("median_arrival")
-        if median_dwell is not None:
-            reason.append(f"arrives {arrives} on weekdays, stays ~{median_dwell / 60:.1f} h")
-        else:
-            reason.append(f"arrives {arrives} on most weekdays (work-rota pattern)")
-        score = (
-            0.4
-            + 0.2 * _clamp(net_pairs / 3.0)
-            + 0.2 * _clamp(len(by_day) / 6.0)
-            + (0.15 if median_dwell is not None else 0.0)
-        )
-    else:
-        bucket = VISITOR
-        if days_out_first > days_in_first:
-            reason.append("appears to leave-and-return, but no more than coincidence")
-        elif median_dwell is not None:
-            reason.append(f"arrives, stays ~{median_dwell:.0f} min, then leaves")
-        else:
-            reason.append("arrives then leaves (short-stay pattern)")
-        score = 0.4 + 0.2 * _clamp(len(by_day) / 20.0) + (0.1 if median_dwell is not None else 0.0)
-
     score = _clamp(score)
     certainty = "low" if bucket == UNCLASSIFIED else _band(score)
-    ev["score"] = round(score, 3)
-    label = BUCKET_LABEL[bucket]
-    reason_str = f"{'; '.join(reason)} → {label} ({certainty})."
-    return VehicleClassification(bucket, certainty, round(score, 3), reason_str, ev)
+    seen = f"seen {len(ts)}× over {h.n_days} day{'s' if h.n_days != 1 else ''}"
+    return VehicleClassification(
+        bucket=bucket,
+        certainty=certainty,
+        score=round(score, 3),
+        reason=f"{seen}; {why} → {BUCKET_LABEL[bucket]} ({certainty}).",
+        evidence={**ev, **h.evidence(), "score": round(score, 3)},
+    )

@@ -1380,3 +1380,49 @@ passed. They belong to the move to Python 3.12, all at once, with plate reads an
 after. Python 3.10 had its last release on 1 October 2026. PyTorch 2.15, Pillow 13 and ONNX Runtime 1.24 need 3.11, and
 NumPy 2.5 needs 3.12. On the Orin the move takes JetPack 7, which has no PyTorch build yet
 ([plan](../deployment.md#jetpack-7-upgrade-plan)).
+
+## The longest functions split (2026-12-27)
+
+Item 12 of the December review. Twenty-one functions were over 100 lines and ten over the complexity limit of 15, 23 in
+all, and `web/stats.py` and `control/introspect.py` each covered several subjects. All but two of the functions are now
+steps with names, and the two modules are split by subject. Nothing they do has changed, but for the two details below.
+
+| | Before | After |
+| --- | --- | --- |
+| Functions exempt from the complexity limit (`# noqa: C901`) | 10 | none |
+| The longest function with logic in it | 204 lines | 100, of which 27 are its description |
+| `web/stats.py` | 1,128 lines | 287, with `stats_tally.py` (what one session adds), `stats_patterns.py` (arrival waves) and `stats_speeds.py` |
+| `control/introspect.py` | 994 lines | 66, with `local_sessions.py`, `training.py` (corpora, models, training runs), `recommend.py` (the two cards) and `read_cache.py` |
+
+Two functions are still over 100 lines: the summary page's template (`common/summary.py`) and `alpr-run`'s list of
+arguments. Neither has any logic to split.
+
+**What differs:**
+
+- `dvsa-label` with a negative `--limit`, which never looked anything up, no longer prints a count of lookups.
+- `pull` looks at each file it fetched once, to see whether it arrived whole. It used to look twice.
+
+**How it was checked.** First came 113 tests for branches that no test reached; they passed on the old code. Then the
+old and the new code ran side by side:
+
+| What ran | Result |
+| --- | --- |
+| ten of the functions, on thousands of random inputs each | the same answers |
+| the code that only moved to another file, by its syntax tree | unchanged |
+| `alpr-run` on 150 pictures and what follows from it, a corpus build with a small training run and a head-to-head, `classify` | the same files, but for running times and file dates |
+| `vehicles`, `people` and `dvsa-label` (with a stand-in for the register) on 19 sessions from May to December | the same files |
+| the showcase on every session: all 9,420 pages and answers, `/stats` in mph and in px/s, and again after a refresh | the same bytes |
+| the panel: its pages, and 204 requests for playbooks and jobs, good and bad | the same |
+| `pull` from a stand-in device with damaged and lost files, 400 times; `model-release` in 16 situations, with a stand-in for GitHub | the same |
+| the snap planner on every recorded path | the same decisions |
+| the live runtime on recorded traffic with a stand-in camera, and `batch` on a clip | the same pictures, byte for byte, and the same records; the live ones' clock times are up to 28 ms apart |
+
+Then 77 faults were planted in the split functions, one at a time, each in a throwaway copy of the code. The tests
+missed 16 of them. With 14 more tests, and four that now check more, they catch all 77.
+
+One plate confidence differed by 0.0001 between two runs. The old code differs from itself by as much
+([why](#one-way-to-read-session-files-one-copy-of-each-helper-2026-12-26)).
+
+Two of these comparisons proved nothing at first: one gave `classify_vehicle` directions that it doesn't know, and one
+called the planner with its arguments in the wrong order. The old and the new code then failed in the same way, and
+that looks like a match. Counting the different answers showed it, so count them in any comparison like this.

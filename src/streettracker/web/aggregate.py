@@ -206,7 +206,7 @@ def resolve_image_urls(
     the largest. ``thumb_small`` is True when ``thumb`` is a real small crop
     (not a downscaled 4K snap). ``prefer_hq`` puts the HQ crop (the tracker's
     largest, sharpest view of the car) ahead of the tile (its midpoint view).
-    Shared with :mod:`streettracker.web.stats` (fastest-car thumbnails).
+    Shared with :mod:`streettracker.web.stats_speeds` (fastest-car thumbnails).
 
     ``on_disk`` is the session's image names from
     :func:`list_session_images`; pass it when resolving many tracks of one

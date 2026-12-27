@@ -462,6 +462,29 @@ def test_sftp_get_missing_reports_only_what_landed(tmp_path: Path) -> None:
     assert n == 1  # requested 2, one was pruned away before its get
 
 
+@pytest.mark.parametrize(
+    ("jobs", "count"), [(1, "1 of 1"), (3, "3 of 3")], ids=["one-stream", "three-streams"]
+)
+def test_sftp_get_missing_ends_the_pull_when_a_stream_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], jobs: int, count: str
+) -> None:
+    local_session = tmp_path / "session_x"
+    local_session.mkdir()
+    remote = {f"vehicle_{i}_main_1.jpg": float(i) for i in range(1, 4)}
+    stub = _sftp_stub(local_session, {}, land={"vehicle_1_main_1.jpg"}, returncode=255)
+    with (
+        patch("streettracker.cli.pull._remote_entries", return_value=remote),
+        patch("streettracker.cli.pull.subprocess.run", side_effect=stub),
+        pytest.raises(SystemExit) as exc,
+    ):
+        pull.sftp_get_missing(
+            "orin", "u", "/k", "/p", local_session, "*_main_*.jpg", dry_run=False, jobs=jobs
+        )
+    assert exc.value.code == f"[pull] sftp failed ({count} stream(s))"
+    # What did not arrive is said first.
+    assert "[pull] WARNING: 2 of 3 did not land" in capsys.readouterr().out
+
+
 def test_is_intact_jpeg_rejects_corruption(tmp_path: Path) -> None:
     ok = tmp_path / "ok.jpg"
     ok.write_bytes(_JPEG)

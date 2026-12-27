@@ -276,6 +276,20 @@ def test_run_marks_the_parked_plate_static(session: Path, models: _SceneModels) 
     assert static["n_suspect_reads"] == 2
 
 
+def test_run_goes_by_where_the_car_was_when_the_snap_landed(
+    session: Path, models: _SceneModels
+) -> None:
+    """The box at firing is older than the picture. Track 3's car stood still
+    between its two pictures, so a plate that didn't move may be its own."""
+    path = session / "session_scene_data.json"
+    records = json.loads(path.read_text(encoding="utf-8"))
+    (third,) = [record for record in records if record["track_id"] == 3]
+    third["main_snap_bboxes_done"] = [[150, 30, 210, 70], [150, 30, 210, 70]]
+    path.write_text(json.dumps(records), encoding="utf-8")
+    assert alpr_run.main([str(session)]) == 0
+    assert _load(session, "static_plates")["spots"] == []
+
+
 def test_run_marks_a_plate_of_the_wrong_colour(session: Path, models: _SceneModels) -> None:
     assert alpr_run.main([str(session)]) == 0
     by_image = _by_image(session)

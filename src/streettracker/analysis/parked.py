@@ -136,6 +136,78 @@ def _records_by_tid(records: Any) -> dict[int, dict[str, Any]]:
     return out
 
 
+@dataclass(slots=True)
+class _Cluster:
+    """Reads of one plate text at one place in the picture."""
+
+    cx: float
+    cy: float
+    reads: list[dict[str, Any]]
+
+    def add(self, read: dict[str, Any], cx: float, cy: float) -> None:
+        # Running-mean centroid keeps the cluster anchored.
+        n = len(self.reads) + 1
+        self.cx += (cx - self.cx) / n
+        self.cy += (cy - self.cy) / n
+        self.reads.append(read)
+
+    def passing_tracks(self, all_reads: list[dict[str, Any]]) -> set[int]:
+        """The tracks that read the plate here and nowhere else.
+
+        A track that ALSO read this same text OUTSIDE the cluster is the
+        plate's own car driving by (a regular read at a consistent road
+        position on every pass clusters across its own tracks; a genuine
+        4-visit regular false-beaconed without this). Foreign passing traffic
+        never reads the beacon text anywhere else."""
+        here = {id(e) for e in self.reads}
+        elsewhere = {int(e["track_id"]) for e in all_reads if id(e) not in here}
+        return {int(e["track_id"]) for e in self.reads} - elsewhere
+
+
+def _cluster_by_place(reads: list[dict[str, Any]], eps: float) -> list[_Cluster]:
+    """Greedy centroid clustering, highest-conf reads seed first so the
+    crisp parked reads define the cluster centre."""
+    clusters: list[_Cluster] = []
+    for e in sorted(reads, key=lambda r: -(r.get("ocr_conf") or 0.0)):
+        b = e["det_bbox"]
+        cx, cy = (b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0
+        for c in clusters:
+            if (c.cx - cx) ** 2 + (c.cy - cy) ** 2 <= eps * eps:
+                c.add(e, cx, cy)
+                break
+        else:
+            clusters.append(_Cluster(cx, cy, [e]))
+    return clusters
+
+
+def _episode(
+    plate: str,
+    cluster: _Cluster,
+    tracks: set[int],
+    moving: set[int],
+    recs: dict[int, dict[str, Any]],
+) -> ParkedEpisode:
+    """The stint a beacon stands for, bounded by the times of the ``tracks``
+    that passed it."""
+    passed = [recs[t] for t in tracks if t in recs]
+    starts = sorted(str(r["time_start"]) for r in passed if r.get("time_start"))
+    unix = sorted(
+        float(r["time_start_unix"]) for r in passed if r.get("time_start_unix") is not None
+    )
+    minutes = (unix[-1] - unix[0]) / 60.0 if len(unix) >= 2 else 0.0
+    return ParkedEpisode(
+        plate=plate,
+        center=(cluster.cx, cluster.cy),
+        n_reads=len(cluster.reads),
+        n_tracks=len(tracks),
+        first_seen=starts[0] if starts else "",
+        last_seen=starts[-1] if starts else "",
+        duration_minutes=round(minutes, 1),
+        track_ids=sorted(moving),
+        canonical_shape=is_canonical_uk_plate(plate),
+    )
+
+
 def detect_parked(
     entries: list[dict[str, Any]],
     records: Any,
@@ -177,79 +249,21 @@ def detect_parked(
             continue  # cheap prefilter: not enough reads to involve min_tracks hosts
         widths = [e["det_bbox"][2] - e["det_bbox"][0] for e in reads]
         eps = max(eps_min_px, eps_plate_widths * statistics.median(widths))
-
-        # Greedy centroid clustering, highest-conf reads seed first so the
-        # crisp parked reads define the cluster centre.
-        clusters: list[dict[str, Any]] = []  # {cx, cy, n, reads}
-        for e in sorted(reads, key=lambda r: -(r.get("ocr_conf") or 0.0)):
-            b = e["det_bbox"]
-            cx, cy = (b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0
-            home = None
-            for c in clusters:
-                if (c["cx"] - cx) ** 2 + (c["cy"] - cy) ** 2 <= eps * eps:
-                    home = c
-                    break
-            if home is None:
-                clusters.append({"cx": cx, "cy": cy, "n": 1, "reads": [e]})
-            else:
-                # Running-mean centroid keeps the cluster anchored.
-                home["cx"] += (cx - home["cx"]) / (home["n"] + 1)
-                home["cy"] += (cy - home["cy"]) / (home["n"] + 1)
-                home["n"] += 1
-                home["reads"].append(e)
-
-        for c in clusters:
-            tids = {int(e["track_id"]) for e in c["reads"]}
-            # Self-host exclusion: a host whose track ALSO read this same
-            # text OUTSIDE the cluster is the plate's own car driving by
-            # (a regular read at a consistent road position on every pass
-            # clusters across its own tracks; e.g. VK74TPO, a genuine 4-
-            # visit regular, false-beaconed without this). Foreign passing
-            # traffic never reads the beacon text anywhere else.
-            cluster_ids = {id(e) for e in c["reads"]}
-            self_hosts = {
-                int(e["track_id"])
-                for e in reads
-                if id(e) not in cluster_ids and int(e["track_id"]) in tids
-            }
-            counted = tids - self_hosts
+        for cluster in _cluster_by_place(reads, eps):
+            tracks = cluster.passing_tracks(reads)
             moving = {
-                t for t in counted if (recs.get(t, {}).get("speed_px_s") or 0.0) >= moving_speed_min
+                t for t in tracks if (recs.get(t, {}).get("speed_px_s") or 0.0) >= moving_speed_min
             }
             if len(moving) < min_tracks:
                 continue
             # Beacon. Suppress reads on foreign moving hosts; the parked
             # car's own tracks (slow, or self-hosting) keep their reads.
-            suppressed_keys = [
-                k
-                for e in c["reads"]
-                if int(e["track_id"]) in moving and (k := _read_key(e)) is not None
-            ]
-            detection.suppressed.update(suppressed_keys)
-            starts = sorted(
-                str(recs[t]["time_start"])
-                for t in counted
-                if t in recs and recs[t].get("time_start")
+            detection.suppressed.update(
+                (int(e["track_id"]), int(e["snap_index"]))
+                for e in cluster.reads
+                if int(e["track_id"]) in moving
             )
-            unix = sorted(
-                float(recs[t]["time_start_unix"])
-                for t in counted
-                if t in recs and recs[t].get("time_start_unix") is not None
-            )
-            duration_min = (unix[-1] - unix[0]) / 60.0 if len(unix) >= 2 else 0.0
-            detection.episodes.append(
-                ParkedEpisode(
-                    plate=text,
-                    center=(c["cx"], c["cy"]),
-                    n_reads=len(c["reads"]),
-                    n_tracks=len(counted),
-                    first_seen=starts[0] if starts else "",
-                    last_seen=starts[-1] if starts else "",
-                    duration_minutes=round(duration_min, 1),
-                    track_ids=sorted(moving),
-                    canonical_shape=is_canonical_uk_plate(text),
-                )
-            )
+            detection.episodes.append(_episode(text, cluster, tracks, moving, recs))
 
     detection.episodes.sort(key=lambda ep: (-ep.n_reads, ep.plate))
     return detection

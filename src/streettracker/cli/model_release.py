@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from streettracker.common.fileio import require_json
-from streettracker.control.introspect import model_sidecar_path, production_model_path
+from streettracker.control.training import model_sidecar_path, production_model_path
 
 # A current-format UK plate (AB12CDE), with or without the space. Checked on
 # every string in the checkpoint's non-tensor contents and in the sidecar.
@@ -150,7 +150,52 @@ def _asset_matches(asset: dict[str, Any] | None, sha: str, size: int) -> bool:
     return digest is None or digest == f"sha256:{sha}"
 
 
-def main(argv: list[str] | None = None) -> int:  # noqa: C901
+def _fit_for_a_public_repo(model: Path, sidecar: dict[str, Any]) -> bool:
+    """Nothing plate-shaped (or path-like) may ride along."""
+    bad = unsafe_strings(_load_checkpoint(model), check_paths=True)
+    bad += unsafe_strings(sidecar, check_paths=False)
+    if bad:
+        shown = ", ".join(repr(s[:40]) for s in bad[:5])
+        print(
+            f"[model-release] REFUSED: {len(bad)} plate-shaped or path-like string(s) in the "
+            f"checkpoint/sidecar ({shown}); the repo is public",
+            file=sys.stderr,
+        )
+        return False
+    print("[model-release] contents checked: no plate-shaped strings or paths")
+    return True
+
+
+def _finish_release(
+    tag: str, missing: list[str], *, is_draft: bool
+) -> subprocess.CompletedProcess[str]:
+    """Finish a previous attempt that stopped part-way (gh leaves a draft when
+    an upload fails): upload what is missing, then publish."""
+    proc = subprocess.CompletedProcess([], 0, "", "")
+    if missing:
+        print(f"[model-release] completing {tag}: uploading {len(missing)} file(s)")
+        proc = _gh("release", "upload", tag, *missing, "--clobber")
+    if proc.returncode == 0 and is_draft:
+        proc = _gh("release", "edit", tag, "--draft=false")
+    return proc
+
+
+def _create_release(
+    tag: str, files: list[Path], *, target: str, title: str, notes: str
+) -> subprocess.CompletedProcess[str]:
+    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as f:
+        f.write(notes)
+        notes_file = f.name
+    try:
+        return _gh(
+            "release", "create", tag, *(str(p) for p in files),
+            "--target", target, "--title", title, "--notes-file", notes_file,
+        )  # fmt: skip
+    finally:
+        Path(notes_file).unlink(missing_ok=True)
+
+
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="streettracker model-release",
         description="Publish the production make model as a (public) GitHub Release.",
@@ -166,7 +211,11 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
     parser.add_argument(
         "--dry-run", action="store_true", help="run every check, print the notes, upload nothing"
     )
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _build_parser().parse_args(argv)
 
     model: Path = args.model or production_model_path()
     sidecar_path = model_sidecar_path(model)
@@ -187,20 +236,8 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
     sha = file_sha256(model)
     print(f"[model-release] {model.name}: {size / 1e6:.1f} MB, sha256 {sha}")
     print(f"[model-release] tag {tag} (run {run or '?'})")
-
-    # The repo is public: nothing plate-shaped (or path-like) may ride along.
-    bad = unsafe_strings(_load_checkpoint(model), check_paths=True)
-    bad += unsafe_strings(sidecar, check_paths=False)
-    if bad:
-        shown = ", ".join(repr(s[:40]) for s in bad[:5])
-        print(
-            f"[model-release] REFUSED: {len(bad)} plate-shaped or path-like string(s) in the "
-            f"checkpoint/sidecar ({shown}); the repo is public",
-            file=sys.stderr,
-        )
+    if not _fit_for_a_public_repo(model, sidecar):
         return 1
-    print("[model-release] contents checked: no plate-shaped strings or paths")
-
     notes = release_notes(sidecar, model, sha, size)
     if args.dry_run:
         print(notes)
@@ -220,34 +257,19 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901
                 file=sys.stderr,
             )
             return 1
-        # A previous attempt that stopped part-way (gh leaves a draft when an
-        # upload fails) is finished: upload what is missing, then publish.
-        missing = [str(model)] if not _asset_matches(have, sha, size) else []
-        side = assets.get(sidecar_path.name)
-        if not side or side.get("state") != "uploaded":
+        missing = [] if _asset_matches(have, sha, size) else [str(model)]
+        if assets.get(sidecar_path.name, {}).get("state") != "uploaded":
             missing.append(str(sidecar_path))
         if not missing and not is_draft:
             print(f"[model-release] {tag} already holds this model; nothing to do")
             return 0
-        proc = subprocess.CompletedProcess([], 0, "", "")
-        if missing:
-            print(f"[model-release] completing {tag}: uploading {len(missing)} file(s)")
-            proc = _gh("release", "upload", tag, *missing, "--clobber")
-        if proc.returncode == 0 and is_draft:
-            proc = _gh("release", "edit", tag, "--draft=false")
+        proc = _finish_release(tag, missing, is_draft=is_draft)
     else:
-        with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as f:
-            f.write(notes)
-            notes_file = f.name
-        try:
-            title = f"Production make model — {run or tag}"
-            print(f"[model-release] creating {tag}, uploading {size / 1e6:.0f} MB", flush=True)
-            proc = _gh(
-                "release", "create", tag, str(model), str(sidecar_path),
-                "--target", args.target, "--title", title, "--notes-file", notes_file,
-            )  # fmt: skip
-        finally:
-            Path(notes_file).unlink(missing_ok=True)
+        print(f"[model-release] creating {tag}, uploading {size / 1e6:.0f} MB", flush=True)
+        title = f"Production make model — {run or tag}"
+        proc = _create_release(
+            tag, [model, sidecar_path], target=args.target, title=title, notes=notes
+        )
     if proc.returncode != 0:
         print(f"[model-release] gh failed: {(proc.stderr or proc.stdout).strip()}", file=sys.stderr)
         return 1
