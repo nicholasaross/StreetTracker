@@ -102,7 +102,10 @@ For schema-additive changes (new key in `SnapGateSpec`), see
 ## How the planner decides
 
 `SnapPlanner` (`device/snap_planner.py`) takes a track's snaps on three paths. Each has its own
-budget; `max_concurrent` limits the snaps in flight across all of them.
+budget; `max_concurrent` limits the snaps in flight across all of them. The runtime asks it only about
+the tracks seen on the current frame. One that is out of sight stays open for `max_misses` more frames,
+but takes no snaps in that time
+([what it used to do](history/project.md#no-4k-snaps-of-a-track-that-is-out-of-sight-2026-12-27)).
 
 - **Triggers** (`consider`). Each frame compares the t' of the box centre with the previous frame's. A
   trigger lying between the two fires if it hasn't fired for this track yet and its direction tag

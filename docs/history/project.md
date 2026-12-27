@@ -1170,3 +1170,68 @@ where it was anything from 265 to 501. The rail of regulars is 292 pixels high w
 **Left alone.** Folding the spellings of a plate together across all sessions takes 0.8 s of a refresh.
 rapidfuzz can do it on all cores in 0.1 s with the same answers, but that way is slower for the small groups
 inside one session, and two ways of doing it aren't worth 0.7 s.
+
+## No 4K snaps of a track that is out of sight (2026-12-27)
+
+A track stays open for 15 frames after the tracker last saw it, in case it comes back. In that time it went
+on asking for 4K snaps, as if it were still where it was last seen. That caused two faults:
+
+- **Wasted snaps.** They took up the camera's two slots, and very few gave a plate.
+- **Late snaps.** A snap takes about 0.6 s to arrive. One asked for shortly before the track closed arrived
+  after its record had been written, so the file was on disk and no record named it. Nothing then said where in
+  the picture to look: `alpr-run` took the biggest vehicle on the road, and the classifiers left the snap out.
+
+**How many there were**, in the 24 sessions since 4 October:
+
+| 4K snaps of tracks that have a record | Cars, vans, buses | People | Bicycles, motorcycles, dogs |
+| --- | --- | --- | --- |
+| On disk | 172,555 | 152,812 | 8,774 |
+| Late: in no record | 5,273 (3.1 %) | 1,678 (1.1 %) | 858 (9.8 %) |
+| In a record, but asked for after the last sighting | 7.6 % | 2.5 % | 19 % |
+
+**What they were worth.** A usable read here is UK-shaped, at confidence 0.80 or more, and not a suspect. The
+last column compares it with the plate the same car showed while it was in view.
+
+| Snaps of cars, vans and buses, asked for | Number | With a usable read | Read as another plate |
+| --- | --- | --- | --- |
+| in view | 154,424 | 8.4 % | 156 of 5,797 |
+| after the last sighting | 12,698 | 0.5 % | 28 of 45 |
+| after the last sighting, and late | 5,255 | 0.2 % | 1 of 1 |
+
+Of 61,787 cars, 6,212 have a plate that counts. Without these snaps it would be 6,191. For people the snaps
+were worth a little more. In a sample of 90 for each place, someone was still close to the last box in 52 % of
+them in front of the door, in 26 % on the road and in 19 % at the door itself, where a snap taken in view shows
+someone in 97, 97 and 77 %.
+
+**The fix** has two parts:
+
+1. Only a track seen on the current frame can ask for a snap (`runtime._probe_visible_tracks`). This holds for
+   the triggers, the pipeline and the door. When the detector misses a car for a frame or two, the car asks
+   once it is seen again.
+2. A track stays open while one of its snaps is on its way (`BufferedTrack.snaps_in_flight`), which is never
+   more than the 5 s the camera is given. Shutdown and a change to infrared wait for the last snaps before they
+   close the tracks. Few tracks need this after the first part: by the camera's timings, about 27 of the 308,603
+   snaps asked for in view would still have been late, plus any under way when a session was stopped. With it,
+   every snap that lands for a track that is kept is in that track's record.
+
+**What changes in use:**
+
+- A session has about 7 % fewer 4K pictures. The camera's two slots are free sooner, so tracks in view should
+  get between 0.3 and 7 % more. That comes from a simulation of four December sessions, and the range is wide
+  because the records don't show how often the detector missed a car for a moment.
+- A few tracks had no other pictures and will now have none: 0.07 % of the cars, 0.2 % of the people, 0.6 % of
+  those who used the door (8 of 1,333) and 2.5 % of the bicycles, motorcycles and dogs.
+- In `snap_stats`, `time_in_band_ms_per_track`, `pipeline_throttled`, `pipeline_budget_exhausted` and
+  `blur_skipped_frames` come out lower, because they no longer count frames on which the track wasn't seen.
+  Don't compare them across this change.
+- Stopping a session can take up to 5 s longer.
+
+**How it was checked:**
+
+| What ran | On | Result |
+| --- | --- | --- |
+| the old and the new code, each in a live session with a stand-in camera that is slow for one picture in eight and fails for one in twenty | six stretches of 40 s of recorded traffic, stopped in the middle of it | the old code asked for 187 pictures, 4 of them after the last sighting, and left 12 out of the records. The new code asked for 179 and left none out, and its records list 168 pictures against 160 |
+| the tests, with the new code broken in 12 ways | | each one caught |
+
+**Not on the Orin yet.** It needs a `git pull` there and a roll. `camera.json` stays as it is, and nothing on
+the PC runs this code.
