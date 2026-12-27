@@ -1056,13 +1056,9 @@ async def test_produce_frames_reopens_rtsp_on_disconnect() -> None:
     q: asyncio.Queue[Any] = asyncio.Queue(maxsize=2)
     src = _FakeSource([], is_file=False, raise_on_iter=True)
     stop = threading.Event()
-    # max_backoff_s and initial backoff are both governed by the
-    # function's loop. Keep the test fast by pre-tripping stop_event
-    # after enough wall-clock has passed for one reconnect cycle.
     thread = _start_reader(src, q, stop, is_file=False, max_backoff_s=0.05)
-    # Backoff starts at 1.0s on the first failure; sleep just past that
-    # to observe the second open attempt.
-    await asyncio.sleep(1.2)
+    # The second attempt comes 1 s after the first failure.
+    await _until(lambda: src.opens >= 2)
     stop.set()
     thread.join(timeout=3.0)
     assert not thread.is_alive()
@@ -2376,7 +2372,9 @@ async def test_drain_waits_for_the_last_pictures(tmp_path: Path) -> None:
     assert (ctx.output_dir / "vehicle_7_main_1.jpg").exists()
 
 
-async def test_drain_does_not_wait_for_ever_for_a_picture(tmp_path: Path) -> None:
+async def test_drain_does_not_wait_for_ever_for_a_picture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A camera that has stopped answering may cost half the time there is, not
     the tracks."""
     stop = asyncio.Event()
@@ -2385,16 +2383,22 @@ async def test_drain_does_not_wait_for_ever_for_a_picture(tmp_path: Path) -> Non
         await stop.wait()
         return web.Response(status=503)
 
+    waits: list[float] = []
+    real = ReolinkSnapshotter.drain
+
+    async def cut_short(camera: ReolinkSnapshotter, *, timeout: float) -> int:
+        waits.append(timeout)
+        return await real(camera, timeout=0.05)
+
+    monkeypatch.setattr(ReolinkSnapshotter, "drain", cut_short)
     ctx = _ctx_with_active_tracks(tmp_path, [7, 8])
     async with _camera(dead_camera) as ctx.snapshotter:
         _fire_snap(ctx, ctx.buffer.active()[0], 1)
-        started = time.monotonic()
-        await _drain_active(ctx, grace_s=0.6)
-        took = time.monotonic() - started
+        await _drain_active(ctx, grace_s=60.0)
         stop.set()
 
+    assert waits == [30.0]
     assert [(r.track_id, r.main_snaps) for r in ctx.records] == [(7, []), (8, [])]
-    assert 0.25 < took < 0.55
 
 
 async def test_drain_survives_a_track_that_fails_to_finalise(
@@ -2423,14 +2427,17 @@ async def test_drain_stops_at_its_deadline(
     systemd's stop timeout: tracks it has not reached by then are dropped."""
     ctx = _ctx_with_active_tracks(tmp_path, [1, 2, 3])
     real = runtime_mod.finalize_track
+    now = 1000.0  # the runtime's clock, which only a slow track moves on
 
     def slow(c: SessionContext, tr: BufferedTrack) -> None:
-        time.sleep(0.2)
+        nonlocal now
+        now += 20.0
         real(c, tr)
 
     monkeypatch.setattr(runtime_mod, "finalize_track", slow)
+    monkeypatch.setattr(runtime_mod, "time", SimpleNamespace(monotonic=lambda: now, time=time.time))
     with caplog.at_level(logging.WARNING, logger="streettracker.device.runtime"):
-        await _drain_active(ctx, grace_s=0.1)
+        await _drain_active(ctx, grace_s=10.0)
 
     assert [r.track_id for r in ctx.records] == [1]
     assert any("2 of 3 tracks not finalised" in r.getMessage() for r in caplog.records)

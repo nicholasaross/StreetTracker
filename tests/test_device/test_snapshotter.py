@@ -560,8 +560,10 @@ async def test_run_cleanup_task_invokes_cleanup_periodically(
     os.utime(stale, (time.time() - 10 * 86400, time.time() - 10 * 86400))
 
     task = asyncio.create_task(run_cleanup_task(tmp_path, interval_s=0.05, keep_days=1))
-    # Wait one interval + a margin so cleanup has run.
-    await asyncio.sleep(0.2)
+    for _ in range(300):  # 3 s at most
+        if not stale.exists():
+            break
+        await asyncio.sleep(0.01)
     assert not stale.exists()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):

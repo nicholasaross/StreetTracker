@@ -570,6 +570,8 @@ too, so leave `torch` and `numpy` alone without checking there first. No fix com
 `uv audit --frozen` lists the known security holes in the lock. Most can't be reached here, so look first at
 what talks to the network ([what was updated on 2026-12-27, and why OpenCV 5, PyTorch 2.14 and the rest
 wait](docs/history/project.md#security-updates-of-five-network-packages-the-big-ones-wait-2026-12-27)).
+No test may depend on the machine's speed: GitHub's machines pause for 0.3 s now and then. Wait for a
+condition, with seconds to spare, or give the code a clock that the test moves.
 The gallery's script is tested in a real browser (`tests/test_web/test_gallery_page.py`
 starts Chrome or Edge without a window). Those tests are skipped where neither is
 installed; CI has Chrome.
