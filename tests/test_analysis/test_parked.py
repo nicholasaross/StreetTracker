@@ -97,7 +97,7 @@ def test_beacon_detected_moving_reads_suppressed() -> None:
     assert ep.first_seen == "2026-06-02T11:02:00+01:00"
     assert ep.last_seen == "2026-06-02T11:48:00+01:00"
     assert ep.duration_minutes == pytest.approx(46.0)
-    assert ep.center[0] == pytest.approx(2084.5, abs=10)
+    assert ep.center == pytest.approx((2084.5, 454.167), abs=0.001)  # the mean of all six
 
     assert det.suppressed == {(1, 1), (2, 1), (3, 2), (4, 1), (5, 3)}
     assert (9, 1) not in det.suppressed  # the parked car keeps its self-read

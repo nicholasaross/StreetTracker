@@ -56,6 +56,28 @@ class TestAffineSeeds:
         assert spots == []
         assert (7, 1) in consistent and (7, 2) in consistent
 
+    def test_width_and_height_each_have_their_own_scale(self) -> None:
+        # Here a picture is 5x as wide as the sub-stream, but 2x as high. The
+        # car comes 100 sub px down the road, and its plate 200 px with it.
+        records = [
+            _rec(7, 1, (1400, 400, 1500, 430), "AB12CDE"),
+            _rec(7, 2, (1400, 600, 1500, 630), "AB12CDE"),
+        ]
+        car_index = {(7, 1): (260, 180, 340, 240), (7, 2): (260, 280, 340, 340)}
+        spots, consistent = find_static_spots(records, car_index, SUB, (4480, 1024))
+        assert (spots, consistent) == ([], {(7, 1), (7, 2)})
+
+    def test_two_plates_that_stayed_put_apart_make_no_spot(self) -> None:
+        # 60 px apart while the car went 500: neither went with it, but they
+        # are too far apart to be one parked car's plate.
+        records = [
+            _rec(7, 1, (1000, 500, 1035, 522), "AB1234"),
+            _rec(7, 2, (1060, 500, 1095, 522), "AB1239"),
+        ]
+        car_index = {(7, 1): _car(300), (7, 2): _car(400)}
+        spots, consistent = find_static_spots(records, car_index, SUB, IMG)
+        assert (spots, consistent) == ([], set())
+
     def test_vanishing_zone_recession_is_ambiguous_not_static(self) -> None:
         # Receding car near the vanishing point: bbox centre moves but
         # the far edge -- where the plate is -- barely does. Predicted

@@ -2788,7 +2788,7 @@ async def test_a_session_starts_only_what_both_ask_for(
     install can switch them off in its settings."""
     from streettracker.device.runtime import run_session
 
-    async def must_not_start(*_args: Any, **_kwargs: Any) -> Any:
+    def must_not_start(*_args: Any, **_kwargs: Any) -> Any:
         raise AssertionError("not asked for")
 
     monkeypatch.setattr(runtime_mod, "start_dashboard", must_not_start)
@@ -2802,6 +2802,7 @@ async def test_a_session_starts_only_what_both_ask_for(
 
     monkeypatch.setattr(runtime_mod, "write_session_outputs", write)
     cfg = _load_example_config()
+    assert cfg.snapshot.enabled and cfg.snapshot.keep_days > 0 and cfg.http.enabled
     if wanted_by == "the caller":
         cfg = dataclasses.replace(
             cfg,

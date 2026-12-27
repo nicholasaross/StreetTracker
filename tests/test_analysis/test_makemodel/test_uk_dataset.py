@@ -767,6 +767,18 @@ def test_extract_crops_manifest_and_counts(tmp_path: Path, mode: str) -> None:
         assert kept is (mode == "plate")
 
 
+def test_extract_crops_takes_a_cars_latest_label(tmp_path: Path) -> None:
+    """The register can say something else later on: the car was resprayed."""
+    sessions = []
+    for name, colour in (("session_a", "Blue"), ("session_b", "Red")):
+        sess = _street(tmp_path, name, {1: {"plate": "AB12CDE", "sizes": [0]}})
+        _label(sess, {"AB12CDE": {"make": "Ford", "primary_colour": colour, "track_ids": [1]}})
+        sessions.append(sess)
+    extract_crops(sessions, tmp_path / "crops", min_cars_per_make=1)
+    samples = json.loads((tmp_path / "crops" / "manifest.json").read_text())["samples"]
+    assert [s["colour"] for s in samples] == ["red", "red"]
+
+
 def test_extract_crops_rejects_unknown_crop_mode(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="crop_mode"):
         extract_crops([], tmp_path / "c", crop_mode="fullframe")

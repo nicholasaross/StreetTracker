@@ -555,7 +555,7 @@ sees them. Either run from PowerShell / cmd, or prefix with
 Tests at HEAD (2026-12-27): **about 2,400 passing on the dev box, on Python 3.10.**
 CI runs them in two jobs: `test` (no torch; the 9 torch-gated classifier modules
 skip there) and `test-torch` (the `test_makemodel` directory, which holds those 9
-modules among its 219 tests, on CPU wheels). CI also
+modules among its 221 tests, on CPU wheels). CI also
 enforces `ruff check`, `ruff format --check`, `mypy` (`[tool.mypy]` in
 `pyproject.toml`) and a complexity limit of 15. No function is over it: split one
 that grows past it, and don't exempt it with a `# noqa: C901`.

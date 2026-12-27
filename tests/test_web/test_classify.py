@@ -271,6 +271,25 @@ _OUTCOMES = {
             "seen 6× over 3 days; 3/3 passes were in-and-out (~3 min) → Brief / drop-off (high).",
         ),
     ),
+    "in and out, but one long stay": (
+        # The one time it was seen to stay fits a day's work. The drop-offs
+        # are asked about first.
+        [
+            *(
+                _trip(day, hhmm, direction)
+                for day in _WEEK[:4]
+                for hhmm, direction in (("12:00", _IN), ("12:00", _OUT), ("12:05", _IN))
+            ),
+            _trip(_WEEK[4], "12:00", _IN),
+            _trip(_WEEK[4], "16:00", _OUT),
+        ],
+        (
+            BRIEF,
+            "high",
+            0.75,
+            "seen 14× over 5 days; 4/5 passes were in-and-out (~5 min) → Brief / drop-off (high).",
+        ),
+    ),
     "all day, every weekday": (
         [t for day in _WEEK for t in (_trip(day, "08:05", _IN), _trip(day, "17:10", _OUT))],
         (

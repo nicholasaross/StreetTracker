@@ -413,7 +413,7 @@ async def test_submit_build_train_passes_the_cap(client: TestClient) -> None:
 @pytest.mark.parametrize("bad", [0, -1, "30", True, 2.5])
 async def test_submit_build_train_rejects_a_bad_cap(client: TestClient, bad: object) -> None:
     r = await client.post("/api/playbooks", json={"name": "build-train", "max_per_car": bad})
-    assert r.status == 400
+    assert (r.status, await r.text()) == (400, "max_per_car must be a positive whole number")
 
 
 async def test_destructive_playbooks_need_confirm(client: TestClient) -> None:
@@ -421,11 +421,21 @@ async def test_destructive_playbooks_need_confirm(client: TestClient) -> None:
     assert (await client.post("/api/playbooks", json={"name": "promote"})).status == 400
 
 
-async def test_roll_requires_reachable_recording_device(client: TestClient) -> None:
-    down = OrinStatus(reachable=False, checked_at=0.0)
-    with patch("streettracker.control.server.orin.orin_live_snapshot", return_value=down):
+@pytest.mark.parametrize(
+    "found",
+    [
+        {"reachable": False},
+        # The newest session's folder stays when the tracker stops.
+        {"reachable": True, "service_active": "inactive", "live_session": "session_old"},
+        {"reachable": True, "service_active": "active", "live_session": None},
+    ],
+)
+async def test_roll_requires_reachable_recording_device(client: TestClient, found: dict) -> None:
+    device = OrinStatus(checked_at=0.0, **found)
+    with patch("streettracker.control.server.orin.orin_live_snapshot", return_value=device):
         r = await client.post("/api/playbooks", json={"name": "roll", "confirm": True})
-    assert r.status == 400
+    why = "roll needs the device reachable and actively recording"
+    assert (r.status, await r.text()) == (400, why)
 
 
 async def test_roll_resolves_live_session_and_dispatches(client: TestClient) -> None:

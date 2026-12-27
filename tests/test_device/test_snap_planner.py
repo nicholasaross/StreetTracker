@@ -1049,6 +1049,14 @@ def test_pipeline_reverse_band_extends_beyond_base_band() -> None:
     assert fires_fwd == 0
 
 
+def test_pipeline_uses_the_base_band_while_a_car_stands_still() -> None:
+    """Standing still tells nothing about where it is going."""
+    p = _band_planner({"forward": (0.1, 0.2), "reverse": (0.8, 0.9)}, t_usable=(0.3, 0.6))
+    box = _bbox_at(_t_to_x(0.5), FH * 0.5)
+    decisions = [p.consider_pipeline(1, box, f, wall_ms=1000.0 * (f + 1)) for f in range(3)]
+    assert [d.reason for d in decisions] == ["pipeline"] * 3
+
+
 def test_pipeline_band_validation_errors() -> None:
     bad_key = RoadGateConfig(
         polygon_frac=ROAD_POLY,

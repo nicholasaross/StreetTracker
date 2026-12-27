@@ -632,6 +632,16 @@ def test_lookup_count_follows_the_limit(tmp_path: Path, capsys: pytest.CaptureFi
     ]
 
 
+def test_a_negative_limit_looks_nothing_up(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    session = _write_session_with_plates(tmp_path, 4)
+    lines, asked = _harvest(session, tmp_path, capsys, _porsche_result, "--limit", "-1")
+    assert asked == []
+    assert not [line for line in lines if line.endswith(" looked up")]
+    assert "0 labelled, 0 unknown" in lines[-1]
+
+
 def test_main_is_incremental_by_default(tmp_path: Path) -> None:
     """Resume support: a second run only queries newly-present plates,
     so we don't burn API budget re-labelling known cars on every soak."""
@@ -757,6 +767,20 @@ def test_main_records_skipped_non_canonical_in_output(tmp_path: Path) -> None:
     assert payload["skipped_non_canonical"] == ["123889"]
     assert payload["n_labelled"] == 1
     assert "123889" not in payload["labels"]
+
+
+def test_the_skipped_plates_add_up_over_the_runs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    session = _write_session_with_plates(tmp_path, 2)
+    rollup = session / "session_demo_alpr_by_track.json"
+    plates = rollup.read_text()
+    for garbage in ("E41571", "E41572"):
+        rollup.write_text(plates.replace("AB11CDE", garbage))
+        _harvest(session, tmp_path, capsys, _porsche_result)
+    payload = json.loads((session / "session_demo_dvsa_labels.json").read_text())
+    assert payload["skipped_non_canonical"] == ["E41571", "E41572"]
+    assert payload["n_skipped_non_canonical"] == 2
 
 
 def test_main_include_non_canonical_flag_queries_garbage(tmp_path: Path) -> None:
@@ -1011,6 +1035,19 @@ def test_without_a_parked_car_every_plate_is_looked_up(
     lines, asked = _harvest(session, tmp_path, capsys, _porsche_result, *flags)
     assert not any("parked-plate" in line for line in lines)
     assert asked == ["AB10CDE", "AB16CDE"]
+
+
+def test_a_low_plate_gate_still_finds_the_parked_car(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Every read that may be looked up has to count as a sign of the parked
+    car too, however low the gate, or its plate goes to the cars that pass."""
+    session = _write_session_past_a_parked_car(tmp_path, n_passing=5)
+    for name in ("alpr", "alpr_by_track"):
+        path = session / f"session_demo_{name}.json"
+        path.write_text(path.read_text().replace("0.99", "0.4"))
+    _, asked = _harvest(session, tmp_path, capsys, _porsche_result, "--conf-threshold", "0.3")
+    assert asked == ["AB13CDE", "AB16CDE"]
 
 
 def test_the_file_grows_with_every_answer(

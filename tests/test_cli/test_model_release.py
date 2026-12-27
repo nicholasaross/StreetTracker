@@ -239,6 +239,18 @@ def test_a_complete_draft_only_needs_publishing(tmp_path: Path) -> None:
     assert _verbs(gh) == ["view", "edit", "view"]  # nothing is uploaded again
 
 
+def test_a_missing_sidecar_is_sent_without_the_model(tmp_path: Path) -> None:
+    gh = _FakeGh()
+    assert _run(tmp_path, gh) == 0
+    assert gh.release is not None
+    gh.release["assets"] = [a for a in gh.release["assets"] if a["name"].endswith(".pt")]
+    gh.calls.clear()
+    assert _run(tmp_path, gh) == 0
+    assert _verbs(gh) == ["view", "upload", "view"]
+    sent = [Path(arg).name for arg in gh.calls[1][3:] if arg != "--clobber"]
+    assert sent == ["makemodel_b0.meta.json"]
+
+
 class _GhThatFails(_FakeGh):
     """GitHub's command turns one of its verbs down."""
 

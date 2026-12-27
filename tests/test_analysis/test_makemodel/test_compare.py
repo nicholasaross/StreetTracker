@@ -174,11 +174,14 @@ def test_compare_scores_each_model_with_its_own_crops(tmp_path: Path) -> None:
     assert clean["ci95"][0] <= clean["clean_minus_deployed"] <= clean["ci95"][1]
 
 
+@pytest.mark.parametrize(("production", "right"), [("AUDI FORD", 1.0), ("FORD AUDI", 0.0)])
 def test_compare_scores_every_snap_on_its_own_picture(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, production: str, right: float
 ) -> None:
     """The snaps are opened ahead of the models. Here a car's make can be
-    read off its picture, so a snap scored on another's would be wrong."""
+    read off its picture, so a snap scored on another's would be wrong. A
+    production model that has its two makes mixed up gets every car wrong,
+    and the candidate leads by that much."""
     out = tmp_path / "output"
     sd = _session(out)
     for i, (_car, make) in enumerate(_CARS):
@@ -195,13 +198,16 @@ def test_compare_scores_every_snap_on_its_own_picture(
     report = compare(
         _corpus(tmp_path),
         _ckpt(tmp_path / "run" / "best.pt", ["AUDI", "FORD"], crop_mode="plate"),
-        _ckpt(tmp_path / "prod.pt", ["AUDI", "FORD"]),
+        _ckpt(tmp_path / "prod.pt", production.split()),
         output_root=out,
         val_frac=0.5,
         vehicle_detector=_stub_detector,
     )
-    assert [row["track_acc"] for row in report["rows"]] == [1.0, 1.0, 1.0]
+    assert [row["track_acc"] for row in report["rows"]] == [right, right, 1.0]
     assert [row["coverage"] for row in report["rows"]] == [1.0, 1.0, 1.0]
+    lead = 1.0 - right
+    assert report["delta"]["candidate_minus_production"] == lead
+    assert report["delta"]["ci95"] == [lead, lead]
 
 
 def test_compare_across_sessions_with_both_models_on_full_frames(

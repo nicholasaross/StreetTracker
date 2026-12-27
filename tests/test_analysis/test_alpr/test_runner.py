@@ -129,6 +129,29 @@ def test_run_detector_exception_surfaces_into_error_field(
     assert res.pipeline_ms > 0
 
 
+class _ExplodingRecognizer:
+    name = "boom-ocr"
+
+    def recognize(self, crop_bgr):  # noqa: ANN001
+        raise RuntimeError("kaboom")
+
+
+def test_a_plate_that_cannot_be_read_leaves_only_the_error(
+    vehicle_snap: Path, tmp_path: Path
+) -> None:
+    found = PlateDetection(bbox=(40, 80, 160, 120), det_confidence=0.9)
+    runner = PipelineRunner("boom", _FakeDetector(detection=found), _ExplodingRecognizer())
+    res = runner.run(
+        image_path=vehicle_snap,
+        track_id=1,
+        snap_index=1,
+        class_name="vehicle",
+        crop_out_dir=tmp_path / "crops",
+    )
+    assert res.error == "RuntimeError: kaboom"
+    assert (res.detection, res.crop_path, res.read) == (None, None, None)
+
+
 def test_run_ghost_rects_zero_image_before_detect(tmp_path: Path) -> None:
     """ghost_rects zero-fills the image rect before the detector sees
     it. Verified by giving the detector a stub that records the

@@ -1417,6 +1417,9 @@ old and the new code ran side by side:
 | the snap planner on every recorded path | the same decisions |
 | the live runtime on recorded traffic with a stand-in camera, and `batch` on a clip | the same pictures, byte for byte, and the same records; the live ones' clock times are up to 28 ms apart |
 
+Then 77 faults were planted in the split functions, one at a time, each in a throwaway copy of the code. The tests
+missed 16 of them. With 14 more tests, and four that now check more, they catch all 77.
+
 One plate confidence differed by 0.0001 between two runs. The old code differs from itself by as much
 ([why](#one-way-to-read-session-files-one-copy-of-each-helper-2026-12-26)).
 
