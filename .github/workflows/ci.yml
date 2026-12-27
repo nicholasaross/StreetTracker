@@ -5,17 +5,25 @@ on:
     branches: [main, master]
   pull_request:
 
+# Everything has a fixed version, so that CI changes when this repo does and not by
+# itself: the machine, the actions, uv (and with it Python 3.10's patch release), and
+# each package, through uv.lock. GitHub still updates what is on the machine, such as
+# the Chrome that the gallery's tests use.
+env:
+  PINNED_UV: "0.11.6" # the PC's
+
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v3
+        uses: astral-sh/setup-uv@v10.4.2
         with:
-          version: "latest"
+          version: ${{ env.PINNED_UV }}
+          enable-cache: false # each run starts from nothing, as before
 
       - name: Set up Python 3.10
         # Match .python-version so cp310 torch wheels would resolve if
@@ -29,23 +37,10 @@ jobs:
         # ML stack to stay fast; the torch-gated tests run in `test-torch`
         # below. Device-only tests are gated by `-m device` (currently no
         # tests use that marker; reserved for the eventual on-Jetson smoke).
-        # Use an explicit venv: GitHub runner images now ship a PEP 668
-        # "externally managed" system Python that refuses --system pip
-        # installs.
-        run: |
-          uv venv
-          uv pip install \
-            "numpy>=1.26,<3.0" \
-            "Pillow>=10" \
-            "jinja2>=3.1" \
-            "opencv-python-headless>=4.10" \
-            "aiohttp>=3.9" \
-            "rapidfuzz>=3.6" \
-            "requests>=2.32" \
-            "pytest>=8" \
-            "pytest-asyncio>=0.24" \
-            "ruff>=0.6" \
-            "mypy>=1.10"
+        run: >
+          bash scripts/ci_install.sh
+          numpy pillow jinja2 opencv-python-headless aiohttp rapidfuzz requests
+          pytest pytest-asyncio ruff mypy
 
       - name: Lint
         run: uv run --no-sync ruff check src/ tests/
@@ -74,39 +69,28 @@ jobs:
     # The make/colour/body-type classifier tests need torch, so the fast job
     # above skips those modules (pytest.importorskip). Run them here on
     # CPU wheels: without this job they only ever ran on the dev box.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v3
+        uses: astral-sh/setup-uv@v10.4.2
         with:
-          version: "latest"
+          version: ${{ env.PINNED_UV }}
+          enable-cache: false # each run starts from nothing, as before
 
       - name: Set up Python 3.10
         run: uv python install 3.10
 
       - name: Install dependencies (CPU torch)
-        # torch + torchvision come from PyTorch's CPU index: the default
-        # PyPI Linux wheels bundle CUDA and are several GB. Everything else
-        # comes from PyPI in a second step so one index can't shadow the
-        # other.
-        run: |
-          uv venv
-          uv pip install --index-url https://download.pytorch.org/whl/cpu \
-            "torch>=2.10" \
-            "torchvision>=0.25"
-          uv pip install \
-            "numpy>=1.26,<3.0" \
-            "Pillow>=10" \
-            "jinja2>=3.1" \
-            "opencv-python-headless>=4.10" \
-            "aiohttp>=3.9" \
-            "rapidfuzz>=3.6" \
-            "requests>=2.32" \
-            "pytest>=8" \
-            "pytest-asyncio>=0.24"
+        # The script takes torch and torchvision from PyTorch's CPU index: the
+        # default Linux wheels bundle CUDA and are several GB.
+        run: >
+          bash scripts/ci_install.sh
+          torch torchvision
+          numpy pillow jinja2 opencv-python-headless aiohttp rapidfuzz requests
+          pytest pytest-asyncio
 
       - name: Test (torch-gated modules)
         run: uv run --no-sync pytest -m "not device" -v -rs tests/test_analysis/test_makemodel

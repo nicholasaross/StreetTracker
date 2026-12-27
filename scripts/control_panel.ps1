@@ -1,5 +1,8 @@
 # Launch the StreetTracker operator control panel, detached.
 #
+# For a PC that doesn't start it at logon. `streettracker autostart` makes the
+# scheduled task that does, and only one panel can have the port.
+#
 # Hosting model: on-demand. This starts the panel in its own process so it
 # outlives the launching terminal (closing this shell does NOT stop it); it
 # ends at logout / reboot, or when you stop it (see below). It runs OUTSIDE any

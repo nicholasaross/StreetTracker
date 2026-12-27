@@ -739,10 +739,10 @@ const N = {
   lead: 'A Windows 11 desktop that pulls sessions, runs every GPU analysis step, trains the classifiers and hosts the showcase and control panel.',
   specs: sp([['CPU', 'Intel Core i7-12700KF · 12 cores / 20 threads'], ['RAM', '31.8 GB'], ['GPU', 'NVIDIA GeForce RTX 3080 10 GB (Dell OEM) · driver 32.0.16.1088'], ['Disks', 'WD_BLACK SN7100 2 TB · WD SN810 1 TB · Samsung 850 EVO 250 GB · Seagate 2 TB HDD'], ['D: volume', '1.10 TB used of 2.0 TB (output/ ≈1.01 TB · runs/ 56.3 GB)'], ['OS', 'Windows 11 Pro 26200'], ['Python', '3.10 venv via uv · torch 2.12.0+cu126 · onnxruntime-gpu 1.19.2']]),
   html: `<p><b>VRAM is the training limit.</b> EfficientNet-B6 at 528 px needs 9.49 GiB at batch 8, which spills 834 MiB into Windows shared memory and runs 5.4× slower (3.4 vs 18.2 img/s). Training therefore runs at batch 6, with the Reolink desktop client closed.</p>
-  <p><b>Long jobs need a wake-lock.</b> The box idle-sleeps; the panel holds <code>SetThreadExecutionState</code> for a whole playbook plus 120 s. The showcase and panel start at logon as Scheduled Tasks via hidden VBS launchers.</p>
+  <p><b>Long jobs need a wake-lock.</b> The box idle-sleeps; the panel holds <code>SetThreadExecutionState</code> for a whole playbook plus 120 s. The showcase and panel start at logon as Scheduled Tasks, which <code>streettracker autostart</code> creates.</p>
   <p>DataLoader workers > 0 stall on Windows, so training uses <code>--num-workers 0</code>.</p>`,
   io: { in: ['<span class="pid">EN-1</span> pulls from the Orin'], out: ['<span class="pid">WEB-2</span>, <span class="pid">WEB-3</span>', 'pushes to <span class="pid">ST-6</span>'] },
-  files: ['scripts/control_panel.ps1', '.claude/*.vbs launchers'], rel: ['st-output', 'ml-train', 'web-control', 'web-showcase'] },
+  files: ['src/streettracker/control/autostart.py', 'src/streettracker/control/run_site.py'], rel: ['st-output', 'ml-train', 'web-control', 'web-showcase'] },
 
 /* ---------------- runtime ---------------- */
 'rt-source': { pid: 'RT-1', kind: 'Runtime · input', title: 'Frame source', lead: 'Reads the camera sub-stream and hands frames to the async loop.',

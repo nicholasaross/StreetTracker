@@ -139,6 +139,11 @@ COMMANDS: tuple[Command, ...] = (
         "operator control panel: live radiator + process control",
         "streettracker.control.server:main",
     ),
+    Command(
+        "autostart",
+        "have Windows start the showcase and the control panel at logon",
+        "streettracker.control.autostart:main",
+    ),
 )
 
 _BY_NAME = {command.name: command for command in COMMANDS}

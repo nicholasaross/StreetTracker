@@ -247,8 +247,9 @@ publishes `makemodel-<run>`.
    tracker's own settings without camera-motion compensation (same day), one way to read
    session files, with one copy of each shared helper (same day), the old tools removed
    (same day: [what went, and how to get it back](docs/history/project.md#old-tools-retired-2026-12-26)),
-   a lighter gallery with a refresh that reads only what changed (same day), and no 4K snaps of
-   a track that is out of sight (2026-12-27).
+   a lighter gallery with a refresh that reads only what changed (same day), no 4K snaps of
+   a track that is out of sight (2026-12-27), and the PC's scheduled tasks and CI's versions kept
+   in the repo (same day).
    The rest are unapproved proposals; ask before starting one.
 4. **JetPack 7.** Blocked until `scripts/check_jp7_wheel.ps1` exits 0. Stay on JetPack 6; the
    plan is in [`docs/deployment.md`](docs/deployment.md#jetpack-7-upgrade-plan).
@@ -262,11 +263,14 @@ publishes `makemodel-<run>`.
   playbook) or detached with a wake-lock, and confirm completion from artefact modification
   times, never from a log tail: a dead job's frozen log looks like a working one.
 - **Services.** The showcase (:8090) and the control panel (:8095) run as the scheduled tasks
-  `StreetTrackerShowcase` and `StreetTrackerControlPanel`. Check the task before launching a
-  second copy. New data needs `POST /api/refresh` on the showcase; a code change needs a task
-  restart, and restarting the panel kills its running jobs. Stop a site before the `git pull`,
-  not after it: a running site uses changed pages at once, and its old code may be unable to
-  fill them.
+  `StreetTrackerShowcase` and `StreetTrackerControlPanel`, which `streettracker autostart` creates
+  from their definition in `control/autostart.py` (`--check` says what differs on this PC). Check
+  the task before launching a second copy. New data needs `POST /api/refresh` on the showcase; a
+  code change needs a task restart. Stopping a task ends its site and all that the site started, so
+  stopping the panel kills its running jobs. **The PC still has the older tasks** (2026-12-27): until
+  `streettracker autostart` has run there, a stopped task leaves its site running. Stop a site before
+  the `git pull`, not after it: a running site uses changed pages at once, and its old code may be
+  unable to fill them.
 - **Windows slows down what a service starts.** Anything begun by Task Scheduler or WMI runs on
   the PC's efficiency cores, at about half speed, whatever its priority. Every `streettracker`
   command asks for the fast cores as it starts (`common/full_speed.py`). Children don't inherit
@@ -350,7 +354,7 @@ src/streettracker/
 │   ├── calibration.py      # resolve_m_per_px: px/s to m/s (people, showcase)
 │   └── track_results.py    # register rows by plate; reads and predictions by track
 ├── web/                    # the showcase; pages.py (pages, logos, pictures) serves both sites
-├── control/                # the operator control panel
+├── control/                # the operator control panel; autostart.py: the PC's two scheduled tasks
 └── cli/                    # `streettracker` entry + subcommands
 ```
 
@@ -523,6 +527,7 @@ uv run streettracker dvsa-apply output/<session>         # fold DVSA make/model 
 uv run streettracker vehicles output/<session>           # per-vehicle aggregation (+ DVSA make/model)
 uv run streettracker people output/<session>             # person activity enrichment (dog walkers / joggers / cyclists)
 uv run streettracker showcase --output-root output       # local website: enriched + recurring cars (http://127.0.0.1:8090/)
+uv run streettracker autostart                           # have Windows start the showcase and the panel at logon; --check says what differs and changes nothing
 uv run streettracker classify output/<session>           # make, body type and colour in one pass: the files of the next three commands (what enrich runs)
 uv run streettracker makemodel output/<session>          # CNN make/model inference -> _makemodel.json
 uv run streettracker bodytype output/<session>           # CNN body-type inference -> _bodytype_by_track.json (pad_frac 0.1)
@@ -545,7 +550,7 @@ sees them. Either run from PowerShell / cmd, or prefix with
 
 ## Tests and CI
 
-Tests at HEAD (2026-12-26): **about 2,200 passing on the dev box, on Python 3.10.**
+Tests at HEAD (2026-12-27): **about 2,300 passing on the dev box, on Python 3.10.**
 CI runs them in two jobs: `test` (no torch; the 9 torch-gated classifier modules
 skip there) and `test-torch` (the `test_makemodel` directory, which holds those 9
 modules among its 210 tests, on CPU wheels). CI also
@@ -556,6 +561,10 @@ The tracked `.claude/*.py` scripts are checked too, without being run: CI runs
 pyflakes over them (`ruff check --select F .claude/`), and
 `tests/test_claude_scripts.py` fails when one uses a package name that no longer
 exists. If a refactor trips it, fix the script in the same change.
+CI installs the versions in `uv.lock` (`scripts/ci_install.sh`), and `ci.yml` fixes its machine image,
+actions and uv, so a new release of something can't turn it red. A package that a job names must be in
+the lock. To move one on: `uv lock --upgrade-package <name>`, then sync the PC. The lock is the Orin's
+too, so leave `torch` and `numpy` alone without checking there first.
 The gallery's script is tested in a real browser (`tests/test_web/test_gallery_page.py`
 starts Chrome or Edge without a window). Those tests are skipped where neither is
 installed; CI has Chrome.

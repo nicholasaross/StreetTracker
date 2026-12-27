@@ -62,6 +62,49 @@ The `output/` 4K images and `.claude/v*_main_*.jpg` debug snaps are
 disposable (raw imagery, plate/person PII) — external backup only if the
 imagery itself matters, not for tooling recovery.
 
+### Rebuilding the PC, step by step
+
+For a new disk, or another PC with Windows 11 and an NVIDIA card.
+
+1. Install the graphics driver, Git and [uv](https://docs.astral.sh/uv/).
+2. Clone the repo to a folder that stays, such as `D:\Projects\StreetTracker`. The other steps run in
+   that folder. uv fetches Python 3.10 itself if there is none:
+
+   ```powershell
+   uv sync --extra alpr --extra dev
+   ```
+
+3. Link `output` to the disk that holds the sessions. In the repo's folder it is a junction, not a
+   folder. If the sessions are lost too, make an empty folder there first, and `streettracker pull`
+   what the Orin still has:
+
+   ```powershell
+   New-Item -ItemType Junction -Path output -Target E:\StreetTracker\output
+   ```
+
+4. Put back what the private backup has: `alpr.json`, `door_zone.json`, `dvsa.json` and `showcase.json`
+   in `configs\` (each has an `.example.json` beside it that shows its form), `.claude\audit_e12\` and
+   the corpora in `runs\`. To reach the Orin, also the key `~\.ssh\streettracker` and the `Host orin`
+   entry of `~\.ssh\config`.
+5. Fetch the production make model, the one model that isn't in the repo. This is the release of
+   2026-10-26; if there is a newer one, named `makemodel-<run>`, take that. The vehicle detector and the
+   plate reader fetch their own weights when they are first used.
+
+   ```powershell
+   curl.exe -L -o src\streettracker\analysis\makemodel\models\makemodel_b0.pt https://github.com/nicholasaross/StreetTracker/releases/download/models-2026-10-26/makemodel_b0.pt
+   ```
+
+6. Have Windows start both sites at logon, and start them now. If Windows asks whether Python may use
+   the network, allow private networks, so that other devices can see the panel.
+
+   ```powershell
+   uv run --no-sync streettracker autostart
+   Start-ScheduledTask StreetTrackerShowcase; Start-ScheduledTask StreetTrackerControlPanel
+   ```
+
+7. Check that `uv run --no-sync pytest` passes, that <http://127.0.0.1:8090/> and <http://localhost:8095/>
+   answer, and that the panel shows the Orin.
+
 ### One-time host setup
 
 ```bash

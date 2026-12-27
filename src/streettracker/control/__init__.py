@@ -26,6 +26,9 @@ Layout:
 * :mod:`~streettracker.control.server` — the ``aiohttp`` app + routes (those that
   act are localhost-only) + the ``streettracker control`` CLI entry point
   (mirrors :mod:`streettracker.web.server`).
+* :mod:`~streettracker.control.autostart` — the scheduled tasks that start this panel
+  and the showcase at logon, and :mod:`~streettracker.control.run_site`, which is
+  what they run.
 """
 
 from __future__ import annotations
