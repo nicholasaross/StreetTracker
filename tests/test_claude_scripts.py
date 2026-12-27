@@ -9,7 +9,7 @@ They can't be run here (they need session data, a GPU or the camera), so they
 are checked from their source: each one compiles, and every name it takes
 from ``streettracker`` exists, whether it is imported by name
 (``from streettracker.web.stats import build_stats``) or reached through a
-module (``stats._tally_session``). Package modules are read as source too, so
+module (``stats._people_block``). Package modules are read as source too, so
 this runs where torch and the ``alpr`` extra are not installed.
 
 CI also runs pyflakes over the scripts (``ruff check --select F .claude/``).
@@ -271,9 +271,9 @@ import streettracker.web.stats as stats_mod
 from streettracker.analysis.alpr import gate
 from streettracker.cli import alpr_run, commands
 from streettracker.common.fileio import atomic_write_json, read_json
-from streettracker.web.stats import N_FASTEST, Stats, build_stats
+from streettracker.web.stats import N_TOP_MAKES, Stats, build_stats
 
-print(stats_mod.build_stats, stats_mod._tally_session, stats_mod.N_FASTEST)
+print(stats_mod.build_stats, stats_mod._people_block, stats_mod.N_TOP_MAKES)
 print(gate.load_plate_support, gate.PlateGate)
 print(alpr_run._rollup_by_track, commands.COMMANDS)
 """
