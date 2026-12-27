@@ -103,6 +103,45 @@ def test_beacon_detected_moving_reads_suppressed() -> None:
     assert (9, 1) not in det.suppressed  # the parked car keeps its self-read
 
 
+def test_reads_that_cannot_be_placed_change_nothing() -> None:
+    entries, records = _beacon_scene()
+    plate = entries[0]["ocr_text"]
+    expected = detect_parked(entries, records)
+
+    other_reader = {**_entry(6, 1, plate, 0.99, 2081, 455), "pipeline": "tesseract"}
+    no_snap = {**_entry(7, 1, plate, 0.99, 2081, 455), "snap_index": None}
+    no_box = {**_entry(1, 7, plate, 0.99, 2081, 455), "det_bbox": None}
+    no_text = _entry(1, 8, "", 0.99, 2081, 455)
+    unsure = _entry(1, 9, plate, 0.49, 2081, 455)
+    det = detect_parked([other_reader, no_snap, no_box, no_text, unsure, *entries], records)
+
+    assert det.episodes == expected.episodes
+    assert det.suppressed == expected.suppressed
+    # A track can still fall back on a read that only the clustering ignores.
+    assert [e["snap_index"] for e in det.reads_by_track[1]] == [7, 8, 9, 1]
+    assert 6 not in det.reads_by_track and 7 not in det.reads_by_track
+
+
+def test_a_host_that_reads_the_plate_elsewhere_too_is_the_car_itself() -> None:
+    """Track 5 also has the plate at another place in the picture, so it is
+    the plate's own car driving by, and not one of the cars that pass it."""
+    entries, records = _beacon_scene()
+    entries.append(_entry(5, 4, entries[0]["ocr_text"], 0.96, 900, 700))
+    det = detect_parked(entries, records)
+    (ep,) = det.episodes
+    assert ep.track_ids == [1, 2, 3, 4]
+    assert (ep.n_reads, ep.n_tracks) == (6, 5)
+    assert (5, 3) not in det.suppressed
+
+
+def test_an_episode_without_times_has_no_length() -> None:
+    entries, records = _beacon_scene()
+    for r in records:
+        del r["time_start"], r["time_start_unix"]
+    (ep,) = detect_parked(entries, {r["track_id"]: r for r in records}).episodes
+    assert (ep.first_seen, ep.last_seen, ep.duration_minutes) == ("", "", 0.0)
+
+
 def test_too_few_moving_hosts_is_not_a_beacon() -> None:
     entries, records = _beacon_scene()
     entries = [e for e in entries if e["track_id"] in (1, 2, 3, 9)]

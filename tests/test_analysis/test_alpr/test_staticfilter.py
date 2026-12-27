@@ -80,6 +80,29 @@ class TestAffineSeeds:
         spots, _ = find_static_spots(records, {}, SUB, IMG)
         assert spots == []
 
+    def test_a_snap_without_a_car_position_is_left_out(self) -> None:
+        # The first and last snaps show that the plate stays put. Nobody
+        # knows where the car was on the one between them.
+        records = [
+            _rec(7, 1, (1000, 500, 1035, 522), "AB1234"),
+            _rec(7, 2, (1001, 500, 1036, 522), "AB1235"),
+            _rec(7, 3, (1002, 501, 1037, 523), "AB1239"),
+        ]
+        car_index = {(7, 1): _car(300), (7, 3): _car(400)}
+        spots, consistent = find_static_spots(records, car_index, SUB, IMG)
+        assert consistent == set()
+        assert spots == [
+            {
+                "cx": 1018.5,
+                "cy": 511.5,
+                "n_dets": 2,
+                "n_tracks": 1,
+                "width_px": 35.0,
+                "source": "within_track",
+                "texts": ["AB1234", "AB1239"],
+            }
+        ]
+
     def test_missing_sizes_skips_affine(self) -> None:
         records = [
             _rec(7, 1, (1000, 500, 1035, 522), "AB1234"),
@@ -101,6 +124,22 @@ class TestCrossTrackSpots:
         assert len(spots) == 1
         assert spots[0]["source"] == "cross_track"
         assert mark_static_suspects(records, spots, consistent) == 8
+
+    def test_a_plate_on_the_edge_of_two_cells_is_one_spot(self) -> None:
+        # Centres at 2266 and 2270 px fall on both sides of a grid line
+        # (81 cells of 28 px), so both cells find the same eight tracks.
+        records = [
+            _rec(t, 1, (2250 + 4 * (t % 2), 332, 2282 + 4 * (t % 2), 354), "E41570")
+            for t in range(1, 9)
+        ]
+        spots, _ = find_static_spots(records, {}, SUB, IMG)
+        assert [(s["cx"], s["n_dets"], s["n_tracks"]) for s in spots] == [(2268.0, 8, 8)]
+
+    def test_the_busiest_spot_comes_first(self) -> None:
+        quiet = [_rec(t, 1, (600, 900, 633, 922), "E41571") for t in range(1, 9)]
+        busy = [_rec(t, 2, (2239, 332, 2272, 354), "E41572") for t in range(1, 11)]
+        spots, _ = find_static_spots(quiet + busy, {}, SUB, IMG)
+        assert [(s["n_dets"], s["texts"]) for s in spots] == [(10, ["E41572"]), (8, ["E41571"])]
 
     def test_inconsistent_widths_not_static(self) -> None:
         # Same position but varying box widths -- fails the width-

@@ -396,6 +396,109 @@ def test_old_cross_mode_runs_dont_block_legacy_comparison() -> None:
     assert rec.evidence["candidate"]["name"] == "uk_make_1001_b6"
 
 
+def _run(name: str, acc: float | None, mode: str = "hint", mtime: float = 1.0) -> TrainingRunInfo:
+    return TrainingRunInfo(name, "p", mtime, 18, acc, 36, 20, crop_mode=mode)
+
+
+@pytest.mark.parametrize(
+    ("model", "runs", "verdict", "reason", "evidence"),
+    [
+        (_prod(), [_run("a", None)], "unknown", "No scored training runs under runs/.", {}),
+        (
+            _prod(crop_mode="plate"),
+            [_run("a", 0.9)],
+            "unknown",
+            "No training run shares production's crop mode.",
+            {},
+        ),
+        (
+            _model(None, None),
+            [_run("a", 0.3), _run("b", 0.4)],
+            "unknown",
+            "Best candidate b scores make@1 0.400, but the production model's accuracy is unknown "
+            "(no sidecar) — can't compare.",
+            {
+                "candidate": {"name": "b", "val_make_top1": 0.4, "n_makes": 36},
+                "production": None,
+            },
+        ),
+        (
+            _prod(),
+            [_run("a", 0.456), _run("b", 0.4)],
+            "recommend",
+            "a make@1 0.456 beats production 0.451 (+0.005 ≥ 0.005).",
+            {
+                "candidate": {"name": "a", "val_make_top1": 0.456, "n_makes": 36},
+                "production": {"val_make_top1": 0.451},
+                "delta": 0.005,
+                "margin": 0.005,
+            },
+        ),
+        (
+            _prod(),
+            [_run("a", 0.4559)],
+            "hold",
+            "Best candidate a (0.456) does not beat production 0.451 by ≥ 0.005.",
+            {
+                "candidate": {"name": "a", "val_make_top1": 0.4559, "n_makes": 36},
+                "production": {"val_make_top1": 0.451},
+                "delta": 0.0049,
+                "margin": 0.005,
+            },
+        ),
+        (
+            _prod(),
+            [_run("new", 0.62, "plate", 20.0), _run("a", 0.46)],
+            "unknown",
+            "new was trained on plate-anchored crops but production on hint crops, so their val "
+            "make@1 scores aren't comparable (different crops, val cars and makes). Run the "
+            "head-to-head (makemodel-compare) before promoting.",
+            {
+                "candidate": {"name": "new", "val_make_top1": 0.62, "crop_mode": "plate"},
+                "production": {"crop_mode": "hint"},
+                "needs": "makemodel-compare",
+            },
+        ),
+    ],
+)
+def test_the_promote_card_in_full(
+    model: ModelInfo, runs: list[TrainingRunInfo], verdict: str, reason: str, evidence: dict
+) -> None:
+    rec = promote_recommendation(model, runs)
+    assert rec.to_json_dict() == {
+        "kind": "promote",
+        "verdict": verdict,
+        "reason": reason,
+        "evidence": evidence,
+    }
+
+
+def test_the_best_head_to_head_decides_the_promote_card() -> None:
+    better, worse = _report(0.08, [0.05, 0.11]), _report(0.02, [-0.01, 0.05])
+    runs = [_plate_run(compare=worse), _run("won", 0.1), _run("a", 0.99)]
+    runs[1].compare = better
+    rec = promote_recommendation(_prod(), runs)
+    assert rec.to_json_dict() == {
+        "kind": "promote",
+        "verdict": "recommend",
+        "reason": "won vs production on 800 held-out cars (1900 tracks): per-track make@1 "
+        "50.0% vs 42.0% (+8.0 pp, 95% CI +5.0..+11.0) — a clear win.",
+        "evidence": {
+            "candidate": {"name": "won", "crop_mode": "hint"},
+            "head_to_head": better,
+            "margin": 0.005,
+        },
+    }
+    # No interval in the report (an old one): no recommendation on its word.
+    del better["delta"]["ci95"], better["candidate_track_acc"]
+    rec = promote_recommendation(_prod(), runs)
+    assert (rec.verdict, rec.reason) == (
+        "hold",
+        "won vs production on 800 held-out cars (1900 tracks): per-track make@1 "
+        "? vs 42.0% (+8.0 pp, 95% CI ?..?) — not a clear win over production.",
+    )
+
+
 def test_promote_candidate_refuses_incomparable_run() -> None:
     run, why = introspect.promote_candidate(_prod(), [_plate_run()])
     assert run is None and "makemodel-compare" in why

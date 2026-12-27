@@ -198,3 +198,100 @@ def test_nothing_is_published_on_a_damaged_sidecar(tmp_path: Path, left: bytes |
             with pytest.raises(json.JSONDecodeError):
                 mr.main(["--model", str(model)])
     assert gh.calls == []
+
+
+def test_without_a_model_there_is_nothing_to_publish(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gh = _FakeGh()
+    with patch.object(mr, "_gh", side_effect=gh):
+        assert mr.main(["--model", str(tmp_path / "gone.pt")]) == 1
+    assert "[model-release] no model at" in capsys.readouterr().err
+    assert gh.calls == []
+
+
+def test_the_tag_comes_from_the_run_or_the_command_line(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gh, model = _FakeGh(), _model(tmp_path)
+    sidecar = tmp_path / "makemodel_b0.meta.json"
+    sidecar.write_text(json.dumps({"arch": "efficientnet_b6"}), encoding="utf-8")
+    with (
+        patch.object(mr, "_load_checkpoint", return_value=_CLEAN_CKPT),
+        patch.object(mr, "_gh", side_effect=gh),
+    ):
+        assert mr.main(["--model", str(model)]) == 1
+        assert "names no source_run; pass --tag" in capsys.readouterr().err
+        assert gh.calls == []
+        assert mr.main(["--model", str(model), "--tag", "makemodel-by-hand"]) == 0
+    create = gh.calls[1]
+    assert create[2] == "makemodel-by-hand"
+    assert create[create.index("--title") + 1] == "Production make model — makemodel-by-hand"
+
+
+def test_a_complete_draft_only_needs_publishing(tmp_path: Path) -> None:
+    gh = _FakeGh()
+    assert _run(tmp_path, gh) == 0
+    assert gh.release is not None
+    gh.release["isDraft"] = True
+    gh.calls.clear()
+    assert _run(tmp_path, gh) == 0
+    assert _verbs(gh) == ["view", "edit", "view"]  # nothing is uploaded again
+
+
+class _GhThatFails(_FakeGh):
+    """GitHub's command turns one of its verbs down."""
+
+    def __init__(self, verb: str, release: dict[str, Any] | None = None) -> None:
+        super().__init__(release)
+        self.verb = verb
+
+    def __call__(self, *args: str) -> subprocess.CompletedProcess[str]:
+        if args[1] != self.verb:
+            return super().__call__(*args)
+        self.calls.append(args)
+        return subprocess.CompletedProcess(args, 1, "", f"HTTP 502 on {self.verb}\n")
+
+
+@pytest.mark.parametrize(
+    ("verb", "release", "asked"),
+    [
+        ("create", None, ["view", "create"]),
+        # A failed upload leaves the draft a draft.
+        ("upload", {"isDraft": True, "assets": []}, ["view", "upload"]),
+        ("edit", {"isDraft": True, "assets": []}, ["view", "upload", "edit"]),
+    ],
+)
+def test_a_step_that_fails_ends_the_run(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    verb: str,
+    release: dict[str, Any] | None,
+    asked: list[str],
+) -> None:
+    gh = _GhThatFails(verb, release)
+    assert _run(tmp_path, gh) == 1
+    assert _verbs(gh) == asked
+    captured = capsys.readouterr()
+    assert captured.err == f"[model-release] gh failed: HTTP 502 on {verb}\n"
+    assert "published" not in captured.out
+
+
+@pytest.mark.parametrize("fault", ["no-asset", "still-a-draft"])
+def test_an_upload_counts_only_once_github_reports_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], fault: str
+) -> None:
+    class _Forgetful(_FakeGh):
+        def __call__(self, *args: str) -> subprocess.CompletedProcess[str]:
+            answer = super().__call__(*args)
+            if args[1] == "create" and self.release is not None:
+                if fault == "no-asset":
+                    self.release["assets"] = []
+                else:
+                    self.release["isDraft"] = True
+            return answer
+
+    gh = _Forgetful()
+    assert _run(tmp_path, gh) == 1
+    assert _verbs(gh) == ["view", "create", "view"]
+    assert "does not report a matching, published makemodel_b0.pt" in capsys.readouterr().err

@@ -10,6 +10,8 @@ from __future__ import annotations
 import random
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from streettracker.web import classify
 from streettracker.web.classify import (
     BRIEF,
@@ -212,3 +214,158 @@ def test_a_pass_in_no_known_direction_is_ignored() -> None:
     known = [_trip("2026-06-01", "08:30", _OUT), _trip("2026-06-01", "17:45", _IN)]
     odd = [_trip("2026-06-01", "12:00", "unknown"), _trip("2026-06-01", "12:05", "")]
     assert classify_vehicle(known + odd) == classify_vehicle(known)
+
+
+_WEEK = [f"2026-06-{d:02d}" for d in range(1, 6)]  # Monday to Friday
+
+
+_OUTCOMES = {
+    "too few": (
+        [_trip("2026-06-01", "12:00", _IN)],
+        (UNCLASSIFIED, "low", 0.0, "Too few sightings to classify."),
+    ),
+    "only out": (
+        [_trip(day, "12:00", _OUT) for day in _WEEK[:3]],
+        (
+            UNCLASSIFIED,
+            "low",
+            0.0,
+            "seen 3× over 3 days; only ever caught leaving — can't tell its travel pattern "
+            "apart → Unclassified (low).",
+        ),
+    ),
+    "leaves and returns": (
+        # Every other day: on a daily pattern, chance pairs as many.
+        [
+            _trip(f"2026-06-{day:02d}", hhmm, direction)
+            for day in range(1, 25, 2)
+            for hhmm, direction in (("08:30", _OUT), ("17:45", _IN))
+        ],
+        (
+            RESIDENT,
+            "high",
+            0.84,
+            "seen 24× over 12 days; leaves and returns 12 more times than coincidence "
+            "(12 round trips vs ~0 by chance) → Resident (high).",
+        ),
+    ),
+    "leaves first, returns unseen": (
+        [
+            *(_trip(f"2026-06-{day:02d}", "08:30", _OUT) for day in range(1, 10)),
+            _trip("2026-06-12", "17:45", _IN),
+        ],
+        (
+            RESIDENT,
+            "medium",
+            0.533,
+            "seen 10× over 10 days; leaves first on 9 of 10 days (vs 1 arrivals-first) "
+            "→ Resident (medium).",
+        ),
+    ),
+    "in and out": (
+        [t for day in _WEEK[:3] for t in (_trip(day, "09:00", _IN), _trip(day, "09:03", _OUT))],
+        (
+            BRIEF,
+            "high",
+            0.75,
+            "seen 6× over 3 days; 3/3 passes were in-and-out (~3 min) → Brief / drop-off (high).",
+        ),
+    ),
+    "all day, every weekday": (
+        [t for day in _WEEK for t in (_trip(day, "08:05", _IN), _trip(day, "17:10", _OUT))],
+        (
+            YMCA_STAFF,
+            "high",
+            0.783,
+            "seen 10× over 5 days; arrives 08:05 on weekdays, stays ~9.1 h → YMCA staff (high).",
+        ),
+    ),
+    "every weekday, leaving unseen": (
+        [*(_trip(day, "08:05", _IN) for day in _WEEK), _trip("2026-06-08", "17:10", _OUT)],
+        (
+            YMCA_STAFF,
+            "medium",
+            0.6,
+            "seen 6× over 6 days; arrives 08:05 on most weekdays (work-rota pattern) "
+            "→ YMCA staff (medium).",
+        ),
+    ),
+    "an hour's class": (
+        [t for day in _WEEK[::2] for t in (_trip(day, "10:45", _IN), _trip(day, "11:55", _OUT))],
+        (
+            VISITOR,
+            "medium",
+            0.53,
+            "seen 6× over 3 days; arrives, stays ~70 min, then leaves → Visitor (medium).",
+        ),
+    ),
+    "leaving unseen": (
+        [_trip("2026-06-01", "10:45", _IN), _trip("2026-06-06", "15:00", _OUT)],
+        (
+            VISITOR,
+            "medium",
+            0.42,
+            "seen 2× over 2 days; arrives then leaves (short-stay pattern) → Visitor (medium).",
+        ),
+    ),
+    "out and back once": (
+        [_trip("2026-06-01", "08:30", _OUT), _trip("2026-06-01", "17:45", _IN)],
+        (
+            VISITOR,
+            "medium",
+            0.51,
+            "seen 2× over 1 day; appears to leave-and-return, but no more than coincidence "
+            "→ Visitor (medium).",
+        ),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", list(_OUTCOMES))
+def test_every_outcome_in_full(name: str) -> None:
+    """The bucket, the certainty, the score and the sentence on the car's page."""
+    trips, expected = _OUTCOMES[name]
+    c = classify_vehicle(trips)
+    assert (c.bucket, c.certainty, c.score, c.reason) == expected
+    assert c.evidence.get("score", 0.0) == c.score
+
+
+def test_the_evidence_in_the_order_the_page_lists_it() -> None:
+    trips = _OUTCOMES["all day, every weekday"][0]
+    c = classify_vehicle(trips, parked_episodes=[{"first_seen": "x"}, {"first_seen": "y"}])
+    assert list(c.evidence.items()) == [
+        ("n_sightings", 10),
+        ("parked_episodes", 2),
+        ("in_passes", 5),
+        ("out_passes", 5),
+        ("n_days", 5),
+        ("days_out_first", 0),
+        ("days_in_first", 5),
+        ("round_trips", 5),
+        ("round_trips_chance", 4),
+        ("round_trips_in_first", 5),
+        ("round_trips_out_first", 0),
+        ("median_dwell_min", 544.9),
+        ("arrival_weekday_frac", 1.0),
+        ("median_arrival", "08:05"),
+        ("arrival_std_min", 0.0),
+        ("net_out_round_trips", -4),
+        ("score", 0.783),
+    ]
+    # One pass is not enough to say more than how often it was seen.
+    c = classify_vehicle(trips[:1], parked_episodes=[{"first_seen": "x"}])
+    assert c.evidence == {"n_sightings": 1, "parked_episodes": 1}
+
+
+def test_a_pass_with_an_unreadable_time_counts_but_on_no_day() -> None:
+    """Its position in time comes from the seconds, so it is still paired."""
+    start, end, direction, _iso = _trip("2026-06-02", "17:45", _IN)
+    trips = [_trip("2026-06-02", "08:30", _OUT), (start, end, direction, "yesterday")]
+    c = classify_vehicle(trips)
+    assert (c.evidence["n_sightings"], c.evidence["n_days"], c.evidence["round_trips"]) == (2, 1, 1)
+    assert "median_arrival" not in c.evidence and "arrival_std_min" not in c.evidence
+    # Without a single readable time there is no weekday to speak of.
+    nameless = [(s, e, d, "") for s, e, d, _ in trips]
+    c = classify_vehicle(nameless)
+    assert (c.evidence["n_days"], c.evidence["arrival_weekday_frac"]) == (0, 0.0)
+    assert c.bucket == VISITOR

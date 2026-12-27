@@ -84,7 +84,12 @@ from streettracker.device.snap_planner import (
     SnapPlannerConfig,
 )
 from streettracker.device.snapshotter import ReolinkSnapshotter, SnapshotStats
-from streettracker.device.track_buffer import BufferedTrack, MotionPoint, TrackBuffer
+from streettracker.device.track_buffer import (
+    BufferedTrack,
+    CropSample,
+    MotionPoint,
+    TrackBuffer,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 EXAMPLE_CONFIG = REPO_ROOT / "configs" / "camera.example.json"
@@ -443,6 +448,91 @@ def test_finalize_track_drops_short_tracks(tmp_path: Path) -> None:
     assert ctx.html_dirty is False
     # But raw_track_count still ticks (NanoTracker parity).
     assert ctx.raw_track_count == 1
+
+
+def _planner_with(road_gate: RoadGateConfig | None) -> SnapPlanner:
+    return SnapPlanner(_FRAME_W, _FRAME_H, SnapPlannerConfig(road_gate=road_gate))
+
+
+def test_finalize_counts_the_snaps_of_a_track_the_road_gate_followed(tmp_path: Path) -> None:
+    """The counts are for the session's distributions, and only a road gate
+    measures them. The planner forgets the track either way."""
+    whole_picture = RoadGateConfig(
+        polygon_frac=[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
+        trigger_t_prime=[0.5],
+        pipeline_interval_ms=400,
+    )
+    tr = _moving_track()
+    for name, gate, seen, counts in [
+        ("followed", whole_picture, True, [1]),
+        ("never seen", whole_picture, False, []),
+        ("no road gate", None, True, []),
+    ]:
+        (tmp_path / name).mkdir()
+        ctx = _build_ctx(tmp_path / name)
+        ctx.frame_w, ctx.frame_h = _FRAME_W, _FRAME_H
+        ctx.snapshotter = _make_stub_snapshotter()
+        ctx.planner = _planner_with(gate)
+        if seen:
+            for ms in (1000.0, 1300.0):
+                ctx.planner.consider_pipeline(tr.id, (250.0, 150.0, 350.0, 250.0), 0, ms)
+        finalize_track(ctx, tr)
+        assert (name, ctx.per_track_fires_total) == (name, counts)
+        assert (name, len(ctx.per_track_time_in_band_ms)) == (name, len(counts))
+        assert (name, ctx.planner.track_pipeline_stats(tr.id)) == (name, None)
+        assert (name, len(ctx.records)) == (name, 1)
+        ctx.event_log.close()
+
+
+def _paint(colour: tuple[int, int, int], h: int, w: int) -> np.ndarray:
+    """A crop in one colour (BGR)."""
+    return np.full((h, w, 3), colour, dtype=np.uint8)
+
+
+@pytest.mark.parametrize("has_hq", [True, False])
+def test_finalize_picks_the_pictures_of_a_track(tmp_path: Path, has_hq: bool) -> None:
+    """The colour comes from the largest crop that isn't cut off by the edge,
+    the tile is the crop from the middle of the pass, and the large picture is
+    saved when there is one."""
+    ctx = _build_ctx(tmp_path)
+    ctx.frame_h = _FRAME_H
+    red, blue = (30, 30, 200), (200, 60, 30)
+    tr = _moving_track()
+    tr.crops = [
+        CropSample(t=0.0, score=0.9, crop=_paint(blue, 300, 300), on_edge=True),
+        CropSample(t=0.9, score=0.9, crop=_paint(blue, 100, 120), on_edge=False),
+        CropSample(t=1.9, score=0.9, crop=_paint(red, 150, 200), on_edge=False),
+    ]
+    tr.hq_best_crop = _paint(red, 60, 80) if has_hq else None
+    finalize_track(ctx, tr)
+
+    assert [r.color for r in ctx.records] == ["red"]
+    saved = {p.name for p in ctx.output_dir.glob("*.jpg")}
+    assert saved == {"vehicle_42.jpg"} | ({"vehicle_42_hq.jpg"} if has_hq else set())
+    from PIL import Image
+
+    with Image.open(ctx.output_dir / "vehicle_42.jpg") as tile:
+        assert tile.size == (120, 100)
+
+    # Every crop cut off by the edge: they are all there is to go by.
+    for crop in tr.crops:
+        crop.on_edge = True
+    finalize_track(ctx, tr)
+    assert ctx.records[-1].color == "blue"
+
+
+def test_finalize_saves_no_tiles_when_told_not_to(tmp_path: Path) -> None:
+    ctx = _build_ctx(tmp_path)
+    ctx.frame_h = _FRAME_H
+    ctx.config = dataclasses.replace(
+        ctx.config, output=dataclasses.replace(ctx.config.output, save_thumbnails=False)
+    )
+    tr = _moving_track()
+    tr.crops = [CropSample(t=0.0, score=0.9, crop=_paint((30, 30, 200), 150, 200), on_edge=False)]
+    tr.hq_best_crop = _paint((30, 30, 200), 60, 80)
+    finalize_track(ctx, tr)
+    assert [r.color for r in ctx.records] == ["red"]
+    assert list(ctx.output_dir.glob("*.jpg")) == []
 
 
 # ----------------------------------------------------------------------
@@ -2560,6 +2650,218 @@ async def test_run_session_writes_its_outputs_when_a_drain_finalise_fails(
     assert json.loads(files["data_json"].read_text(encoding="utf-8")) == []
     assert files["meta_json"].exists()
     assert files["hourly_json"].exists()
+
+
+class _PassingCar(_StubYolo):
+    """One car, further along on every frame."""
+
+    def track(self, frame: np.ndarray) -> list[Detection]:
+        super().track(frame)
+        x = 100.0 + 150.0 * len(self.calls)
+        return [Detection(x - 60, 150.0, x + 60, 250.0, 0.9, 2, track_id=5)]
+
+
+async def test_a_session_with_everything_on_ends_in_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """What only the live tracker uses: the camera's pictures, the page it
+    serves, the clean-up of old pictures and the door zone. At the end the
+    last picture is waited for, the files are written, and only then is the
+    rest closed."""
+    from streettracker.device.runtime import run_session
+
+    asked: list[str] = []
+
+    async def camera(request: web.Request) -> web.Response:
+        asked.append(request.query_string)
+        await asyncio.sleep(0.1)
+        return web.Response(body=b"\xff\xd8\xff" + bytes(200))
+
+    order: list[str] = []
+    contexts: list[SessionContext] = []
+
+    def noting(owner: Any, name: str, note: str) -> None:
+        real = getattr(owner, name)
+
+        def sync(*args: Any, **kwargs: Any) -> Any:
+            order.append(note)
+            contexts.extend(a for a in args if isinstance(a, SessionContext))
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, sync)
+
+    noting(runtime_mod, "_drain_active", "drain")
+    noting(runtime_mod, "_close_open_ir_period", "infrared")
+    noting(runtime_mod, "settle_html_write", "page")
+    noting(runtime_mod, "write_session_outputs", "files")
+    noting(EventLog, "close", "log")
+    noting(IREventLog, "close", "infrared log")
+
+    served: list[tuple[Path, str, int]] = []
+    cleaned: list[tuple[Path, float, int]] = []
+
+    async def dashboard(directory: Path, *, host: str, port: int) -> Any:
+        served.append((directory, host, port))
+
+        async def stop() -> None:
+            order.append("dashboard")
+
+        return SimpleNamespace(stop=stop)
+
+    async def clean_up(parent: Path, *, interval_s: float, keep_days: int) -> None:
+        cleaned.append((parent, interval_s, keep_days))
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            order.append("clean-up")
+            raise
+
+    monkeypatch.setattr(runtime_mod, "start_dashboard", dashboard)
+    monkeypatch.setattr(runtime_mod, "run_cleanup_task", clean_up)
+    door = DoorZone(polygon_frac=[[0.9, 0.0], [1.0, 0.0], [1.0, 1.0], [0.9, 1.0]])
+    monkeypatch.setattr(DoorZone, "load", lambda: door)
+
+    app = web.Application()
+    app.router.add_get("/cgi-bin/api.cgi", camera)
+    async with TestServer(app) as server:
+        cfg = _load_example_config()
+        gate = cfg.snapshot.snap_gate
+        assert gate is not None and server.port is not None
+        whole_picture = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
+        gate = dataclasses.replace(
+            gate,
+            polygon_frac=whole_picture,
+            t_usable_frac=(0.0, 1.0),
+            pipeline_interval_ms=1,
+            pipeline_max_per_track=1,
+        )
+        cfg = dataclasses.replace(
+            cfg,
+            camera=dataclasses.replace(cfg.camera, ip="127.0.0.1", username="u", password="p&w"),
+            ports=dataclasses.replace(cfg.ports, http=server.port),
+            http=dataclasses.replace(cfg.http, host="127.0.0.1", port=8123),
+            snapshot=dataclasses.replace(cfg.snapshot, snap_gate=gate, keep_days=3),
+        )
+        out = tmp_path / "out"
+        with caplog.at_level(logging.INFO, logger="streettracker.device.runtime"):
+            rc = await run_session(
+                cfg,
+                cast("Any", _FakeSource([(i, float(i), _colour_frame()) for i in range(3)])),
+                output_root=out,
+                yolo=_PassingCar(),
+                ir_detector=IRDetector(),
+                shutdown_grace_s=5.0,
+            )
+    assert rc == 0
+    assert "frame-producer" not in [t.name for t in threading.enumerate()]
+    assert order == [
+        "drain",
+        "infrared",
+        "page",
+        "files",
+        "log",
+        "infrared log",
+        "log",
+        "clean-up",
+        "dashboard",
+    ]
+
+    (session_dir,) = out.iterdir()
+    assert served == [(session_dir, "127.0.0.1", 8123)]
+    assert cleaned == [(out, 3600.0, 3)]
+    assert asked == ["cmd=Snap&channel=0&user=u&password=p%26w"]
+    files = session_paths(out, session_dir.name)
+    (record,) = json.loads(files["data_json"].read_text(encoding="utf-8"))
+    assert record["main_snaps"] == [1]  # it landed after the last frame
+    assert (session_dir / "vehicle_5_main_1.jpg").exists()
+    assert files["summary_html"].exists()
+    assert contexts[0].door_zone is door
+    assert "door zone loaded: 4 vertices" in caplog.text
+    assert "session ended: 3 frames (0 more dropped), 1 records kept (of 1 raw)" in caplog.text
+
+
+@pytest.mark.parametrize("wanted_by", ["the settings", "the caller"])
+async def test_a_session_starts_only_what_both_ask_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wanted_by: str
+) -> None:
+    """``streettracker batch`` switches the live parts off in its call, and an
+    install can switch them off in its settings."""
+    from streettracker.device.runtime import run_session
+
+    async def must_not_start(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("not asked for")
+
+    monkeypatch.setattr(runtime_mod, "start_dashboard", must_not_start)
+    monkeypatch.setattr(runtime_mod, "run_cleanup_task", must_not_start)
+    snapshotters: list[Any] = []
+    real = runtime_mod.write_session_outputs
+
+    def write(ctx: SessionContext, **kwargs: Any) -> None:
+        snapshotters.append(ctx.snapshotter)
+        real(ctx, **kwargs)
+
+    monkeypatch.setattr(runtime_mod, "write_session_outputs", write)
+    cfg = _load_example_config()
+    if wanted_by == "the caller":
+        cfg = dataclasses.replace(
+            cfg,
+            http=dataclasses.replace(cfg.http, enabled=False),
+            snapshot=dataclasses.replace(cfg.snapshot, enabled=False, keep_days=0),
+        )
+    on = wanted_by == "the caller"
+    rc = await run_session(
+        cfg,
+        cast("Any", _FakeSource([])),
+        output_root=tmp_path / "out",
+        no_html=True,
+        yolo=_StubYolo(),
+        ir_detector=IRDetector(),
+        enable_snapshotter=on,
+        enable_dashboard=on,
+        shutdown_grace_s=2.0,
+    )
+    assert (rc, snapshotters) == (0, [None])
+
+
+async def test_the_detector_is_built_from_the_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only when none is passed in, and only then is its package imported."""
+    import sys
+
+    from streettracker.device.runtime import run_session
+
+    built: list[tuple[Any, dict[str, Any]]] = []
+
+    def tracker(engine: Path, **settings: Any) -> _StubYolo:
+        built.append((engine, settings))
+        return _StubYolo()
+
+    module = SimpleNamespace(UltralyticsTracker=tracker)
+    monkeypatch.setitem(sys.modules, "streettracker.inference.ultralytics_runner", module)
+    cfg = _load_example_config()
+    rc = await run_session(
+        cfg,
+        cast("Any", _FakeSource([])),
+        output_root=tmp_path / "out",
+        no_html=True,
+        enable_snapshotter=False,
+        enable_dashboard=False,
+        shutdown_grace_s=2.0,
+    )
+    assert rc == 0
+    inference = cfg.inference
+    assert built == [
+        (
+            inference.engine_path,
+            {
+                "conf": inference.conf_threshold,
+                "iou": inference.iou_threshold,
+                "class_filter": inference.vehicle_classes,
+                "input_size": inference.input_size,
+            },
+        )
+    ]
 
 
 # ----------------------------------------------------------------------

@@ -942,3 +942,115 @@ def test_collect_plate_requests_combined_gate() -> None:
         by_track, PlateGate(mode="combined"), support={"LA68EWY": 1, "GL74JYW": 2}
     )
     assert [r.plate for r in reqs] == ["AB12CDE", "GL74JYW"]
+
+
+# ----------------------------------------------------------------------
+# A parked car's plate, read on the cars that pass it.
+
+
+def _write_session_past_a_parked_car(tmp_path: Path, n_passing: int) -> Path:
+    """``n_passing`` cars whose best read is the plate of one parked car
+    (AB10CDE, always at the same place in the picture). The third car was read
+    under its own plate too (AB13CDE), and one more car (AB16CDE) was read well
+    away from the parked one."""
+    session = _write_minimal_session(tmp_path)
+
+    def read(tid: int, snap: int, text: str, conf: float, x: int) -> dict:
+        return {
+            "pipeline": "preferred",
+            "track_id": tid,
+            "snap_index": snap,
+            "image": f"vehicle_{tid}_main_{snap}.jpg",
+            "ocr_text": text,
+            "ocr_conf": conf,
+            "det_conf": 0.9,
+            "det_bbox": [x, 440, x + 130, 474],
+        }
+
+    passing = list(range(1, n_passing + 1))
+    reads = [read(tid, 1, "AB10CDE", 0.99, 2000 + tid) for tid in passing]
+    reads.append(read(60, 1, "AB16CDE", 0.99, 500))
+    tracks = [{"track_id": r["track_id"], "best_preferred": r} for r in reads]
+    own = read(3, 2, "AB13CDE", 0.97, 900)
+    (session / "session_demo_alpr_by_track.json").write_text(json.dumps({"tracks": tracks}))
+    (session / "session_demo_alpr.json").write_text(json.dumps([*reads, own]))
+    records = [
+        {"track_id": tid, "class_name": "car", "speed_px_s": 60.0, "time_start_unix": 100.0 * tid}
+        for tid in [*passing, 60]
+    ]
+    (session / "session_demo_data.json").write_text(json.dumps(records))
+    return session
+
+
+def test_a_parked_cars_plate_is_not_looked_up_for_the_cars_that_pass_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    session = _write_session_past_a_parked_car(tmp_path, n_passing=5)
+    lines, asked = _harvest(session, tmp_path, capsys, _porsche_result)
+    assert lines[0] == (
+        "[dvsa-label] parked-plate suppression: 1 beacon(s); 5 reads across "
+        "5 passing tracks re-anchored or dropped"
+    )
+    assert asked == ["AB13CDE", "AB16CDE"]  # the third car's own plate, and the car elsewhere
+    labels = json.loads((session / "session_demo_dvsa_labels.json").read_text())["labels"]
+    assert {plate: row["track_ids"] for plate, row in labels.items()} == {
+        "AB13CDE": [3],
+        "AB16CDE": [60],
+    }
+
+
+@pytest.mark.parametrize(
+    ("n_passing", "flags"),
+    [(5, ["--no-parked-suppression"]), (3, [])],
+    ids=["switched-off", "too-few-cars-to-tell"],
+)
+def test_without_a_parked_car_every_plate_is_looked_up(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], n_passing: int, flags: list[str]
+) -> None:
+    session = _write_session_past_a_parked_car(tmp_path, n_passing)
+    lines, asked = _harvest(session, tmp_path, capsys, _porsche_result, *flags)
+    assert not any("parked-plate" in line for line in lines)
+    assert asked == ["AB10CDE", "AB16CDE"]
+
+
+def test_the_file_grows_with_every_answer(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Each answer is paid for, so it is on disk before the next one is asked
+    for. A run that is killed half-way loses nothing."""
+    session = _write_session_with_plates(tmp_path, 4)
+    out_path = session / "session_demo_dvsa_labels.json"
+    on_disk: list[tuple[int, int]] = []
+
+    def register(plate: str) -> MotLookupResult | None:
+        if out_path.exists():
+            payload = json.loads(out_path.read_text())
+            on_disk.append((payload["n_labelled"], payload["n_unknown"]))
+        return None if plate == "AB11CDE" else _porsche_result(plate)
+
+    _harvest(session, tmp_path, capsys, register)
+    assert on_disk == [(1, 0), (1, 1), (2, 1)]
+    final = json.loads(out_path.read_text())
+    assert (final["n_labelled"], final["n_unknown"], final["n_high_conf_plates"]) == (3, 1, 4)
+
+
+def test_the_last_line_counts_the_file_and_this_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    session = _write_session_with_plates(tmp_path, 4)
+    out_path = session / "session_demo_dvsa_labels.json"
+
+    def register(plate: str) -> MotLookupResult | None:
+        if plate == "AB12CDE":
+            raise RuntimeError("DVSA is down")
+        return None if plate == "AB11CDE" else _porsche_result(plate)
+
+    lines, asked = _harvest(session, tmp_path, capsys, register)
+    assert lines[-1] == (
+        f"[dvsa-label] wrote {out_path.resolve()}: 2 labelled, 1 unknown, 0 skipped "
+        "(non-canonical), 1 api errors (2 new labels + 1 new unknown this run)"
+    )
+    # Only the lookup that failed is made again.
+    lines, asked = _harvest(session, tmp_path, capsys, _porsche_result)
+    assert asked == ["AB12CDE"]
+    assert lines[-1].endswith("0 api errors (1 new labels + 0 new unknown this run)")

@@ -61,8 +61,8 @@ def _corpus(root: Path) -> Path:
     return corpus
 
 
-def _session(output_root: Path) -> Path:
-    sd = output_root / SESS
+def _session(output_root: Path, sess: str = SESS) -> Path:
+    sd = output_root / sess
     sd.mkdir(parents=True)
     records = []
     for i in range(len(_CARS)):
@@ -76,8 +76,8 @@ def _session(output_root: Path) -> Path:
                 "main_snap_bboxes": [[64, 36, 200, 180], [64, 36, 200, 180]],
             }
         )
-    (sd / f"{SESS}_data.json").write_text(json.dumps(records))
-    (sd / f"{SESS}_meta.json").write_text(json.dumps({"frame_size": [640, 360]}))
+    (sd / f"{sess}_data.json").write_text(json.dumps(records))
+    (sd / f"{sess}_meta.json").write_text(json.dumps({"frame_size": [640, 360]}))
     return sd
 
 
@@ -202,6 +202,110 @@ def test_compare_scores_every_snap_on_its_own_picture(
     )
     assert [row["track_acc"] for row in report["rows"]] == [1.0, 1.0, 1.0]
     assert [row["coverage"] for row in report["rows"]] == [1.0, 1.0, 1.0]
+
+
+def test_compare_across_sessions_with_both_models_on_full_frames(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Production is trained on clean crops too by now, so there is no third
+    row for it. Every session has its own boxes, which are kept for later."""
+    later = "session_20260902_120000"
+    corpus = _corpus(tmp_path)
+    manifest = json.loads((corpus / "manifest.json").read_text())
+    for sample in manifest["samples"][::2]:
+        sample["path"] = sample["path"].replace(SESS, later)
+    (corpus / "manifest.json").write_text(json.dumps(manifest))
+    out = tmp_path / "output"
+    folders = [_session(out), _session(out, later)]
+    clean = {"crop_mode": "plate", "crop_pad_frac": 0.1}
+    (tmp_path / "run").mkdir()
+    report = compare(
+        corpus,
+        _ckpt(tmp_path / "run" / "best.pt", ["AUDI", "FORD"], **clean),
+        _ckpt(tmp_path / "prod.pt", ["AUDI", "FORD"], **clean),
+        output_root=out,
+        val_frac=1.0,
+        vehicle_detector=_stub_detector,
+    )
+    assert [(r["name"], r["crop_mode"], r["coverage"]) for r in report["rows"]] == [
+        ("production", "fullframe", 1.0),
+        ("candidate", "fullframe", 1.0),
+    ]
+    assert report["production_clean_crop_delta"] is None and report["grouped_delta"] is None
+    assert (report["n_cars"], report["n_tracks"], report["n_snaps"]) == (8, 8, 16)
+    for sd in folders:
+        boxes = json.loads((sd / f"{sd.name}_vehicle_boxes.json").read_text())
+        assert len(boxes["boxes"]) == 8  # its own four cars, two snaps each
+    first = capsys.readouterr().out.splitlines()[0]
+    assert first == (
+        "[makemodel-compare] 8 held-out cars, 8 tracks, 16 snaps; "
+        "excluded 0 cars from training corpora"
+    )
+
+
+def test_a_snap_without_a_crop_counts_against_the_model(tmp_path: Path) -> None:
+    """Nobody knows where to look for a car whose track kept no position. No
+    model gets a crop of it, and the track counts as a miss."""
+    out = tmp_path / "output"
+    sd = _session(out)
+    records = json.loads((sd / f"{SESS}_data.json").read_text())
+    for record in records[::2]:
+        del record["main_snap_bboxes"]
+    (sd / f"{SESS}_data.json").write_text(json.dumps(records))
+    (tmp_path / "run").mkdir()
+    report = compare(
+        _corpus(tmp_path),
+        _ckpt(tmp_path / "run" / "best.pt", ["AUDI", "FORD"], crop_mode="plate"),
+        _ckpt(tmp_path / "prod.pt", ["AUDI", "FORD"]),
+        output_root=out,
+        val_frac=1.0,
+        vehicle_detector=_stub_detector,
+    )
+    assert [r["coverage"] for r in report["rows"]] == [0.5, 0.5, 0.5]
+    assert all(r["track_acc"] <= 0.5 for r in report["rows"])
+
+
+def test_main_finds_production_and_its_cars_by_itself(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The installed model unless one is named, and from its sidecar the corpus
+    whose cars it has seen."""
+    import streettracker.analysis.makemodel.compare as cmp
+    import streettracker.analysis.vehicle_locator as vl
+
+    monkeypatch.setattr(vl, "yolo_vehicle_detector", lambda *a, **k: _stub_detector)
+    corpus = _corpus(tmp_path)
+    out = tmp_path / "output"
+    _session(out)
+    prod = _ckpt(tmp_path / "prod.pt", ["AUDI", "FORD"])
+    prod.with_suffix(".meta.json").write_text(json.dumps({"trained_corpus": {"name": "seen"}}))
+    monkeypatch.setattr(cmp, "default_production", {"make": prod}.__getitem__)
+    (tmp_path / "run").mkdir()
+    cand = _ckpt(tmp_path / "run" / "best.pt", ["AUDI", "FORD"], crop_mode="plate")
+    held_out = sorted(c.car for c in held_out_cars(corpus, val_frac=0.5))
+    (tmp_path / "seen").mkdir()
+    seen = tmp_path / "seen" / "manifest.json"
+    seen.write_text(json.dumps({"samples": [{"car": held_out[0]}]}))
+    base = [str(corpus), "--candidate", str(cand), "--cpu", "--runs-dir", str(tmp_path)]
+    base += ["--output-root", str(out), "--val-frac", "0.5"]
+    base += ["--road-polygon", str(tmp_path / "none.json")]
+
+    assert main(base) == 0
+    report = json.loads((tmp_path / "run" / "compare.json").read_text())
+    assert report["production"]["path"] == str(prod)
+    assert report["excluded_corpora"] == [str(tmp_path / "seen")]
+    assert (report["n_cars"], report["n_excluded_cars"]) == (3, 1)
+
+    # Production has seen them all: nothing to compare, and the report stays.
+    seen.write_text(json.dumps({"samples": [{"car": car} for car in held_out]}))
+    capsys.readouterr()
+    assert main(base) == 1
+    last = capsys.readouterr().out.splitlines()[-1]
+    assert last == "[makemodel-compare] no held-out cars left after exclusions"
+    assert json.loads((tmp_path / "run" / "compare.json").read_text()) == report
+
+    assert main([*base, "--candidate", str(tmp_path / "gone.pt")]) == 1
+    assert capsys.readouterr().out == f"[makemodel-compare] not found: {tmp_path / 'gone.pt'}\n"
 
 
 def test_main_requires_leakage_guard_then_writes_report(
