@@ -1234,10 +1234,10 @@ someone in 97, 97 and 77 %.
 | the tests, with the new code broken in 12 ways | | each one caught |
 
 **Live on the Orin since the same morning**, as `2967dbc`, from the panel roll at 08:48 GMT, in
-`session_20261227_084838`. `camera.json` stayed as it was, and nothing on the PC runs this code. Its first cars
-have all their pictures in their records, and none was asked for after the last sighting. It takes about 40 cars
-to be sure, since the fault showed on one car in nine. To go back, `git checkout f888e37` on the Orin and
-restart.
+`session_20261227_084838`. `camera.json` stayed as it was, and nothing on the PC runs this code. By 09:59 GMT 45
+vehicles and 27 people had passed. All their 238 pictures are in their records, and none was asked for after the
+last sighting. The old code showed the fault on one car in nine. To go back, `git checkout f888e37` on the Orin
+and restart.
 
 ## The PC's scheduled tasks and CI's versions, kept in the repo (2026-12-27)
 
@@ -1308,3 +1308,58 @@ had before.
 
 To go back, stop each task, register its old definition and start it. The two definitions are on the PC, in
 `runs/backups/scheduled_tasks_2026-12-27/`, with the steps. The scripts that they start are still in `.claude/`.
+
+## Security updates of five network packages; the big ones wait (2026-12-27)
+
+There are newer versions of OpenCV, PyTorch and most other packages. What they would bring was checked in their
+release notes, in the public list of known security holes ([OSV](https://osv.dev)) and by measurement. Five small
+ones were worth taking at once:
+
+| Package | Was | Is | What it does here | Known holes before |
+| --- | --- | --- | --- | --- |
+| aiohttp | 3.13.5 | 3.14.5 | serves both sites and the Orin's page, fetches the 4K snaps | 31, of them 12 high |
+| urllib3 | 2.7.0 | 2.8.1 | carries the DVSA lookups | 3, of them 2 high |
+| certifi | 2026.4.22 | 2026.11.20 | the certificates that the lookups trust | 1, critical |
+| multidict | 6.7.1 | 7.1.0 | part of aiohttp | 1 |
+| yarl | 1.24.2 | 1.25.1 | part of aiohttp, which needs the newer one | none |
+
+The new versions have none. Two kinds of hole could have mattered here:
+
+- **From the home network.** The panel and the Orin's page answer every device on it, and one of them could have
+  used up their connections or their memory. The Orin's page runs inside the tracker, so it would have taken the
+  tracker with it.
+- **On the way to the DVSA.** certifi still trusted an authority whose keys had been stolen. With one of those,
+  someone between this PC and the DVSA could have read our login.
+
+None of the five touches a picture, so plate reads and predictions can't change.
+
+**How it was checked**, with the new versions in a folder of their own, before anything was installed:
+
+| What ran | Result |
+| --- | --- |
+| the tests, on the PC | 2,289 passed. CI had passed with the same versions that morning, just before its versions were fixed |
+| the showcase twice at the same moment, with the old and with the new versions | all 9,395 pages and answers the same |
+| the panel with the new versions | every page answers, and it still refuses an unknown job and a broken request |
+| the connection to the DVSA and to its login server | certificates accepted, as before |
+| a dry run of the install | these five change, nothing else |
+
+**The Orin keeps the old versions** until they are installed there by name, at a roll. A bare `uv sync` there is as
+wrong as ever.
+
+To go back on the PC: `git checkout cdab4b3 -- uv.lock`, then sync.
+
+**What waits, and why:**
+
+| Update | Why not now |
+| --- | --- |
+| OpenCV 4.13 to 5.1 | Its own functions take 17.5 of the 200 ms that an enrich spends on a picture (6.8 in `alpr-run`, 10.7 in `classify`). Its speed-ups are for AVX-512, Arm and RISC-V processors, and the PC's has no AVX-512. On the Orin it would take FFmpeg, which reads the camera, from 5.1 to 9.0 |
+| PyTorch 2.12 to 2.14 | For CUDA 12.6 it comes with the same convolution library (cuDNN 9.10.2). A CUDA 13 build would take away the files that the plate reader's ONNX Runtime uses from PyTorch's folder. JetPack 6 has no build after 2.11 |
+| Ultralytics 8.4.51 to 8.4.262 | Two boxes may now overlap by 0.5 instead of 0.7 by default (8.4.208). `alpr/fullframe.py` and `alpr/precrop.py` don't set it, so the vehicle boxes could change. Its repair of the tracker's second matching step (8.4.90) does nothing here: that step takes detections between 0.10 and 0.25, and our detector gives none below 0.30 |
+| Pillow 12.2 to 12.3 | The serious holes are closed only in 13.0, which needs Python 3.11. It opens nothing but our own camera's pictures |
+| filelock, fsspec, onnx, setuptools | They have known holes too, but nothing from outside reaches them |
+
+The code is ready for the first two: until that morning CI ran the tests with OpenCV 5.1 and PyTorch 2.14, and they
+passed. They belong to the move to Python 3.12, all at once, with plate reads and predictions compared before and
+after. Python 3.10 had its last release on 1 October 2026. PyTorch 2.15, Pillow 13 and ONNX Runtime 1.24 need 3.11, and
+NumPy 2.5 needs 3.12. On the Orin the move takes JetPack 7, which has no PyTorch build yet
+([plan](../deployment.md#jetpack-7-upgrade-plan)).

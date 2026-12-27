@@ -563,7 +563,10 @@ exists. If a refactor trips it, fix the script in the same change.
 CI installs the versions in `uv.lock` (`scripts/ci_install.sh`), and `ci.yml` fixes its machine image,
 actions and uv, so a new release of something can't turn it red. A package that a job names must be in
 the lock. To move one on: `uv lock --upgrade-package <name>`, then sync the PC. The lock is the Orin's
-too, so leave `torch` and `numpy` alone without checking there first.
+too, so leave `torch` and `numpy` alone without checking there first. No fix comes in by itself any more:
+`uv audit --frozen` lists the known security holes in the lock. Most can't be reached here, so look first at
+what talks to the network ([what was updated on 2026-12-27, and why OpenCV 5, PyTorch 2.14 and the rest
+wait](docs/history/project.md#security-updates-of-five-network-packages-the-big-ones-wait-2026-12-27)).
 The gallery's script is tested in a real browser (`tests/test_web/test_gallery_page.py`
 starts Chrome or Edge without a window). Those tests are skipped where neither is
 installed; CI has Chrome.
