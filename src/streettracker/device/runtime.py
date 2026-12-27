@@ -63,7 +63,13 @@ from streettracker.common.door_zone import DoorZone
 from streettracker.common.fileio import atomic_write_json
 from streettracker.common.hourly import build_hourly_rollup
 from streettracker.common.output import EventLog, IREventLog, format_wall, save_json
-from streettracker.common.schema import DeviceClocks, IRPeriod, SessionMeta, TrackRecord
+from streettracker.common.schema import (
+    DeviceClocks,
+    IRPeriod,
+    SessionMeta,
+    TrackRecord,
+    asset_prefix_for_class,
+)
 from streettracker.common.session_files import SessionFiles
 from streettracker.common.summary import (
     SummaryRows,
@@ -513,8 +519,6 @@ def _fire_snap(ctx: SessionContext, track: BufferedTrack, snap_index: int) -> No
     """Submit a snapshotter fire and mark the index on the track."""
     if ctx.snapshotter is None:
         return
-    from streettracker.common.schema import asset_prefix_for_class
-
     fire_prefix = asset_prefix_for_class(track.class_id)
     out_path = _main_snap_path(ctx.output_dir, fire_prefix, track.id, snap_index)
     task = ctx.snapshotter.submit(out_path)
@@ -567,6 +571,56 @@ def _fire_snap(ctx: SessionContext, track: BufferedTrack, snap_index: int) -> No
     task.add_done_callback(_on_done)
 
 
+def _settle_planner(ctx: SessionContext, track: BufferedTrack) -> None:
+    """Take the track's snap counts for the session's distributions, then let
+    the planner forget it. The counts mean something only with a road gate:
+    without one there is no band for a track to spend time in."""
+    if ctx.planner is None or ctx.snapshotter is None:
+        return
+    if ctx.planner.road_gate is not None:
+        stats = ctx.planner.track_pipeline_stats(track.id)
+        if stats is not None:
+            ctx.per_track_fires_total.append(int(stats["fires_total"]))
+            ctx.per_track_time_in_band_ms.append(float(stats["time_in_band_ms"]))
+    ctx.planner.forget(track.id)
+
+
+def _settle_snap_names(ctx: SessionContext, track: BufferedTrack, final_prefix: str) -> None:
+    """Rename the saved 4K snaps whose fire-time prefix differs from the
+    final class. BotSORT can flip a track's class mid-life (person <->
+    vehicle), so a track may have fired its first snaps under one prefix and
+    finalize under the other. Without this rename the on-disk filenames
+    disagree with ``record.asset_prefix`` and downstream consumers (summary
+    HTML, ALPR runner) treat the files as orphans."""
+    for snap_index in sorted(track.snap_saved_indexes):
+        fire_prefix = track.snap_fire_prefixes.get(snap_index)
+        if fire_prefix is not None and fire_prefix != final_prefix:
+            _rename_snap_file(ctx.output_dir, track.id, snap_index, fire_prefix, final_prefix)
+
+
+def _vote_track_color(track: BufferedTrack) -> str:
+    """The color of the largest non-edge crop -- biggest sample beats
+    sharpest when color is uniform across the vehicle."""
+    if not track.crops:
+        return "unknown"
+    non_edge = [c for c in track.crops if not c.on_edge] or track.crops
+    best = max(non_edge, key=lambda c: int(c.crop.shape[0]) * int(c.crop.shape[1]))
+    return vote_color(best.crop)
+
+
+def _save_tiles(ctx: SessionContext, track: BufferedTrack, prefix: str) -> None:
+    """The dashboard's tile, from the middle of the pass, and the HQ best."""
+    if not (ctx.config.output.save_thumbnails and track.crops):
+        return
+    midpoint_t = 0.5 * (track.points[0].t + track.points[-1].t)
+    mid_crop = min(track.crops, key=lambda c: abs(c.t - midpoint_t)).crop
+    save_thumbnail(mid_crop, ctx.output_dir / f"{prefix}_{track.id}.jpg")
+    if track.hq_best_crop is not None:
+        save_thumbnail(
+            track.hq_best_crop, ctx.output_dir / f"{prefix}_{track.id}_hq.jpg", quality=95
+        )
+
+
 def finalize_track(ctx: SessionContext, track: BufferedTrack) -> None:
     """Convert a buffered track to a :class:`TrackRecord` and persist.
 
@@ -578,67 +632,22 @@ def finalize_track(ctx: SessionContext, track: BufferedTrack) -> None:
 
     Steps:
       1. Collect the track's snap counts and let the planner forget it.
-      2. Color vote over buffered crops (non-edge first).
-      3. Save thumbnails (dashboard tile + HQ best).
-      4. Build TrackRecord; if filtered (too short / parked), drop.
-      5. Append to EventLog + in-memory record list; mark HTML dirty.
+      2. Settle the asset prefix, and rename the 4K snaps saved under another.
+      3. Color vote over buffered crops (non-edge first).
+      4. Save thumbnails (dashboard tile + HQ best).
+      5. Build TrackRecord; if filtered (too short / parked), drop.
+      6. Append to EventLog + in-memory record list; mark HTML dirty.
     """
     ctx.raw_track_count += 1
+    _settle_planner(ctx, track)
+    prefix = asset_prefix_for_class(track.class_id)
+    _settle_snap_names(ctx, track, prefix)
+    color = _vote_track_color(track)
+    _save_tiles(ctx, track, prefix)
 
-    # 1. Snap counts for the session distributions, BEFORE forget(). They
-    # mean something only with a road gate: without one there is no band
-    # for a track to spend time in.
-    if ctx.planner is not None and ctx.snapshotter is not None:
-        if ctx.planner.road_gate is not None:
-            stats = ctx.planner.track_pipeline_stats(track.id)
-            if stats is not None:
-                ctx.per_track_fires_total.append(int(stats["fires_total"]))
-                ctx.per_track_time_in_band_ms.append(float(stats["time_in_band_ms"]))
-        ctx.planner.forget(track.id)
-
-    # 1b. Settle the asset prefix and reconcile the saved 4K snaps
-    # whose fire-time prefix differs from the final class. BotSORT can
-    # flip a track's class mid-life (person <-> vehicle), so a track may
-    # have fired its first snaps under one prefix and finalize under
-    # the other. Without this rename the on-disk filenames disagree
-    # with ``record.asset_prefix`` and downstream consumers
-    # (summary HTML, ALPR runner) treat the files as orphans.
-    from streettracker.common.schema import asset_prefix_for_class
-
-    final_prefix = asset_prefix_for_class(track.class_id)
-    for snap_index in sorted(track.snap_saved_indexes):
-        fire_prefix = track.snap_fire_prefixes.get(snap_index)
-        if fire_prefix is not None and fire_prefix != final_prefix:
-            _rename_snap_file(ctx.output_dir, track.id, snap_index, fire_prefix, final_prefix)
-
-    # 2. Color vote.
-    color = "unknown"
-    if track.crops:
-        non_edge = [c for c in track.crops if not c.on_edge] or track.crops
-        # Pick the largest non-edge crop -- biggest sample beats sharpest
-        # when color is uniform across the vehicle.
-        best = max(
-            non_edge,
-            key=lambda c: int(c.crop.shape[0]) * int(c.crop.shape[1]),
-        )
-        color = vote_color(best.crop)
-
-    # 3. Thumbnails (reuse the prefix settled in step 1b).
-    if ctx.config.output.save_thumbnails and track.crops:
-        midpoint_t = 0.5 * (track.points[0].t + track.points[-1].t)
-        mid_crop = min(track.crops, key=lambda c: abs(c.t - midpoint_t)).crop
-        save_thumbnail(mid_crop, ctx.output_dir / f"{final_prefix}_{track.id}.jpg")
-        if track.hq_best_crop is not None:
-            save_thumbnail(
-                track.hq_best_crop,
-                ctx.output_dir / f"{final_prefix}_{track.id}_hq.jpg",
-                quality=95,
-            )
-
-    # 4. Compute attributes (filters short / parked tracks). The minima
-    # are per-class -- the car-scale defaults discard a large share of
-    # person tracks -- and door-touching walks are exempted from the
-    # parked test, since stepping out and back has no net displacement.
+    # The minima are per-class -- the car-scale defaults discard a large
+    # share of person tracks -- and door-touching walks are exempted from
+    # the parked test, since stepping out and back has no net displacement.
     min_duration_s, parked_disp_px = ctx.config.tracking.minima_for(
         track.class_id, class_name(track.class_id)
     )
@@ -656,7 +665,6 @@ def finalize_track(ctx: SessionContext, track: BufferedTrack) -> None:
     if record is None:
         return
 
-    # 5. Persist.
     ctx.event_log.append(record)
     if ctx.trajectory_log is not None:
         ctx.trajectory_log.append(
@@ -1177,6 +1185,167 @@ def install_signal_handlers(loop: asyncio.AbstractEventLoop, shutdown_event: asy
 # Top-level orchestrator.
 
 
+def _load_detector(config: StreetTrackerConfig) -> Any:
+    """The YOLO engine with its tracker. Imported here because it needs torch."""
+    from streettracker.inference.ultralytics_runner import UltralyticsTracker
+
+    return UltralyticsTracker(
+        config.inference.engine_path,
+        conf=config.inference.conf_threshold,
+        iou=config.inference.iou_threshold,
+        class_filter=config.inference.vehicle_classes,
+        input_size=config.inference.input_size,
+    )
+
+
+def _open_session(
+    config: StreetTrackerConfig,
+    output_root: Path,
+    *,
+    is_file: bool,
+    yolo: Any,
+    ir_detector: IRDetector | None,
+) -> SessionContext:
+    """Name the session, make its folder, open its logs and load what it runs
+    with: the detector, the door zone and the state of the clocks."""
+    output_root.mkdir(parents=True, exist_ok=True)
+    t_start_wall = time.time()
+    session_label = make_session_label(config.output.session_label_prefix, t_start_wall)
+    paths = session_paths(output_root, session_label)
+    paths["dir"].mkdir(parents=True, exist_ok=True)
+    logger.info("[runtime] session %s -> %s", session_label, paths["dir"])
+
+    if yolo is None:
+        yolo = _load_detector(config)
+    if ir_detector is None:
+        ir_detector = IRDetector()
+
+    door_zone = DoorZone.load()
+    if door_zone is not None:
+        logger.info("door zone loaded: %d vertices", len(door_zone.polygon_frac))
+
+    clocks = read_clocks()
+    if clocks is not None and not clocks.locked:
+        logger.warning(
+            "[runtime] the GPU clock is not locked (%d to %d MHz), so each frame takes "
+            "longer; scripts/setup_orin.sh --clocks-only locks it, now and at every boot",
+            clocks.gpu_min_mhz,
+            clocks.gpu_max_mhz,
+        )
+
+    return SessionContext(
+        config=config,
+        output_dir=paths["dir"],
+        session_label=session_label,
+        t_start_wall=t_start_wall,
+        t_start_mono=time.monotonic(),
+        yolo=yolo,
+        ir=ir_detector,
+        buffer=TrackBuffer(max_misses=config.tracking.max_misses),
+        event_log=EventLog(paths["events_jsonl"]),
+        is_file_source=is_file,
+        ir_events_log=IREventLog(paths["ir_events_jsonl"]),
+        trajectory_log=EventLog(paths["trajectories_jsonl"]),
+        door_zone=door_zone,
+        device_clocks=clocks,
+    )
+
+
+async def _start_services(
+    ctx: SessionContext,
+    http: aiohttp.ClientSession,
+    output_root: Path,
+    *,
+    snapshotter: bool,
+    dashboard: bool,
+) -> asyncio.Task[None] | None:
+    """Start what runs beside the tracker, as far as the caller and the config
+    both want it: the snapshotter, the dashboard, and the task that deletes old
+    snaps, which it returns."""
+    config = ctx.config
+    if config.snapshot.enabled and snapshotter:
+        ctx.snapshotter = ReolinkSnapshotter(
+            url=build_snap_url(
+                config.camera.ip,
+                config.ports.http,
+                config.camera.username,
+                config.camera.password,
+            ),
+            session=http,
+            timeout_s=config.snapshot.timeout_s,
+            max_concurrent=config.snapshot.max_concurrent,
+        )
+    if config.http.enabled and dashboard:
+        ctx.dashboard = await start_dashboard(
+            ctx.output_dir, host=config.http.host, port=config.http.port
+        )
+    if config.snapshot.keep_days > 0 and snapshotter:
+        return asyncio.create_task(
+            run_cleanup_task(
+                output_root,
+                interval_s=config.snapshot.cleanup_interval_s,
+                keep_days=config.snapshot.keep_days,
+            ),
+            name="snap-cleanup",
+        )
+    return None
+
+
+def _start_reader(
+    ctx: SessionContext, source: FrameSource, stop_event: threading.Event
+) -> tuple[asyncio.Queue[QueuedFrame | None], threading.Thread]:
+    """Start reading ``source`` on a thread of its own. Returns the queue its
+    frames arrive in, and the thread."""
+
+    def _count_dropped_frame() -> None:
+        ctx.frames_dropped += 1
+
+    queue: asyncio.Queue[QueuedFrame | None] = asyncio.Queue(
+        maxsize=_FILE_QUEUE_SIZE if ctx.is_file_source else _LIVE_QUEUE_SIZE
+    )
+    thread = threading.Thread(
+        target=_produce_frames,
+        args=(source, queue, asyncio.get_running_loop(), stop_event),
+        kwargs={"is_file": ctx.is_file_source, "on_drop": _count_dropped_frame},
+        name="frame-producer",
+        daemon=True,
+    )
+    thread.start()
+    return queue, thread
+
+
+async def _close_session(
+    ctx: SessionContext,
+    cleanup_task: asyncio.Task[None] | None,
+    *,
+    grace_s: float,
+    no_html: bool,
+    no_json: bool,
+) -> None:
+    """Finalise what is still open, write the session's outputs and stop what
+    runs beside the tracker. Stop the frames first."""
+    # Drain any still-active tracks, bounded by grace_s.
+    await _drain_active(ctx, grace_s=grace_s)
+    # Close any open IR period so meta reflects a complete history.
+    _close_open_ir_period(ctx)
+    # Let a background page write finish first, so it can't land
+    # after (and overwrite) the final page written below.
+    await settle_html_write(ctx)
+    # Final outputs (idempotent; safe even with empty record list).
+    write_session_outputs(ctx, no_html=no_html, no_json=no_json)
+    ctx.event_log.close()
+    if ctx.ir_events_log is not None:
+        ctx.ir_events_log.close()
+    if ctx.trajectory_log is not None:
+        ctx.trajectory_log.close()
+    if cleanup_task is not None:
+        cleanup_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await cleanup_task
+    if ctx.dashboard is not None:
+        await ctx.dashboard.stop()
+
+
 async def run_session(
     config: StreetTrackerConfig,
     source: FrameSource,
@@ -1223,139 +1392,38 @@ async def run_session(
             via AND.
     """
     output_root = output_root or config.output.dir
-    output_root.mkdir(parents=True, exist_ok=True)
-    t_start_wall = time.time()
-    session_label = make_session_label(config.output.session_label_prefix, t_start_wall)
-    paths = session_paths(output_root, session_label)
-    paths["dir"].mkdir(parents=True, exist_ok=True)
-    logger.info("[runtime] session %s -> %s", session_label, paths["dir"])
-
-    if yolo is None:
-        from streettracker.inference.ultralytics_runner import UltralyticsTracker
-
-        yolo = UltralyticsTracker(
-            config.inference.engine_path,
-            conf=config.inference.conf_threshold,
-            iou=config.inference.iou_threshold,
-            class_filter=config.inference.vehicle_classes,
-            input_size=config.inference.input_size,
-        )
-    if ir_detector is None:
-        ir_detector = IRDetector()
-
-    door_zone = DoorZone.load()
-    if door_zone is not None:
-        logger.info("door zone loaded: %d vertices", len(door_zone.polygon_frac))
-
-    clocks = read_clocks()
-    if clocks is not None and not clocks.locked:
-        logger.warning(
-            "[runtime] the GPU clock is not locked (%d to %d MHz), so each frame takes "
-            "longer; scripts/setup_orin.sh --clocks-only locks it, now and at every boot",
-            clocks.gpu_min_mhz,
-            clocks.gpu_max_mhz,
-        )
-
-    ctx = SessionContext(
-        config=config,
-        output_dir=paths["dir"],
-        session_label=session_label,
-        t_start_wall=t_start_wall,
-        t_start_mono=time.monotonic(),
+    ctx = _open_session(
+        config,
+        output_root,
+        is_file=bool(getattr(source, "is_file", False)),
         yolo=yolo,
-        ir=ir_detector,
-        buffer=TrackBuffer(max_misses=config.tracking.max_misses),
-        event_log=EventLog(paths["events_jsonl"]),
-        is_file_source=bool(getattr(source, "is_file", False)),
-        ir_events_log=IREventLog(paths["ir_events_jsonl"]),
-        trajectory_log=EventLog(paths["trajectories_jsonl"]),
-        door_zone=door_zone,
-        device_clocks=clocks,
+        ir_detector=ir_detector,
     )
-
-    def _count_dropped_frame() -> None:
-        ctx.frames_dropped += 1
-
-    loop = asyncio.get_running_loop()
     shutdown_event = asyncio.Event()
-    install_signal_handlers(loop, shutdown_event)
+    install_signal_handlers(asyncio.get_running_loop(), shutdown_event)
 
     # aiohttp session shared between the snapshotter and any future
     # subsystem that needs outbound HTTP. Owned by run_session.
     async with aiohttp.ClientSession() as http:
-        if config.snapshot.enabled and enable_snapshotter:
-            snap_url = build_snap_url(
-                config.camera.ip,
-                config.ports.http,
-                config.camera.username,
-                config.camera.password,
-            )
-            ctx.snapshotter = ReolinkSnapshotter(
-                url=snap_url,
-                session=http,
-                timeout_s=config.snapshot.timeout_s,
-                max_concurrent=config.snapshot.max_concurrent,
-            )
-
-        if config.http.enabled and enable_dashboard:
-            ctx.dashboard = await start_dashboard(
-                paths["dir"],
-                host=config.http.host,
-                port=config.http.port,
-            )
-
-        cleanup_task: asyncio.Task[None] | None = None
-        if config.snapshot.keep_days > 0 and enable_snapshotter:
-            cleanup_task = asyncio.create_task(
-                run_cleanup_task(
-                    output_root,
-                    interval_s=config.snapshot.cleanup_interval_s,
-                    keep_days=config.snapshot.keep_days,
-                ),
-                name="snap-cleanup",
-            )
-
-        producer_stop = threading.Event()
-        queue: asyncio.Queue[QueuedFrame | None] = asyncio.Queue(
-            maxsize=_FILE_QUEUE_SIZE if ctx.is_file_source else _LIVE_QUEUE_SIZE
+        cleanup_task = await _start_services(
+            ctx,
+            http,
+            output_root,
+            snapshotter=enable_snapshotter,
+            dashboard=enable_dashboard,
         )
-        producer_thread = threading.Thread(
-            target=_produce_frames,
-            args=(source, queue, loop, producer_stop),
-            kwargs={"is_file": ctx.is_file_source, "on_drop": _count_dropped_frame},
-            name="frame-producer",
-            daemon=True,
-        )
-        producer_thread.start()
-
+        stop_reading = threading.Event()
+        queue, reader = _start_reader(ctx, source, stop_reading)
         deadline_mono = time.monotonic() + duration_s if duration_s is not None else None
-
         try:
             await _consumer_loop(ctx, queue, shutdown_event, deadline_mono)
         finally:
-            # Stop the producer first so no new frames arrive during drain.
-            producer_stop.set()
-            # Drain any still-active tracks, bounded by shutdown_grace_s.
-            await _drain_active(ctx, grace_s=shutdown_grace_s)
-            # Close any open IR period so meta reflects a complete history.
-            _close_open_ir_period(ctx)
-            # Let a background page write finish first, so it can't land
-            # after (and overwrite) the final page written below.
-            await settle_html_write(ctx)
-            # Final outputs (idempotent; safe even with empty record list).
-            write_session_outputs(ctx, no_html=no_html, no_json=no_json)
-            ctx.event_log.close()
-            if ctx.ir_events_log is not None:
-                ctx.ir_events_log.close()
-            if ctx.trajectory_log is not None:
-                ctx.trajectory_log.close()
-            if cleanup_task is not None:
-                cleanup_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await cleanup_task
-            if ctx.dashboard is not None:
-                await ctx.dashboard.stop()
-            producer_thread.join(timeout=2.0)
+            # Stop the reader first so no new frames arrive during drain.
+            stop_reading.set()
+            await _close_session(
+                ctx, cleanup_task, grace_s=shutdown_grace_s, no_html=no_html, no_json=no_json
+            )
+            reader.join(timeout=2.0)
 
     logger.info(
         "[runtime] session ended: %d frames (%d more dropped), %d records kept (of %d raw), "

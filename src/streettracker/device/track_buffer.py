@@ -36,9 +36,10 @@ Ported from NanoTracker (``nano_tracker.py``):
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 
 from streettracker.common.coco import class_name
 from streettracker.common.door_zone import DoorZone
@@ -451,6 +452,38 @@ class TrackBuffer:
 # compute_attributes -- turns a finalized BufferedTrack into a TrackRecord.
 
 
+def _point_frac(p: MotionPoint, frame_w: int | None, frame_h: int) -> list[float] | None:
+    """Where in the frame a point is, as fractional ``[x, y]``.
+
+    ``None`` when the frame's width is unknown (older callers), so that
+    door-origin analysis skips the track rather than trusting a half-scaled
+    point.
+    """
+    if not (frame_w and frame_h):
+        return None
+    return [round(p.cx / frame_w, 4), round(p.cy / frame_h, 4)]
+
+
+_K = TypeVar("_K")
+_V = TypeVar("_V")
+
+
+def _per_snap(
+    snaps: list[int], known: dict[int, _K], convert: Callable[[_K], _V]
+) -> list[_V | None] | None:
+    """What is known of each of a track's snaps, as a list parallel to its
+    ``main_snaps``: ``None`` for a snap it was never noted for. ``None`` for
+    the whole list when there are no snaps, which keeps the JSON of a track
+    without 4K assets short."""
+    if not snaps:
+        return None
+    return [convert(known[n]) if n in known else None for n in snaps]
+
+
+def _snap_time(unix: float) -> float:
+    return round(unix, 3)
+
+
 def compute_attributes(
     track: BufferedTrack,
     frame_h: int,
@@ -489,10 +522,6 @@ def compute_attributes(
     landed on disk. Passed in (rather than read off the track) because
     snap writes complete asynchronously and the runtime is the source
     of truth for which fires succeeded.
-
-    Mirrors NanoTracker's ``compute_attributes`` (nano_tracker.py:489-530)
-    field-by-field, but emits a :class:`TrackRecord` dataclass instead
-    of a plain dict.
     """
     if len(track.points) < 2:
         return None
@@ -503,31 +532,17 @@ def compute_attributes(
     net_disp = ((pN.cx - p0.cx) ** 2 + (pN.cy - p0.cy) ** 2) ** 0.5
     disp = total_displacement(track.points)
 
-    # Entry/exit position as fractional [x, y]. Computed BEFORE the
-    # filters because the door-zone exemption below depends on them (and
-    # they're needed by door-origin analysis either way). Needs frame
-    # width to normalise x; when it's unknown (older callers) leave both
-    # None so door-origin analysis skips the track rather than trusting a
-    # half-scaled point.
-    entry_point_frac: list[float] | None = None
-    exit_point_frac: list[float] | None = None
-    if frame_w and frame_h:
-        entry_point_frac = [round(p0.cx / frame_w, 4), round(p0.cy / frame_h, 4)]
-        exit_point_frac = [round(pN.cx / frame_w, 4), round(pN.cy / frame_h, 4)]
-
-    at_door = (
+    is_person = class_name(track.class_id) == "person"
+    entry, leave = _point_frac(p0, frame_w, frame_h), _point_frac(pN, frame_w, frame_h)
+    if (
         door_zone is not None
-        and class_name(track.class_id) == "person"
-        and (door_zone.contains(entry_point_frac) or door_zone.contains(exit_point_frac))
-    )
-    if at_door:
+        and is_person
+        and (door_zone.contains(entry) or door_zone.contains(leave))
+    ):
         if disp < parked_disp_px:
             return None
-    else:
-        if duration < min_duration_s:
-            return None
-        if net_disp < parked_disp_px:
-            return None
+    elif duration < min_duration_s or net_disp < parked_disp_px:
+        return None
 
     speed_px_s = net_disp / duration if duration > 0 else 0.0
     direction = LEFT_TO_RIGHT if pN.cx > p0.cx else RIGHT_TO_LEFT
@@ -537,10 +552,7 @@ def compute_attributes(
     lane = "top" if avg_y < third else ("middle" if avg_y < 2 * third else "bottom")
 
     avg_conf = sum(p.score for p in track.points) / len(track.points)
-    suspect = (
-        class_name(track.class_id) == "person"
-        and median_bbox_aspect(track.points) >= _PERSON_ASPECT_SUSPECT
-    )
+    snaps = sorted(main_snaps or [])
     return TrackRecord(
         track_id=track.id,
         class_id=track.class_id,
@@ -561,49 +573,14 @@ def compute_attributes(
         net_displacement_px=round(net_disp, 1),
         num_detections=len(track.points),
         asset_prefix=asset_prefix_for_class(track.class_id),
-        main_snaps=sorted(main_snaps) if main_snaps else [],
-        # Parallel list of sub-stream bboxes captured at fire time.
-        # ``None`` for any snap-index that ran before the bbox-capture
-        # change landed (graceful in mixed-version sessions). The whole
-        # field stays ``None`` if no snaps fired -- keeps the JSON
-        # diff minimal for tracks that don't have any 4K assets.
-        main_snap_bboxes=(
-            [
-                list(track.snap_fire_bboxes[n]) if n in track.snap_fire_bboxes else None
-                for n in sorted(main_snaps)
-            ]
-            if main_snaps
-            else None
-        ),
-        # Parallel list of completion-time bboxes (where the car was
-        # when the 4K snap actually landed). ``None`` per element for
-        # fires whose completion callback never recorded a bbox.
-        main_snap_bboxes_done=(
-            [
-                list(track.snap_done_bboxes[n]) if n in track.snap_done_bboxes else None
-                for n in sorted(main_snaps)
-            ]
-            if main_snaps
-            else None
-        ),
-        # Parallel snap timing: fire decision and JPEG-on-disk, wall clock.
-        main_snap_fire_unix=(
-            [
-                round(track.snap_fire_unix[n], 3) if n in track.snap_fire_unix else None
-                for n in sorted(main_snaps)
-            ]
-            if main_snaps
-            else None
-        ),
-        main_snap_done_unix=(
-            [
-                round(track.snap_done_unix[n], 3) if n in track.snap_done_unix else None
-                for n in sorted(main_snaps)
-            ]
-            if main_snaps
-            else None
-        ),
-        class_suspect=suspect,
-        entry_point_frac=entry_point_frac,
-        exit_point_frac=exit_point_frac,
+        main_snaps=snaps,
+        # The sub-stream box at fire time, and where the car was when the 4K
+        # snap actually landed; then when each of the two happened.
+        main_snap_bboxes=_per_snap(snaps, track.snap_fire_bboxes, list),
+        main_snap_bboxes_done=_per_snap(snaps, track.snap_done_bboxes, list),
+        main_snap_fire_unix=_per_snap(snaps, track.snap_fire_unix, _snap_time),
+        main_snap_done_unix=_per_snap(snaps, track.snap_done_unix, _snap_time),
+        class_suspect=is_person and median_bbox_aspect(track.points) >= _PERSON_ASPECT_SUSPECT,
+        entry_point_frac=entry,
+        exit_point_frac=leave,
     )
