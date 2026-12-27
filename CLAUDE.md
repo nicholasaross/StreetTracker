@@ -47,9 +47,7 @@ and append the dated account (numbers, method, what it replaced) to the matching
   camera-motion compensation (see
   [Device runtime notes](#device-runtime-notes-orin-nano-8gb-super)): a frame takes 31 ms (`process`
   in `frame_times`, median of the whole session) against 60 before. Every earlier session has been
-  pulled, and all but three enriched: that one (8 hours, 23 vehicles), `session_20261226_101309`
-  (56 minutes, no vehicles, the first with `frame_times`) and `session_20261226_190809` (38 minutes,
-  seven people and a bicycle).
+  pulled and enriched. `session_20261226_101309` is the first with `frame_times`.
   `session_20261225_162805` is the first since June to start with the clocks locked, and the first
   whose `_meta.json` holds `device_clocks` and `frames_dropped`.
 - **Config.** `vehicle_classes = [0,1,2,3,5,7,16]` (person, bicycle, car, motorcycle, bus, truck,
@@ -249,7 +247,8 @@ publishes `makemodel-<run>`.
    tracker's own settings without camera-motion compensation (same day), one way to read
    session files, with one copy of each shared helper (same day), the old tools removed
    (same day: [what went, and how to get it back](docs/history/project.md#old-tools-retired-2026-12-26)),
-   and a lighter gallery with a refresh that reads only what changed (same day).
+   a lighter gallery with a refresh that reads only what changed (same day), and no 4K snaps of
+   a track that is out of sight (2026-12-27).
    The rest are unapproved proposals; ask before starting one.
 4. **JetPack 7.** Blocked until `scripts/check_jp7_wheel.ps1` exits 0. Stay on JetPack 6; the
    plan is in [`docs/deployment.md`](docs/deployment.md#jetpack-7-upgrade-plan).
@@ -433,16 +432,22 @@ What each command makes of a damaged file is pinned in
   recorded before `session_20261110_171836` keep those splits, more of them late in a long
   session. Don't put per-session work back on the loop.
   Measurements: [`docs/history/project.md`](docs/history/project.md).
-- **Snap decisions run as three whole passes** over the active tracks: every track's trigger,
-  then every track's pipeline fire, then the door zone (`runtime._plan_snaps`). Each track's box
-  and sharpness are measured once per frame and shared. Keep the passes whole: the snapshotter
-  drops a submit once `max_concurrent` snaps are in flight, so going track by track would let one
-  car's pipeline fire take the slot another car's trigger needed.
-- **Shutdown.** The drain that finalises the active tracks runs on the event loop
-  (`runtime._drain_active`), not in a worker thread: snaps still landing update the same tracks
-  from callbacks there, and a thread that outlived its time limit would go on adding records. The
-  three end-of-session JSON files are each replaced in one step, `_data.json` last, so a session
-  with a `_data.json` has all three whole and one without is rebuilt by `pull`.
+- **Snap decisions run as three whole passes** over the tracks seen on the frame: every track's
+  trigger, then every track's pipeline fire, then the door zone (`runtime._plan_snaps`). Each
+  track's box and sharpness are measured once per frame and shared. Keep the passes whole: the
+  snapshotter drops a submit once `max_concurrent` snaps are in flight, so going track by track
+  would let one car's pipeline fire take the slot another car's trigger needed.
+- **A track that is out of sight asks for no snaps, and it stays open until its last one has
+  landed** (2026-12-27; **the Orin doesn't run it yet**: it needs a `git pull` and a roll). In the
+  sessions before it, a tenth of the cars' 4K snaps were asked for after the last sighting. Of those,
+  0.5 % gave a usable plate, against 8.4 % of the others, and three in ten landed too late to be in
+  the record ([detail](docs/history/project.md#no-4k-snaps-of-a-track-that-is-out-of-sight-2026-12-27)).
+- **Shutdown.** The drain waits for the 4K snaps still on their way, then finalises the active
+  tracks. It runs on the event loop (`runtime._drain_active`), not in a worker thread: a snap that
+  lands updates its track from a callback there, and a thread that outlived its time limit would go
+  on adding records. The three end-of-session JSON files are each replaced in one step,
+  `_data.json` last, so a session with a `_data.json` has all three whole and one without is
+  rebuilt by `pull`.
 - **Track class and file prefix.** A track's class is the `argmax` of confidence-weighted votes
   (`BufferedTrack.class_votes`), not the last detection. Its file prefix is locked at finalise
   and snaps saved under another prefix are renamed, so file names always agree with

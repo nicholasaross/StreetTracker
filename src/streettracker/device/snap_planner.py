@@ -31,7 +31,11 @@ The road is described by ``SnapPlannerConfig.road_gate``. It carries:
   forward trigger and an early-departure reverse trigger -- without
   one direction's snaps consuming the other direction's budget.
 
-On every frame the bbox centre is tested against the polygon; if
+Ask only about the tracks seen on the frame at hand: every path takes
+the box it is given for where the track is now, so a track that has gone
+out of sight would go on asking for pictures as if it were still there.
+
+On each such frame the bbox centre is tested against the polygon; if
 inside, its projection along the polygon's PCA axis is compared with
 the last frame's projection. If any not-yet-fired trigger lies between
 the two values *and the per-trigger direction filter allows the
@@ -244,9 +248,11 @@ class _TrackState:
     # before the first). ``in_band_since_wall_ms`` tracks the entry
     # timestamp for the current contiguous span in the usable t-band;
     # ``time_in_band_ms`` is the cumulative time across all spans (only
-    # closed spans contribute -- the open span is added at finalize).
+    # closed spans contribute -- the open span is added at finalize, up to
+    # ``last_seen_wall_ms``, the last frame the track was seen on).
     pipeline_fires: int = 0
     last_pipeline_submit_wall_ms: float = 0.0
+    last_seen_wall_ms: float = 0.0
     in_band_since_wall_ms: float | None = None
     time_in_band_ms: float = 0.0
     # Previous frame's t' value as seen by ``consider_pipeline``. Used
@@ -566,7 +572,7 @@ class SnapPlanner:
     Usage::
 
         planner = SnapPlanner(frame_w, frame_h, config)
-        for tr in active_tracks:
+        for tr in tracks_seen_on_this_frame:
             decision = planner.consider(tr.id, tr.bbox, frame_idx,
                                         sharpness=measure_sharpness(...))
             if decision.should_fire:
@@ -856,6 +862,7 @@ class SnapPlanner:
         if st is None:
             st = _TrackState()
             self._state[track_id] = st
+        st.last_seen_wall_ms = wall_ms
 
         x1, _y1, x2, _y2 = bbox
         cx = (x1 + x2) * 0.5
@@ -932,18 +939,18 @@ class SnapPlanner:
             st.time_in_band_ms += max(0.0, wall_ms - st.in_band_since_wall_ms)
             st.in_band_since_wall_ms = None
 
-    def track_pipeline_stats(self, track_id: int, wall_ms: float) -> dict[str, float | int] | None:
+    def track_pipeline_stats(self, track_id: int) -> dict[str, float | int] | None:
         """Per-track pipeline counters, for session-end distributions.
 
-        Must be called BEFORE :meth:`forget`. Closes any still-open
-        in-band span using ``wall_ms`` so the returned ``time_in_band_ms``
-        reflects the track's full visible history. Returns ``None`` if
-        no state exists for ``track_id``.
+        Must be called BEFORE :meth:`forget`. A still-open in-band span
+        ends at the last frame the track was seen on, so the returned
+        ``time_in_band_ms`` reflects its full visible history and no more.
+        Returns ``None`` if no state exists for ``track_id``.
         """
         st = self._state.get(track_id)
         if st is None:
             return None
-        self._close_in_band_span(st, wall_ms)
+        self._close_in_band_span(st, st.last_seen_wall_ms)
         return {
             "fires_total": st.fires_committed + st.pipeline_fires,
             "trigger_fires": st.fires_committed,

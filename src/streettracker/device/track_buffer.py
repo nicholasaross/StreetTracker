@@ -6,15 +6,16 @@ populated by BotSORT. The runtime, however, needs more state than
 detections carry: a rolling history of motion samples (for direction /
 speed / lane), a buffered list of crops (for color voting at
 finalize), a per-track HQ-best slot (the cleanest non-edge crop seen),
-and snapshot bookkeeping (how many fires we've committed, which
-``_main_<N>.jpg`` files actually landed).
+and snapshot bookkeeping (which ``_main_<N>.jpg`` files landed, and how
+many are still on their way).
 
 NanoTracker carried all of that on the ``Track`` objects owned by its
 hand-rolled ``IoUTracker``. StreetTracker delegates tracking to
 Ultralytics, so we need a thin wrapper that re-creates that state.
 :class:`TrackBuffer` is that wrapper: feed it detections each frame,
 and it returns the expired tracks (those that haven't been seen for
-``max_misses`` consecutive frames) so the runtime can finalize them.
+``max_misses`` consecutive frames and have no 4K snap still on its way)
+so the runtime can finalize them.
 
 Pure logic; no I/O. The single side-effecting helper is
 :func:`save_thumbnail`, which writes a JPEG via OpenCV. The rest --
@@ -139,16 +140,16 @@ class BufferedTrack:
     hq_best_crop: np.ndarray | None = None
     hq_best_score: float = 0.0
     hq_best_area: int = 0
-    snap_count: int = 0
+    # 4K snaps asked for that have neither landed nor failed yet. The track
+    # stays open while it has one (see :meth:`TrackBuffer.ingest`).
+    snaps_in_flight: int = 0
     snap_saved_indexes: set[int] = field(default_factory=set)
     # Per-snap-index record of the asset prefix used to build the on-disk
     # path at fire time. BotSORT can reassign a track's class as evidence
     # accumulates (see ``ingest`` below), so a track may fire its first
     # snap as "person" and finalize as "vehicle" -- the on-disk filename
     # would then mismatch ``record.asset_prefix``. ``finalize_track``
-    # consults this dict to rename any mismatched files; the snap
-    # ``_on_done`` callback consults ``final_prefix`` for in-flight
-    # fires that complete after finalize.
+    # consults this dict to rename any mismatched files.
     snap_fire_prefixes: dict[int, str] = field(default_factory=dict)
     # Per-snap-index BotSORT-tracked sub-stream bbox captured at
     # fire-decision time. ``[x1, y1, x2, y2]`` in sub-stream pixel
@@ -169,9 +170,6 @@ class BufferedTrack:
     # / ``main_snap_done_unix`` for the exposure-timing fit (review E1.5(c)).
     snap_fire_unix: dict[int, float] = field(default_factory=dict)
     snap_done_unix: dict[int, float] = field(default_factory=dict)
-    # Set in ``finalize_track`` to lock the prefix used for the
-    # TrackRecord. ``None`` while the track is still active.
-    final_prefix: str | None = None
     misses: int = 0  # consecutive frames the tracker did not see this id
     # ``time.monotonic()`` of the last blur-skip log line emitted for
     # this track. The runtime's snap walk throttles the per-track log
@@ -332,6 +330,11 @@ class TrackBuffer:
     to a track) are ignored. Tracks not seen in a frame have their
     ``misses`` counter incremented; once a track's misses exceed
     ``max_misses`` it is finalized and returned from :meth:`ingest`.
+
+    A track whose 4K snap is still on its way stays until that has landed
+    or failed, so that its record lists every picture it was given. That is
+    never long: a snap has its own time limit (``snapshot.timeout_s``), and
+    a track that is out of sight asks for no more of them.
     """
 
     max_misses: int = 15
@@ -355,10 +358,9 @@ class TrackBuffer:
         ``frame`` is the BGR frame that produced ``detections``; we
         sample crops from it for the color voter + HQ-best slot.
 
-        Returns the list of tracks whose ``misses`` exceeded
-        ``max_misses`` *this* frame -- the runtime should finalize them
-        and stop referencing the returned objects (the buffer no longer
-        owns them).
+        Returns the tracks that expired on this frame -- the runtime should
+        finalize them and stop referencing the returned objects (the buffer
+        no longer owns them).
         """
         seen_this_frame: set[int] = set()
         h, w = frame.shape[:2]
@@ -392,13 +394,14 @@ class TrackBuffer:
             else:
                 tr = self._active[tid]
                 tr.misses += 1
-                if tr.misses > self.max_misses:
+                if tr.misses > self.max_misses and not tr.snaps_in_flight:
                     expired.append(tr)
                     del self._active[tid]
         return expired
 
     def flush(self) -> list[BufferedTrack]:
-        """Finalize all remaining active tracks (shutdown / IR transition)."""
+        """Finalize all remaining active tracks (shutdown / IR transition),
+        also those with a 4K snap on its way: wait for the snaps first."""
         out = list(self._active.values())
         self._active.clear()
         return out

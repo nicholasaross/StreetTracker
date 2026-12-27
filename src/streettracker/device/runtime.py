@@ -520,6 +520,7 @@ def _fire_snap(ctx: SessionContext, track: BufferedTrack, snap_index: int) -> No
     task = ctx.snapshotter.submit(out_path)
     if task is None:
         return  # snapshotter dropped (concurrency cap)
+    track.snaps_in_flight += 1
     track.snap_fire_prefixes[snap_index] = fire_prefix
     track.snap_fire_unix[snap_index] = time.time()
     # Capture the BotSORT-tracked sub-stream bbox at the moment of
@@ -536,9 +537,9 @@ def _fire_snap(ctx: SessionContext, track: BufferedTrack, snap_index: int) -> No
             int(last_bbox[2]),
             int(last_bbox[3]),
         )
-    output_dir = ctx.output_dir
 
     def _on_done(t: asyncio.Task[bool]) -> None:
+        track.snaps_in_flight -= 1  # landed or not, the track needn't wait for it
         with contextlib.suppress(Exception):
             if not t.result():
                 return
@@ -551,9 +552,9 @@ def _fire_snap(ctx: SessionContext, track: BufferedTrack, snap_index: int) -> No
             # the saved image -- the Step 16 triage showed 96 % of R→L
             # read failures were the car exiting its fire-time bbox in
             # that gap. Offline hint resolution prefers this when
-            # present. If the track expired before the snap landed,
-            # ``last_bbox`` is its final observed position -- still
-            # closer to the truth than the fire-time box.
+            # present. If the track went out of sight before the snap
+            # landed, ``last_bbox`` is its final observed position --
+            # still closer to the truth than the fire-time box.
             done_bbox = track.last_bbox
             if done_bbox is not None:
                 track.snap_done_bboxes[snap_index] = (
@@ -562,20 +563,18 @@ def _fire_snap(ctx: SessionContext, track: BufferedTrack, snap_index: int) -> No
                     int(done_bbox[2]),
                     int(done_bbox[3]),
                 )
-            # If finalize has already locked a different prefix (the
-            # snap landed after the track expired), rename now. The
-            # synchronous sweep in finalize_track skipped this index
-            # because it wasn't in snap_saved_indexes yet.
-            final_prefix = track.final_prefix
-            if final_prefix is not None and final_prefix != fire_prefix:
-                _rename_snap_file(output_dir, track.id, snap_index, fire_prefix, final_prefix)
 
     task.add_done_callback(_on_done)
-    track.snap_count = snap_index
 
 
 def finalize_track(ctx: SessionContext, track: BufferedTrack) -> None:
     """Convert a buffered track to a :class:`TrackRecord` and persist.
+
+    Call it only once the track's 4K snaps have landed or failed: one that
+    lands later is on disk but in no record, so nothing downstream knows
+    where its vehicle was. The buffer keeps a track until then
+    (:meth:`TrackBuffer.ingest`); before a :meth:`TrackBuffer.flush`, wait
+    for the snapshotter.
 
     Steps:
       1. Collect the track's snap counts and let the planner forget it.
@@ -591,13 +590,13 @@ def finalize_track(ctx: SessionContext, track: BufferedTrack) -> None:
     # for a track to spend time in.
     if ctx.planner is not None and ctx.snapshotter is not None:
         if ctx.planner.road_gate is not None:
-            stats = ctx.planner.track_pipeline_stats(track.id, time.monotonic() * 1000.0)
+            stats = ctx.planner.track_pipeline_stats(track.id)
             if stats is not None:
                 ctx.per_track_fires_total.append(int(stats["fires_total"]))
                 ctx.per_track_time_in_band_ms.append(float(stats["time_in_band_ms"]))
         ctx.planner.forget(track.id)
 
-    # 1b. Lock the asset prefix and reconcile already-saved 4K snaps
+    # 1b. Settle the asset prefix and reconcile the saved 4K snaps
     # whose fire-time prefix differs from the final class. BotSORT can
     # flip a track's class mid-life (person <-> vehicle), so a track may
     # have fired its first snaps under one prefix and finalize under
@@ -607,7 +606,6 @@ def finalize_track(ctx: SessionContext, track: BufferedTrack) -> None:
     from streettracker.common.schema import asset_prefix_for_class
 
     final_prefix = asset_prefix_for_class(track.class_id)
-    track.final_prefix = final_prefix
     for snap_index in sorted(track.snap_saved_indexes):
         fire_prefix = track.snap_fire_prefixes.get(snap_index)
         if fire_prefix is not None and fire_prefix != final_prefix:
@@ -625,7 +623,7 @@ def finalize_track(ctx: SessionContext, track: BufferedTrack) -> None:
         )
         color = vote_color(best.crop)
 
-    # 3. Thumbnails (reuse the prefix locked in step 1b).
+    # 3. Thumbnails (reuse the prefix settled in step 1b).
     if ctx.config.output.save_thumbnails and track.crops:
         midpoint_t = 0.5 * (track.points[0].t + track.points[-1].t)
         mid_crop = min(track.crops, key=lambda c: abs(c.t - midpoint_t)).crop
@@ -794,7 +792,7 @@ def write_session_outputs(ctx: SessionContext, *, no_html: bool, no_json: bool) 
 # Per-frame body.
 
 
-def _update_ir(ctx: SessionContext, frame: np.ndarray) -> bool:
+async def _update_ir(ctx: SessionContext, frame: np.ndarray) -> bool:
     """Feed the frame to the IR detector and handle a day/night transition.
 
     Returns ``True`` while the camera is in IR mode, when the frame must not
@@ -817,7 +815,11 @@ def _update_ir(ctx: SessionContext, frame: np.ndarray) -> bool:
             "[runtime] entering IR/night at %s -- skipping inference",
             format_wall(wall_time),
         )
-        # Cut active tracks cleanly across the day/night boundary.
+        # Cut active tracks cleanly across the day/night boundary, once their
+        # last 4K snaps have landed. No frame is inferred in IR mode, so the
+        # wait costs nothing.
+        if ctx.snapshotter is not None:
+            await ctx.snapshotter.drain()
         for tr in ctx.buffer.flush():
             finalize_track(ctx, tr)
     return ctx.ir.in_ir_mode
@@ -825,8 +827,8 @@ def _update_ir(ctx: SessionContext, frame: np.ndarray) -> bool:
 
 @dataclass(slots=True, frozen=True)
 class _TrackProbe:
-    """One active track's latest box on this frame, and the sharpness of the
-    frame inside it (``None`` when the blur gate is off or the box is empty).
+    """One track's box on this frame, and the sharpness of the frame inside
+    it (``None`` when the blur gate is off or the box is empty).
 
     Measured once per frame and shared by the trigger, pipeline and door
     decisions, which all look at the same box on the same frame.
@@ -837,12 +839,20 @@ class _TrackProbe:
     sharpness: float | None
 
 
-def _probe_active_tracks(ctx: SessionContext, frame: np.ndarray) -> list[_TrackProbe]:
-    """Latest box and sharpness for every active track that has a point."""
+def _probe_visible_tracks(ctx: SessionContext, frame: np.ndarray) -> list[_TrackProbe]:
+    """Box and sharpness for every track seen on this frame.
+
+    A track the detector has lost stays open for ``tracking.max_misses``
+    frames, but its last box says nothing about where it is now. Until
+    2026-12-27 it went on asking for 4K snaps in that time, as if it were
+    still there. Of the pictures of cars asked for after the last sighting,
+    0.5 % gave a usable plate, against 8.4 % of the others, and where that
+    could be checked it was mostly another car's.
+    """
     measure = ctx.config.snapshot.min_sharpness > 0.0
     probes: list[_TrackProbe] = []
     for tr in ctx.buffer.active():
-        if not tr.points:
+        if tr.misses or not tr.points:
             continue
         p = tr.points[-1]
         bbox = (p.x1, p.y1, p.x2, p.y2)
@@ -948,20 +958,20 @@ def _fire_door(
 def _plan_snaps(ctx: SessionContext, frame: np.ndarray, frame_idx: int) -> None:
     """Decide and submit this frame's 4K snaps.
 
-    Each track's box and sharpness are measured once
-    (:func:`_probe_active_tracks`), then three decision passes run over them
-    in a fixed order: every track's trigger, then every track's pipeline
-    fire, then the door zone. The passes stay separate on purpose. The
-    snapshotter drops a submit once ``max_concurrent`` snaps are in flight,
-    so the order of submits across tracks decides which fire is lost: with
-    whole passes, one car's pipeline fire on this frame can never take the
-    slot another car's trigger crossing needed.
+    Only a track seen on this frame can ask for one. Its box and sharpness
+    are measured once (:func:`_probe_visible_tracks`), then three decision
+    passes run over them in a fixed order: every track's trigger, then every
+    track's pipeline fire, then the door zone. The passes stay separate on
+    purpose. The snapshotter drops a submit once ``max_concurrent`` snaps are
+    in flight, so the order of submits across tracks decides which fire is
+    lost: with whole passes, one car's pipeline fire on this frame can never
+    take the slot another car's trigger crossing needed.
     """
     _maybe_lazy_init_planner(ctx)
     planner = ctx.planner
     if planner is None or ctx.snapshotter is None:
         return
-    probes = _probe_active_tracks(ctx, frame)
+    probes = _probe_visible_tracks(ctx, frame)
     _fire_triggers(ctx, planner, probes, frame_idx)
     wall_ms = time.monotonic() * 1000.0
     _fire_pipeline(ctx, planner, probes, frame_idx, wall_ms)
@@ -997,7 +1007,7 @@ async def process_frame(ctx: SessionContext, frame: QueuedFrame) -> None:
 
     session_t = _compute_session_t(ctx, frame)
 
-    if _update_ir(ctx, image):
+    if await _update_ir(ctx, image):
         return
 
     # Inference off the event loop.
@@ -1403,12 +1413,18 @@ async def _drain_active(ctx: SessionContext, *, grace_s: float) -> None:
     a thread that outlived its timeout would keep appending records while the
     session's outputs were being written.
 
-    Yields between tracks so snap callbacks keep running. Bounded by
+    The last 4K snaps are given time to land first, so that the records list
+    them: half of ``grace_s`` at most, though each ends by itself within
+    ``snapshot.timeout_s``.
+
+    Yields between tracks so other callbacks keep running. Bounded by
     ``grace_s`` (checked between tracks) so systemd doesn't SIGKILL the
     process mid-write: tracks not reached by then are dropped, and one track
     failing to finalise does not cost the rest, or the session's outputs.
     """
     deadline = time.monotonic() + grace_s
+    if ctx.snapshotter is not None:
+        await ctx.snapshotter.drain(timeout=grace_s / 2)
     tracks = ctx.buffer.flush()
     for done, tr in enumerate(tracks):
         if time.monotonic() >= deadline:
