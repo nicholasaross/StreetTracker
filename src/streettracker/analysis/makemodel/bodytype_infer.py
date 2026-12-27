@@ -31,7 +31,6 @@ CLI::
 from __future__ import annotations
 
 from pathlib import Path
-from typing import cast
 
 from streettracker.analysis.makemodel.session_infer import (
     TopOneClassifier,
@@ -71,11 +70,10 @@ def aggregate_by_track(
     the argmax. ``body_type`` is emitted only when the winner's best single
     read clears ``conf_threshold`` (else ``None``); ``conf`` is kept
     regardless for debugging."""
-    tracks = aggregate_top_one(per_image_rows, conf_threshold, field="body_type")
-    return cast("list[BodyTypeTrackRow]", tracks)
+    return aggregate_top_one(per_image_rows, conf_threshold, field="body_type")
 
 
-class BodyTypeInference(TopOneInference[BodyTypeClassifier, BodyTypeSnapRow, BodyTypeTrackRow]):
+class BodyTypeInference(TopOneInference):
     tag = "bodytype"
     classifier = BodyTypeClassifier
     train_command = "makemodel-train-uk ... --target body_type"

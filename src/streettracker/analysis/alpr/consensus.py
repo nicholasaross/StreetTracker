@@ -47,8 +47,7 @@ def consensus_plate(
 ) -> ConsensusRead | None:
     """Compute a confidence-weighted consensus plate over a track's reads.
 
-    ``reads`` is the per-image ``alpr.json`` record list filtered to
-    one pipeline + one track. Each must carry at least
+    ``reads`` are one track's rows of ``_alpr.json``. Each must carry at least
     ``ocr_text`` / ``ocr_conf`` / ``snap_index``; other keys are
     passed through into the returned dict for the winning
     contributing snap.

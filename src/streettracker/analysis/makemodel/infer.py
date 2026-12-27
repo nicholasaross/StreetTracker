@@ -168,7 +168,7 @@ def aggregate_by_track(
     return tracks
 
 
-class MakeInference(SessionInference[MakeModelClassifier, MakeSnapRow, MakeTrackRow]):
+class MakeInference(SessionInference[MakeModelClassifier]):
     tag = "makemodel"
     default_conf_threshold = 0.4
     train_command = "streettracker makemodel-train-uk ..."
