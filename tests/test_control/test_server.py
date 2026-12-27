@@ -66,7 +66,11 @@ def env(tmp_path: Path) -> dict[str, Path]:
 @pytest.fixture
 async def client(env: dict[str, Path]) -> AsyncIterator[TestClient]:
     app = server.build_app(
-        env["out"], runs_dir=env["runs"], model_path=env["model"], background=False
+        env["out"],
+        runs_dir=env["runs"],
+        model_path=env["model"],
+        background=False,
+        orin_host="orin.invalid",  # no such host: by default it is the live one
     )
     async with TestClient(TestServer(app)) as c:
         yield c
