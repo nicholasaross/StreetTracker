@@ -37,7 +37,6 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from streettracker.common.fileio import iter_jsonl
 from streettracker.common.session_files import SessionFiles
 
 IDLE_S = 10.0  # output.html_idle_seconds (the default; the live config doesn't override it)
@@ -94,8 +93,8 @@ def main() -> int:  # noqa: C901 - one linear measurement script
     print("session                     records  regenerations  fps")
     for sd in sessions:
         files = SessionFiles(sd)
-        events = list(iter_jsonl(files.events))
-        trajs = list(iter_jsonl(files.trajectories))
+        events = list(files.events.rows())
+        trajs = list(files.trajectories.rows())
         if len(events) != len(trajs):
             print(f"  {sd.name}: events/trajectories line counts differ; skipped")
             continue

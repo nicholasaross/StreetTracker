@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from streettracker.analysis.alpr import base
-from streettracker.common.fileio import read_json, require_json
+from streettracker.common.fileio import JsonFile, require_json
 from streettracker.common.filememo import FileMemo, FileStamp, file_stamp
 from streettracker.common.records import BestRead, PlateRollup
 from streettracker.common.session_files import SessionFiles
@@ -143,7 +143,7 @@ _FILE_SUPPORT: FileMemo[Counter[str]] = FileMemo()
 _SUPPORT_CACHE: dict[tuple[str, tuple[tuple[str, FileStamp], ...]], Counter[str]] = {}
 
 
-def _rollup_files(output_root: Path) -> list[Path]:
+def _rollup_files(output_root: Path) -> list[JsonFile[PlateRollup]]:
     """Each session directory's own ``<session>_alpr_by_track.json``.
 
     Built from the directory names, not by globbing inside them: a session
@@ -157,13 +157,12 @@ def _rollup_files(output_root: Path) -> list[Path]:
     return [SessionFiles(d).alpr_by_track for d in session_dirs]
 
 
-def _file_support(path: Path) -> Counter[str]:
+def _file_support(path: JsonFile[PlateRollup]) -> Counter[str]:
     """``plate -> number of tracks`` in one rollup file."""
     from streettracker.analysis.dvsa import is_canonical_uk_plate
 
     support: Counter[str] = Counter()
-    rollup: PlateRollup | None = read_json(path)
-    for t in rollup.get("tracks", []) if isinstance(rollup, dict) else []:
+    for t in path.read({"tracks": []}).get("tracks", []):
         best = t.get("best_preferred") if isinstance(t, dict) else None
         if not isinstance(best, dict):
             continue

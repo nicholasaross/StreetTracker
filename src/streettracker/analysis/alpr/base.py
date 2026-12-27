@@ -192,6 +192,13 @@ def saved_plate_crop(record: PlateReadRow, session_dir: Path) -> Path | None:
     return None
 
 
+def plate_box(read: PlateReadRow) -> list[int]:
+    """Where the plate is in the snap, for a read known to have a place."""
+    box = read["det_bbox"]
+    assert box is not None
+    return box
+
+
 _ALNUM_RE = re.compile(r"[^A-Z0-9]")
 _LABEL_CHARS_RE = re.compile(r"[^A-Z0-9.]")
 

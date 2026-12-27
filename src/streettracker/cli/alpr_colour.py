@@ -17,14 +17,12 @@ saved crops are read. Stamps ``"plate_colour"`` into
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from pathlib import Path
 
 from streettracker.analysis.alpr.plate_colour import PLATE_COLOUR_METHOD, mark_colour_suspects
 from streettracker.cli.alpr_run import _direction_by_track, _rollup_by_track, _stamp
-from streettracker.common.fileio import atomic_write_text, require_json
-from streettracker.common.records import PlateReadRow, PlateRollup
+from streettracker.common.records import PlateRollup
 from streettracker.common.session_files import SessionFiles
 
 
@@ -64,7 +62,7 @@ def main(argv: list[str] | None = None) -> int:
     if not files.alpr.is_file():
         print(f"[alpr-colour] missing {files.alpr}; run alpr-run first", file=sys.stderr)
         return 2
-    records: list[PlateReadRow] = require_json(files.alpr)
+    records = files.alpr.require()
     old_rollup = _rollup_by_track(records)
     stats = mark_colour_suspects(records, session_dir, _direction_by_track(session_dir))
     new_rollup = _rollup_by_track(records)
@@ -81,8 +79,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.dry_run:
         print("[alpr-colour] dry run: nothing written")
         return 0
-    atomic_write_text(files.alpr, json.dumps(records, indent=2))
-    atomic_write_text(files.alpr_by_track, json.dumps(new_rollup, indent=2))
+    files.alpr.write(records)
+    files.alpr_by_track.write(new_rollup)
     _stamp(session_dir, {"plate_colour": PLATE_COLOUR_METHOD})
     print(f"[alpr-colour] wrote {files.alpr.name} + {files.alpr_by_track.name}")
     return 0

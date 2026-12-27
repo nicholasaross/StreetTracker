@@ -48,7 +48,7 @@ from streettracker.common import output as output_mod
 from streettracker.common import summary as summary_mod
 from streettracker.common.config import StreetTrackerConfig
 from streettracker.common.door_zone import DoorZone
-from streettracker.common.fileio import iter_jsonl
+from streettracker.common.fileio import JsonLines
 from streettracker.common.output import EventLog, IREventLog
 from streettracker.common.schema import DeviceClocks, TrackRecord
 from streettracker.common.session_files import SessionFiles
@@ -402,7 +402,7 @@ def test_finalize_track_writes_trajectory_sidecar(tmp_path: Path) -> None:
     tr = _moving_track()
     finalize_track(ctx, tr)
     ctx.trajectory_log.close()
-    rows = list(iter_jsonl(ctx.output_dir / "trajectories.jsonl"))
+    rows = list(JsonLines(ctx.output_dir / "trajectories.jsonl").rows())
     assert len(rows) == 1
     row = rows[0]
     assert row["track_id"] == 42
@@ -426,7 +426,7 @@ def test_finalize_track_dropped_track_writes_no_trajectory(tmp_path: Path) -> No
     )
     finalize_track(ctx, tr)
     ctx.trajectory_log.close()
-    assert list(iter_jsonl(ctx.output_dir / "trajectories.jsonl")) == []
+    assert list(JsonLines(ctx.output_dir / "trajectories.jsonl").rows()) == []
 
 
 def test_finalize_track_marks_html_dirty(tmp_path: Path) -> None:
@@ -783,7 +783,7 @@ async def test_process_frame_records_ir_transitions_to_sidecar(
     assert ctx.ir.in_ir_mode is False
 
     ctx.ir_events_log.close()
-    events = list(iter_jsonl(sidecar))
+    events = list(JsonLines(sidecar).rows())
     kinds = [e["event"] for e in events]
     # One day -> IR, one IR -> day.
     assert "start" in kinds
@@ -808,7 +808,7 @@ def test_close_open_ir_period_writes_end_to_sidecar(tmp_path: Path) -> None:
     _close_open_ir_period(ctx)
     ctx.ir_events_log.close()
 
-    events = list(iter_jsonl(sidecar))
+    events = list(JsonLines(sidecar).rows())
     # _close_open_ir_period only writes the "end" -- the "start" would
     # have been written by process_frame at the day -> IR transition,
     # which this test bypasses.

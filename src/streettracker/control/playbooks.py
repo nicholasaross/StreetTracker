@@ -665,7 +665,7 @@ def sessions_needing_guard(output_root: Path) -> list[tuple[Path, list[str]]]:
     out: list[tuple[Path, list[str]]] = []
     for d in local_sessions.discover_session_dirs(output_root):
         files = SessionFiles(d)
-        paths = {
+        paths: dict[str, Path] = {
             "makemodel": files.makemodel_by_track,
             "bodytype": files.bodytype_by_track,
             "colour": files.colour_by_track,

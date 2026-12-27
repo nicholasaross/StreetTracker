@@ -3,27 +3,26 @@
 A session's files are JSON, so in the code a record is a plain dictionary. The
 types here name its fields. They change nothing when the code runs, but
 ``mypy`` then refuses a field name that no such record has, in ``row["x"]``
-and, through ``scripts/mypy_record_keys.py``, in ``row.get("x")``. It doesn't
+and, through ``scripts/mypy_session_files.py``, in ``row.get("x")``. It doesn't
 look at ``"x" in row``: use ``.get`` unless ``None`` and absent differ. The
 plugin's docstring lists what else it can't see.
 
+:class:`~streettracker.common.session_files.SessionFiles` says which of the
+types each file holds, so what is read from a file has its type already::
+
+    for read in files.alpr.read([]):  # each a PlateReadRow
+
 A type has up to two parts. The fields of the first are in every file. Those of
 the second part (``total=False``) came with a later version, or are written
-only when they apply, so a reader has to allow for their absence. When a record
-gains a field, add it to the second part, and to ``docs/session_files.md``.
+only when they apply, so a reader has to allow for their absence: ``row["x"]``
+would fail on an older session. mypy lets that pass, and ``basedpyright``, which
+CI runs for this one thing, doesn't. When a record gains a field, add it to the
+second part, and to ``docs/session_files.md``.
 
-``read_json`` returns ``Any``, so the type has to be named where the file is
-read::
-
-    reads: list[PlateReadRow] = read_json(files.alpr, [])
-
-The types describe what the commands write. A damaged or hand-edited file can
-hold anything, so a reader that has to survive one still checks.
-
-``tests/test_common/test_records.py`` holds the types to what the commands
-write. The files with no type here (``_vehicles.json``, ``_hourly.json``,
-``_stationary_vehicles.json``) are written for people to read, and no code
-reads their fields.
+The types describe what the commands write, and the tests of each command check
+its files against them (``tests/record_shapes.py``, which can also check the
+sessions on this PC). A damaged or hand-edited file can hold anything, so a
+reader that has to survive one still checks.
 """
 
 from __future__ import annotations
@@ -82,6 +81,14 @@ class TrajectoryRow(TypedDict):
     track_id: int
     t0_unix: float
     points: list[list[float]]  # [seconds after t0_unix, x1, y1, x2, y2]
+
+
+class IREventRow(TypedDict):
+    """One change to or from infrared mode, in ``_ir_events.jsonl``."""
+
+    event: str  # "start" or "end"
+    unix: float
+    iso: str
 
 
 class IRPeriodRow(TypedDict):
@@ -275,6 +282,14 @@ class DvsaLabels(_DvsaLabels, total=False):
 # ----------------------------------------------------------------------
 
 
+class VehicleBoxes(TypedDict):
+    """``_vehicle_boxes.json``: every vehicle found in each 4K snap. A cache,
+    of use only to a detector with the same settings."""
+
+    params: dict[str, Any]
+    boxes: dict[str, list[list[float]]]  # by snap: [x1, y1, x2, y2, confidence]
+
+
 class _SnapRow(TypedDict):
     track_id: int
     snap_index: int
@@ -348,12 +363,38 @@ class ColourTrackRow(_VotedRow):
     colour_source: str
 
 
+class _ByTrack(TypedDict, total=False):
+    # The stationary-vehicle guard's thresholds, when it was on; from 2026-11-14.
+    stationary_guard: dict[str, Any]
+
+
+class MakeByTrack(_ByTrack):
+    """``_makemodel_by_track.json``."""
+
+    tracks: list[MakeTrackRow]
+
+
+class BodyTypeByTrack(_ByTrack):
+    """``_bodytype_by_track.json``."""
+
+    tracks: list[BodyTypeTrackRow]
+
+
+class ColourByTrack(_ByTrack):
+    """``_colour_by_track.json``."""
+
+    tracks: list[ColourTrackRow]
+
+
 # ----------------------------------------------------------------------
 # People
 # ----------------------------------------------------------------------
 
 
-class _PersonRow(TypedDict):
+class PersonRow(TypedDict):
+    """One person track in ``_people.json``: a
+    :class:`~streettracker.analysis.people.PersonTrack` as JSON."""
+
     track_id: int
     time_start: str
     time_end: str
@@ -366,12 +407,6 @@ class _PersonRow(TypedDict):
     num_detections: int
     kind: str
     dog_walker: bool
-
-
-class PersonRow(_PersonRow, total=False):
-    """One person track in ``_people.json``: a
-    :class:`~streettracker.analysis.people.PersonTrack` as JSON."""
-
     walk_id: int
     dog_track_ids: list[int]
     bicycle_track_ids: list[int]
@@ -380,9 +415,8 @@ class PersonRow(_PersonRow, total=False):
     door_origin: str
 
 
-class PeopleSummary(TypedDict, total=False):
-    """The counts at the head of ``_people.json``. Most of them came after the
-    first version, so none is certain to be there."""
+class PeopleSummary(TypedDict):
+    """The counts at the head of ``_people.json``."""
 
     n_person_tracks: int
     walkers: int
@@ -402,8 +436,9 @@ class PeopleSummary(TypedDict, total=False):
     own_trips: int | None
 
 
-class PeopleFile(TypedDict, total=False):
-    """``_people.json``."""
+class PeopleFile(TypedDict):
+    """``_people.json``. Its fields came one by one, but the command has been
+    run again on every session since, so all of them are in every file."""
 
     session: str
     params: dict[str, Any]

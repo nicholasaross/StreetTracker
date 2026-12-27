@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from streettracker.analysis.alpr.base import OCR_CONF_METHOD, normalize_label_text
+from streettracker.analysis.alpr.base import OCR_CONF_METHOD, normalize_label_text, plate_box
 from streettracker.analysis.alpr.fullframe import (
     DEFAULT_MAX_CANDIDATES,
     DEFAULT_PAD_PX,
@@ -53,16 +53,8 @@ from streettracker.analysis.snap_assets import (
     load_done_bbox_index,
     scale_bbox,
 )
-from streettracker.common.fileio import read_json
-from streettracker.common.records import (
-    BestRead,
-    DvsaLabels,
-    DvsaRow,
-    PlateReadRow,
-    PlateRollup,
-    PlateStamps,
-    TrackRow,
-)
+from streettracker.analysis.track_results import best_reads_by_track, load_dvsa_labels
+from streettracker.common.records import BestRead, DvsaRow, PlateReadRow, TrackRow
 from streettracker.common.schema import LEFT_TO_RIGHT, RIGHT_TO_LEFT
 from streettracker.common.session_files import SessionFiles
 
@@ -245,8 +237,8 @@ def skip_reason(session_dir: Path) -> str | None:
     for path in (files.data, files.alpr, files.alpr_by_track, files.vehicle_boxes):
         if not path.is_file():
             return f"no {path.name}"
-    stamps: PlateStamps = read_json(files.static_plates, {})
-    if not isinstance(stamps, dict) or stamps.get("crop_mode") != "fullframe":
+    stamps = files.static_plates.read({})
+    if stamps.get("crop_mode") != "fullframe":
         return "plates not read with fullframe crops (re-run enrich)"
     if stamps.get("ocr_conf") != OCR_CONF_METHOD:
         return "confidence not re-scored (alpr-rescore)"
@@ -301,7 +293,7 @@ class _Scene:
         key = (int(read["track_id"]), int(read["snap_index"]))
         hint = self._scaled(hint_window(*key, self.fire_index, done_index=self.done_index))
         path, vehicle_box = crop_path(
-            _plate_box(read),
+            plate_box(read),
             self.vehicle_boxes.get(str(read["image"]), []),
             self.size,
             hint=hint,
@@ -316,13 +308,6 @@ class _Scene:
             "done_box": _as_list(self._scaled(self.done_index.get(key))),
             "image_size": list(self.size),
         }
-
-
-def _plate_box(read: PlateReadRow) -> list[int]:
-    """Where the plate is. :func:`_usable_reads` keeps the reads that say."""
-    box = read["det_bbox"]
-    assert box is not None
-    return [int(v) for v in box]
 
 
 def _as_list(box: IntBox | None) -> list[int] | None:
@@ -385,7 +370,7 @@ def _candidate(sample: str, read: PlateReadRow, n_agree: int, context: _TrackCon
         "ocr_text": plate,
         "ocr_conf": conf,
         "det_conf": read.get("det_conf"),
-        "det_bbox": _plate_box(read),
+        "det_bbox": plate_box(read),
         "plate_colour": read.get("plate_colour"),
         "colour_suspect": bool(read.get("colour_suspect")),
         "static_suspect": bool(read.get("static_suspect")),
@@ -453,13 +438,14 @@ def _dvsa_details(plate: str, row: DvsaRow, n_tracks: int) -> dict[str, Any]:
 
 
 def _dvsa_candidates(
-    labels: DvsaLabels, best_by_track: Mapping[int, Candidate], support: Mapping[str, int]
+    labels: Mapping[str, DvsaRow],
+    best_by_track: Mapping[int, Candidate],
+    support: Mapping[str, int],
 ) -> list[Candidate]:
     """One candidate per labelled track whose best read is the labelled
     plate. ``plate`` on each says which car it stands for."""
     out: list[Candidate] = []
-    rows = labels.get("labels") if isinstance(labels, dict) else None
-    for plate, row in (rows or {}).items():
+    for plate, row in labels.items():
         if not isinstance(row, dict) or not row.get("make"):
             continue
         plate = _plate(plate)
@@ -492,29 +478,29 @@ def session_pool(
     can be opened (the 4K snaps are gone). Call :func:`skip_reason` first."""
     files = SessionFiles(session_dir)
     session = files.label
-    cars = _car_tracks(read_json(files.data, []), latitude, longitude)
+    cars = _car_tracks(files.data.read([]), latitude, longitude)
     pool = SessionPool(session)
     for car in cars.values():
         pool.cars[car["domain"]] += 1
         if car["has_snaps"]:
             pool.cars_with_snaps[car["domain"]] += 1
 
-    reads = _usable_reads(read_json(files.alpr, []), cars)
+    reads = _usable_reads(files.alpr.read([]), cars)
     size = _snap_size(session_dir, (r["image"] for rs in reads.values() for r in rs))
     if size is None:
         return None if reads else pool
     fire_index, sub_size = load_bbox_index(session_dir)
-    cache = read_json(files.vehicle_boxes, {})
+    cache = files.vehicle_boxes.read({"params": {}, "boxes": {}})
     scene = _Scene(
         size=size,
         sub_size=sub_size,
         fire_index=fire_index,
         done_index=load_done_bbox_index(session_dir),
-        vehicle_boxes=cache.get("boxes", {}) if isinstance(cache, dict) else {},
+        vehicle_boxes=cache.get("boxes", {}),
         road_polygon_frac=road_polygon_frac,
     )
 
-    kept = kept_best_reads(read_json(files.alpr_by_track, {}))
+    kept = best_reads_by_track(files.alpr_by_track)
     best_by_track: dict[int, Candidate] = {}
     for tid, track_reads in reads.items():
         best = kept.get(tid)
@@ -532,18 +518,8 @@ def session_pool(
                 _candidate(sample, rejected, _n_agree(rejected, track_reads), context)
             )
 
-    pool.dvsa = _dvsa_candidates(read_json(files.dvsa_labels, {}), best_by_track, support)
+    pool.dvsa = _dvsa_candidates(load_dvsa_labels(files.dvsa_labels), best_by_track, support)
     return pool
-
-
-def kept_best_reads(rollup: PlateRollup) -> dict[int, BestRead]:
-    """``track_id -> best_preferred`` from a ``_alpr_by_track.json``."""
-    tracks = rollup.get("tracks", []) if isinstance(rollup, dict) else []
-    return {
-        int(t["track_id"]): t["best_preferred"]
-        for t in tracks
-        if isinstance(t, dict) and t.get("track_id") is not None and t.get("best_preferred")
-    }
 
 
 def _n_agree(read: PlateReadRow, track_reads: Sequence[PlateReadRow]) -> int:

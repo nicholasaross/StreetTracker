@@ -1,24 +1,27 @@
-"""common/fileio.py: atomic writes, and the forgiving and strict reads."""
+"""common/fileio.py: atomic writes, the forgiving and strict reads, and the
+paths that know what their file holds."""
 
 from __future__ import annotations
 
 import json
 import logging
 import os
+import pickle
 from pathlib import Path
 
 import pytest
 
 from streettracker.common import fileio
 from streettracker.common.fileio import (
+    JsonFile,
+    JsonLines,
     atomic_write_bytes,
     atomic_write_json,
     atomic_write_text,
-    iter_jsonl,
     read_json,
     require_json,
-    require_jsonl,
 )
+from streettracker.common.output import EventLog
 
 
 def test_atomic_write_text_creates_and_replaces(tmp_path: Path) -> None:
@@ -168,45 +171,45 @@ def test_read_json_returns_default_for_a_missing_file_or_a_directory(tmp_path: P
     assert read_json(tmp_path, "fallback") == "fallback"
 
 
-def test_iter_jsonl_skips_blank_lines(tmp_path: Path) -> None:
+def test_rows_skips_blank_lines(tmp_path: Path) -> None:
     p = tmp_path / "x.jsonl"
     p.write_text('{"n": 1}\n\n   \n{"n": 2}\n', encoding="utf-8")
-    assert list(iter_jsonl(p)) == [{"n": 1}, {"n": 2}]
+    assert list(JsonLines(p).rows()) == [{"n": 1}, {"n": 2}]
 
 
-def test_iter_jsonl_skips_a_torn_tail_and_logs_it(
+def test_rows_skips_a_torn_tail_and_logs_it(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     p = tmp_path / "x.jsonl"
     p.write_text('{"n": 1}\n{"n": 2}\n{"n": 3, "tra', encoding="utf-8")
     with caplog.at_level(logging.WARNING, logger="streettracker.common.fileio"):
-        rows = list(iter_jsonl(p))
+        rows = list(JsonLines(p).rows())
     assert rows == [{"n": 1}, {"n": 2}]
     assert [r.getMessage() for r in caplog.records if "torn line 3" in r.getMessage()]
 
 
-def test_iter_jsonl_reports_torn_lines_to_the_callback(tmp_path: Path) -> None:
+def test_rows_reports_torn_lines_to_the_callback(tmp_path: Path) -> None:
     p = tmp_path / "x.jsonl"
     p.write_text('{"n": 1}\nnot json\n{"n": 2}\n{"half', encoding="utf-8")
     torn: list[int] = []
-    rows = list(iter_jsonl(p, on_torn=lambda line_number, _exc: torn.append(line_number)))
+    rows = list(JsonLines(p).rows(on_torn=lambda line_number, _exc: torn.append(line_number)))
     assert rows == [{"n": 1}, {"n": 2}]
     assert torn == [2, 4]
 
 
-def test_iter_jsonl_survives_a_tail_that_is_not_utf8(tmp_path: Path) -> None:
+def test_rows_survives_a_tail_that_is_not_utf8(tmp_path: Path) -> None:
     # After a power cut the last block can hold arbitrary bytes.
     p = tmp_path / "x.jsonl"
     p.write_bytes(b'{"n": 1}\n{"n": 2}\n\xff\xfe\x00\x00\x9c garbage')
     torn: list[int] = []
-    rows = list(iter_jsonl(p, on_torn=lambda line_number, _exc: torn.append(line_number)))
+    rows = list(JsonLines(p).rows(on_torn=lambda line_number, _exc: torn.append(line_number)))
     assert rows == [{"n": 1}, {"n": 2}]
     assert torn == [3]
 
 
-def test_iter_jsonl_missing_file_raises(tmp_path: Path) -> None:
+def test_rows_missing_file_raises(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
-        list(iter_jsonl(tmp_path / "absent.jsonl"))
+        list(JsonLines(tmp_path / "absent.jsonl").rows())
 
 
 def test_require_json(tmp_path: Path) -> None:
@@ -230,19 +233,81 @@ def test_require_json_stops_at_a_missing_file_or_a_directory(tmp_path: Path) -> 
         require_json(tmp_path)
 
 
-def test_require_jsonl_gives_every_line(tmp_path: Path) -> None:
+def test_require_lines_gives_every_line(tmp_path: Path) -> None:
     p = tmp_path / "x.jsonl"
     p.write_text('{"n": 1}\n\n  {"n": 2}  \n', encoding="utf-8")
-    assert require_jsonl(p) == [{"n": 1}, {"n": 2}]
+    assert JsonLines(p).require() == [{"n": 1}, {"n": 2}]
     p.write_text("", encoding="utf-8")
-    assert require_jsonl(p) == []
+    assert JsonLines(p).require() == []
 
 
 @pytest.mark.parametrize("tail", ['{"n": 2, "tra', "\x00" * 16])
-def test_require_jsonl_stops_at_a_torn_line(tmp_path: Path, tail: str) -> None:
+def test_require_lines_stops_at_a_torn_line(tmp_path: Path, tail: str) -> None:
     p = tmp_path / "x.jsonl"
     p.write_text('{"n": 1}\n' + tail, encoding="utf-8")
     with pytest.raises(json.JSONDecodeError):
-        require_jsonl(p)
+        JsonLines(p).require()
     with pytest.raises(FileNotFoundError):
-        require_jsonl(tmp_path / "absent.jsonl")
+        JsonLines(tmp_path / "absent.jsonl").require()
+
+
+# ----------------------------------------------------------------------
+# Paths that know what their file holds. What mypy makes of the types is in
+# test_records.py.
+
+
+@pytest.mark.parametrize("kind", [JsonFile, JsonLines])
+def test_a_typed_path_is_the_path_it_was_made_of(tmp_path: Path, kind: type[Path]) -> None:
+    plain = tmp_path / "x.json"
+    path = kind(plain)
+    assert isinstance(path, Path)
+    assert path == plain
+    assert hash(path) == hash(plain)
+    assert str(path) == str(plain)
+    assert pickle.loads(pickle.dumps(path)) == path  # for another process
+    path.write_text("[1]", encoding="utf-8")
+    assert plain.read_text(encoding="utf-8") == "[1]"
+
+
+def test_a_json_file_gives_back_what_was_written(tmp_path: Path) -> None:
+    path: JsonFile[dict[str, int]] = JsonFile(tmp_path / "x.json")
+    path.write({"a": 1})
+    assert path.read_text(encoding="utf-8") == json.dumps({"a": 1}, indent=2)
+    assert path.read() == path.read({}) == path.require() == {"a": 1}
+    path.write({"a": 1}, indent=None)
+    assert path.read_text(encoding="utf-8") == '{"a": 1}'
+
+
+@pytest.mark.parametrize("content", [None, b"", b'{"a": ', b"\x00" * 64, b"\xff\xfe not utf-8"])
+def test_a_json_file_that_is_missing_or_damaged(tmp_path: Path, content: bytes | None) -> None:
+    path: JsonFile[dict[str, int]] = JsonFile(tmp_path / "x.json")
+    if content is not None:
+        path.write_bytes(content)
+    assert path.read() is None
+    assert path.read({"b": 2}) == {"b": 2}
+    with pytest.raises((OSError, ValueError)):
+        path.require()
+
+
+def test_another_kind_of_value_than_the_default_counts_as_damaged(tmp_path: Path) -> None:
+    path: JsonFile[dict[str, int]] = JsonFile(tmp_path / "x.json")
+    path.write_text("[1, 2]", encoding="utf-8")
+    assert path.read({"b": 2}) == {"b": 2}
+    assert path.read() == path.require() == [1, 2]  # nothing says what is due
+    path.write_text("{}", encoding="utf-8")
+    assert path.read({"b": 2}) == {}  # of the right kind, if empty
+
+
+def test_lines_are_written_as_the_tracker_logs_them(tmp_path: Path) -> None:
+    written = JsonLines[dict[str, int]](tmp_path / "written.jsonl")
+    logged = tmp_path / "logged.jsonl"
+    rows = [{"n": 1, "of": 2}, {"n": 2, "of": 2}]
+    log = EventLog(logged)
+    for row in rows:
+        log.append(row)
+    log.close()
+    written.write(rows)
+    assert written.read_bytes() == logged.read_bytes()
+    assert written.require() == list(written.rows()) == rows
+    written.write([])
+    assert written.read_bytes() == b""

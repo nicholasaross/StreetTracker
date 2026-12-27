@@ -54,7 +54,7 @@ from streettracker.analysis.vehicles import (
     read_cars,
 )
 from streettracker.common.filememo import FileMemo, folder_stamp
-from streettracker.common.records import ColourTrackRow, DvsaRow
+from streettracker.common.records import DvsaRow
 from streettracker.common.session_files import SessionFiles
 from streettracker.web.classify import classify_vehicle
 
@@ -360,7 +360,7 @@ def _read_session(session_dir: Path, gate: PlateGate) -> _SessionRead:
     else. That is what makes it safe to remember."""
     cars = read_cars(session_dir, gate, include_unread=False)
     tids = {visit.track_id for visit in cars.visits}
-    colours: dict[int, ColourTrackRow] = load_by_track(SessionFiles(session_dir).colour_by_track)
+    colours = load_by_track(SessionFiles(session_dir).colour_by_track)
     could_show = {read.image for read in cars.reads}
     for visit in cars.visits:
         could_show.update(_crop_names(visit.asset_prefix or "vehicle", visit.track_id))

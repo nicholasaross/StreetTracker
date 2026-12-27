@@ -64,14 +64,15 @@ from streettracker.analysis.snap_assets import (
     read_ahead,
     resolve_bbox_hint,
 )
+from streettracker.analysis.track_results import load_dvsa_labels
 from streettracker.analysis.vehicle_locator import (
     VehicleBoxCache,
     anchor_plate_bbox,
     load_alpr_reads,
     plate_anchored_box,
 )
-from streettracker.common.fileio import atomic_write_json, read_json, require_json
-from streettracker.common.records import DvsaLabels, DvsaRow
+from streettracker.common.fileio import atomic_write_json, require_json
+from streettracker.common.records import DvsaRow
 from streettracker.common.session_files import SessionFiles, existing_file
 
 __all__ = [
@@ -93,12 +94,10 @@ _CANONICAL_CLASSES = {"body_type": BODY_TYPES, "colour": COLOUR_CLASSES}
 
 
 def _load_session_labels(session_dir: Path) -> dict[str, DvsaRow]:
-    """``plate -> {make, track_ids}`` from a session's DVSA labels, or {}."""
+    """What the register says of each of a session's plates, and the tracks
+    each was read on. Empty for a session that hasn't been looked up."""
     path = existing_file(SessionFiles(session_dir).dvsa_labels)
-    if path is None:
-        return {}
-    saved: DvsaLabels = read_json(path, {})
-    return saved.get("labels", {})
+    return load_dvsa_labels(path) if path is not None else {}
 
 
 @dataclasses.dataclass(frozen=True, slots=True)

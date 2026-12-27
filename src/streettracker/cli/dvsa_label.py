@@ -58,10 +58,9 @@ from streettracker.analysis.parked import (
     ParkedDetection,
     best_unsuppressed_read,
     detect_parked,
-    load_alpr_entries,
 )
-from streettracker.common.fileio import atomic_write_json, read_json, require_json
-from streettracker.common.records import DvsaLabels, DvsaRow, PlateRollup, TrackRow
+from streettracker.common.fileio import JsonFile
+from streettracker.common.records import DvsaLabels, DvsaRow, PlateRollup
 from streettracker.common.session_files import SessionFiles
 
 logger = logging.getLogger(__name__)
@@ -169,9 +168,8 @@ class _PlateRequest:
 
 def _collect_plate_requests(
     by_track: PlateRollup,
-    gate: PlateGate | float | None = None,
+    gate: PlateGate,
     *,
-    conf_threshold: float | None = None,
     support: dict[str, int] | None = None,
     canonical_only: bool = True,
     detection: ParkedDetection | None = None,
@@ -187,11 +185,6 @@ def _collect_plate_requests(
     billing them to DVSA. Set ``False`` to recover the pre-2026-05-29
     behaviour.
     """
-    if conf_threshold is not None:
-        gate = PlateGate(conf_threshold=float(conf_threshold))
-    elif not isinstance(gate, PlateGate):
-        # A bare threshold is the plain confidence gate.
-        gate = PlateGate(conf_threshold=float(gate) if gate is not None else 0.9)
     by_plate: dict[str, _PlateRequest] = {}
     skipped_non_canonical: set[str] = set()
     for track in by_track.get("tracks", []):
@@ -255,12 +248,12 @@ def _result_to_json(res: MotLookupResult, plate_conf: float, track_ids: list[int
     }
 
 
-def _load_existing(path: Path) -> DvsaLabels:
+def _load_existing(path: JsonFile[DvsaLabels]) -> DvsaLabels:
     """Return the previous output if present, or an empty skeleton."""
     if not path.exists():
         return {"labels": {}, "unknown": [], "skipped_non_canonical": []}
     try:
-        prev: DvsaLabels = require_json(path)
+        prev = path.require()
     except json.JSONDecodeError as exc:
         logger.warning("[dvsa-label] %s is corrupt (%s) -- starting fresh.", path, exc)
         return {"labels": {}, "unknown": [], "skipped_non_canonical": []}
@@ -276,7 +269,7 @@ def _load_existing(path: Path) -> DvsaLabels:
 class _Harvest:
     """The labels file, and what this run adds to it."""
 
-    path: Path
+    path: JsonFile[DvsaLabels]
     session_label: str
     gate: PlateGate
     n_plates: int  # the distinct plates that pass the gate now
@@ -332,33 +325,33 @@ class _Harvest:
         return len(orphans)
 
     def save(self) -> None:
-        payload: DvsaLabels = {
-            "session": self.session_label,
-            "labelled_at": datetime.datetime.now(datetime.timezone.utc).isoformat(
-                timespec="seconds"
-            ),
-            "n_high_conf_plates": self.n_plates,
-            # The confidence gate this harvest's track attributions reflect.
-            "conf_threshold": self.gate.min_conf,
-            # The full plate gate (mode + settings) since 2026-10-04.
-            "plate_gate": self.gate.to_json(),
-            "n_labelled": len(self.labels),
-            "n_unknown": len(self.unknown),
-            "n_skipped_non_canonical": len(self.skipped_non_canonical),
-            "labels": self.labels,
-            "unknown": sorted(self.unknown),
-            "skipped_non_canonical": sorted(self.skipped_non_canonical),
-        }
-        atomic_write_json(self.path, payload)
+        self.path.write(
+            {
+                "session": self.session_label,
+                "labelled_at": datetime.datetime.now(datetime.timezone.utc).isoformat(
+                    timespec="seconds"
+                ),
+                "n_high_conf_plates": self.n_plates,
+                # The confidence gate this harvest's track attributions reflect.
+                "conf_threshold": self.gate.min_conf,
+                # The full plate gate (mode + settings) since 2026-10-04.
+                "plate_gate": self.gate.to_json(),
+                "n_labelled": len(self.labels),
+                "n_unknown": len(self.unknown),
+                "n_skipped_non_canonical": len(self.skipped_non_canonical),
+                "labels": self.labels,
+                "unknown": sorted(self.unknown),
+                "skipped_non_canonical": sorted(self.skipped_non_canonical),
+            }
+        )
 
 
-def _find_parked(session_dir: Path, gate: PlateGate) -> ParkedDetection | None:
+def _find_parked(files: SessionFiles, gate: PlateGate) -> ParkedDetection | None:
     """The parked cars whose plate the passing tracks read, so that it is not
     attributed (and DVSA-labelled) onto every track that drove past them.
     Needs the per-image reads + track records; ``None`` when either file is
     absent or damaged."""
-    entries = load_alpr_entries(session_dir)
-    records: list[TrackRow] | None = read_json(SessionFiles(session_dir).data)
+    entries, records = files.alpr.read([]), files.data.read([])
     if not entries or not records:
         return None
     # Every read that could be looked up must be clusterable.
@@ -455,13 +448,12 @@ def main(argv: list[str] | None = None) -> int:
     support = load_plate_support(session_dir.parent) if gate.needs_support else None
 
     cfg = DvsaConfig.from_json_file(args.config)
-    by_track: PlateRollup = require_json(files.alpr_by_track)
     requests_, skipped_non_canonical = _collect_plate_requests(
-        by_track,
+        files.alpr_by_track.require(),
         gate,
         support=support,
         canonical_only=not args.include_non_canonical,
-        detection=None if args.no_parked_suppression else _find_parked(session_dir, gate),
+        detection=None if args.no_parked_suppression else _find_parked(files, gate),
     )
     n_tracks_billed = sum(len(r.track_ids) for r in requests_)
     print(

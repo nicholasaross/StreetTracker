@@ -101,7 +101,7 @@ from streettracker.analysis.walks import (
     door_origin_for_records,
     is_own_trip,
 )
-from streettracker.common.fileio import atomic_write_json, require_json
+from streettracker.common.fileio import JsonFile
 from streettracker.common.records import PeopleSummary, PersonRow, TrackRow
 from streettracker.common.session_files import SessionFiles
 
@@ -587,7 +587,7 @@ def main(argv: list[str] | None = None) -> int:
     if not files.data.exists():
         print(f"missing {files.data}", file=sys.stderr)
         return 2
-    records: list[TrackRow] = require_json(files.data)
+    records = files.data.require()
 
     m_per_px = resolve_m_per_px(args.m_per_px, args.road_length_m)
     door_zone = DoorZone.load(args.door_zone)
@@ -603,9 +603,8 @@ def main(argv: list[str] | None = None) -> int:
         door_zone=door_zone,
     )
 
-    out_path = args.out or files.people
-    atomic_write_json(
-        out_path,
+    out_path = JsonFile(args.out) if args.out else files.people
+    out_path.write(
         {
             "session": files.label,
             "params": {
@@ -620,7 +619,7 @@ def main(argv: list[str] | None = None) -> int:
             },
             "summary": summary,
             "people": [p.to_json_dict() for p in people],
-        },
+        }
     )
     print(
         f"[people] wrote {out_path}  ({summary['n_person_tracks']} person tracks, "

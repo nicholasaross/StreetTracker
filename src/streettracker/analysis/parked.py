@@ -41,13 +41,11 @@ from __future__ import annotations
 
 import statistics
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
 from typing import Any
 
+from streettracker.analysis.alpr.base import plate_box
 from streettracker.analysis.dvsa import is_canonical_uk_plate
-from streettracker.common.fileio import read_json
 from streettracker.common.records import BestRead, PlateReadRow, TrackRow
-from streettracker.common.session_files import SessionFiles
 
 # A position cluster needs at least this many distinct MOVING host tracks
 # to count as a beacon. BotSORT occasionally splits one stationary car
@@ -107,13 +105,6 @@ class ParkedDetection:
     reads_by_track: dict[int, list[PlateReadRow]] = field(default_factory=dict)
 
 
-def load_alpr_entries(session_dir: Path) -> list[PlateReadRow]:
-    """Per-image ALPR entries (``<session>_alpr.json``), or ``[]`` when the
-    file is absent/unreadable (sessions where ``alpr-run`` never ran)."""
-    payload = read_json(SessionFiles(session_dir).alpr)
-    return payload if isinstance(payload, list) else []
-
-
 def normalize_plate(text: Any) -> str:
     return (text or "").strip().upper().replace(" ", "")
 
@@ -123,25 +114,6 @@ def _read_key(entry: PlateReadRow) -> tuple[int, int] | None:
         return (int(entry["track_id"]), int(entry["snap_index"]))
     except (KeyError, TypeError, ValueError):
         return None
-
-
-def _plate_box(read: PlateReadRow) -> list[int]:
-    """Where the plate is. Only the reads that have a place are clustered."""
-    box = read["det_bbox"]
-    assert box is not None
-    return box
-
-
-def _records_by_tid(records: Any) -> dict[int, TrackRow]:
-    """Accept ``data.json``-shaped list[dict] or a prebuilt tid->record map."""
-    if isinstance(records, dict):
-        return {int(k): v for k, v in records.items()}
-    out: dict[int, TrackRow] = {}
-    for r in records or []:
-        tid = r.get("track_id")
-        if tid is not None:
-            out[int(tid)] = r
-    return out
 
 
 def _speed(record: TrackRow | None) -> float:
@@ -181,7 +153,7 @@ def _cluster_by_place(reads: list[PlateReadRow], eps: float) -> list[_Cluster]:
     crisp parked reads define the cluster centre."""
     clusters: list[_Cluster] = []
     for e in sorted(reads, key=lambda r: -(r.get("ocr_conf") or 0.0)):
-        b = _plate_box(e)
+        b = plate_box(e)
         cx, cy = (b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0
         for c in clusters:
             if (c.cx - cx) ** 2 + (c.cy - cy) ** 2 <= eps * eps:
@@ -222,7 +194,7 @@ def _episode(
 
 def detect_parked(
     entries: list[PlateReadRow],
-    records: Any,
+    records: list[TrackRow],
     *,
     min_tracks: int = PARKED_MIN_TRACKS,
     moving_speed_min: float = PARKED_MOVING_SPEED_MIN,
@@ -232,12 +204,12 @@ def detect_parked(
 ) -> ParkedDetection:
     """Find parked-plate beacons in a session's per-image ALPR reads.
 
-    ``entries`` is the parsed ``<session>_alpr.json`` list;``records`` the
-    parsed ``<session>_data.json`` (list or tid-keyed dict) supplying each
-    host track's ``speed_px_s`` / ``time_start``. Returns the episodes plus
-    the suppression set of ``(track_id, snap_index)`` read identities.
+    ``entries`` are the rows of ``<session>_alpr.json``; ``records`` those of
+    ``<session>_data.json``, for each host track's ``speed_px_s`` and
+    ``time_start``. Returns the episodes plus the suppression set of
+    ``(track_id, snap_index)`` read identities.
     """
-    recs = _records_by_tid(records)
+    recs = {int(r["track_id"]): r for r in records}
     detection = ParkedDetection()
 
     # Candidate reads: preferred-pipeline, positioned, confident enough to
@@ -259,7 +231,7 @@ def detect_parked(
     for text, reads in by_text.items():
         if len({_read_key(e) for e in reads}) < min_tracks:
             continue  # cheap prefilter: not enough reads to involve min_tracks hosts
-        widths = [box[2] - box[0] for box in map(_plate_box, reads)]
+        widths = [box[2] - box[0] for box in map(plate_box, reads)]
         eps = max(eps_min_px, eps_plate_widths * statistics.median(widths))
         for cluster in _cluster_by_place(reads, eps):
             tracks = cluster.passing_tracks(reads)

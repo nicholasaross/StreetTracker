@@ -61,7 +61,7 @@ from streettracker.analysis.alpr.fullframe import load_road_polygon
 from streettracker.analysis.snap_assets import discover_vehicle_snaps, read_ahead
 from streettracker.analysis.vehicle_locator import SnapVehicleLocator, VehicleBoxCache
 from streettracker.common.fileio import atomic_write_text, read_json, require_json
-from streettracker.common.records import DvsaLabels, DvsaRow
+from streettracker.common.records import DvsaRow
 from streettracker.common.session_files import SessionFiles
 
 _SAMPLE_NAME_RE = re.compile(
@@ -246,8 +246,7 @@ def session_cars(
     for sess in sessions:
         path = SessionFiles(output_root / sess).dvsa_labels
         try:
-            saved: DvsaLabels = require_json(path)
-            labels = saved.get("labels") or {}
+            labels = path.require().get("labels") or {}
         except (OSError, json.JSONDecodeError) as exc:
             raise ValueError(f"{path}: no readable DVSA labels ({exc})") from exc
         for plate, row in labels.items():

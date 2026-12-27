@@ -52,7 +52,6 @@ from streettracker.analysis.alpr.audit import (
     SampleSizes,
     clean_label,
     draw_audit_set,
-    kept_best_reads,
     session_pool,
     skip_reason,
 )
@@ -60,6 +59,7 @@ from streettracker.analysis.alpr.audit_score import build_report, format_report,
 from streettracker.analysis.alpr.fullframe import load_road_polygon
 from streettracker.analysis.alpr.gate import load_plate_support, resolve_plate_gate
 from streettracker.analysis.snap_assets import image_size
+from streettracker.analysis.track_results import best_reads_by_track
 from streettracker.common.fileio import atomic_write_json, read_json
 from streettracker.common.session_files import SessionFiles
 
@@ -685,7 +685,7 @@ def rescore_cmd(args: argparse.Namespace) -> None:
     root = Path(args.output_root or manifest["output_root"])
     current: dict[tuple[str, int], Any] = {}
     for session in sorted({it["session"] for it in manifest["items"]}):
-        best = kept_best_reads(read_json(SessionFiles(root / session).alpr_by_track, {}))
+        best = best_reads_by_track(SessionFiles(root / session).alpr_by_track)
         for it in manifest["items"]:
             if it["session"] == session:
                 current[(session, int(it["track_id"]))] = best.get(int(it["track_id"]))

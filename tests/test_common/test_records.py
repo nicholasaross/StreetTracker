@@ -109,8 +109,12 @@ def test_the_checker_wants_the_files_it_is_asked_about(tmp_path: Path) -> None:
 # What mypy says, with the plugin that pyproject.toml switches on.
 
 _CODE = """
+from pathlib import Path
 from typing import Any, Final, TypeVar
+from streettracker.common import fileio
+from streettracker.common.fileio import atomic_write_json, read_json
 from streettracker.common.records import BestRead, PlateReadRow, TrackRow
+from streettracker.common.session_files import SessionFiles, existing_file
 
 NAME: Final = "ocr_txet"
 R = TypeVar("R", bound=PlateReadRow)
@@ -146,6 +150,30 @@ def types(r: PlateReadRow, plain: dict[str, Any]) -> None:
     suspect: bool = r.get("static_suspect", False)
     plain.get("anything")
     "anything" in plain
+
+
+def files(f: SessionFiles, row: PlateReadRow, plain: Path) -> None:
+    for r in f.alpr.read([]):
+        r["ocr_txet"]  # wrong
+        r["ocr_text"]
+    f.alpr.read().append(row)  # wrong: None without a default
+    f.alpr.read({})  # wrong: a list is due
+    f.alpr.require().get("ocr_text")  # wrong: a list has no fields
+    names: list[TrackRow] = f.alpr.read([])  # wrong: other rows
+    track: TrackRow = next(f.events.rows())
+    if (found := existing_file(f.data)) is not None:
+        found.require()[0]["trakc_id"]  # wrong
+    f.alpr.write([row])
+    f.alpr.write([track])  # wrong: other rows
+    f.dvsa_labels.write({"labels": {}, "unknwon": []})  # wrong
+    f.events.write([row])  # wrong: other rows
+    read_json(f.alpr, [])  # wrong: past its type
+    fileio.require_json(f.events)  # wrong: past its type
+    atomic_write_json(f.alpr, "anything")  # wrong: past its type
+    atomic_write_json(path=f.alpr, obj="anything")  # wrong: past its type
+    fileio.atomic_write_text(f.data, "anything")  # wrong: past its type
+    read_json(plain, {})
+    atomic_write_json(plain, "anything")
 """
 
 

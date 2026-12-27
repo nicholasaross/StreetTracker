@@ -28,7 +28,6 @@ from streettracker.analysis.alpr.base import resolve_plate_conf_threshold
 from streettracker.analysis.alpr.fullframe import load_road_polygon
 from streettracker.analysis.alpr.gate import load_plate_support, resolve_plate_gate
 from streettracker.analysis.dvsa import DvsaConfig
-from streettracker.analysis.parked import load_alpr_entries
 from streettracker.analysis.snap_assets import (
     load_bbox_index,
     load_done_bbox_index,
@@ -165,7 +164,7 @@ def _contents(*paths: Path) -> dict[str, bytes]:
 
 
 def test_the_undamaged_session_has_something_to_lose(session: Path) -> None:
-    assert [r["ocr_text"] for r in load_alpr_entries(session)] == [PLATE]
+    assert [r["ocr_text"] for r in SessionFiles(session).alpr.read([])] == [PLATE]
     assert [r["ocr_text"] for r in load_alpr_reads(session)[(1, 1)]] == [PLATE]
     assert load_bbox_index(session) == ({(1, 1): (10, 20, 110, 80)}, (896, 512))
     assert load_done_bbox_index(session) == {(1, 1): (30, 20, 130, 80)}
@@ -176,7 +175,7 @@ def test_the_undamaged_session_has_something_to_lose(session: Path) -> None:
 @damaged
 def test_plate_reads_are_optional(session: Path, left: bytes | None) -> None:
     _leave(SessionFiles(session).alpr, left)
-    assert load_alpr_entries(session) == []
+    assert SessionFiles(session).alpr.read([]) == []
     assert load_alpr_reads(session) == {}
 
 

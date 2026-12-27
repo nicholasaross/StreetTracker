@@ -40,14 +40,13 @@ from streettracker.analysis.snap_assets import (
     snap_rate,
     took_no_vehicle_snaps,
 )
-from streettracker.common.fileio import atomic_write_text, read_json, require_json
+from streettracker.common.fileio import require_json
 from streettracker.common.records import (
     BestRead,
     PlateReadRow,
     PlateRollup,
     PlateStamps,
     TrackReads,
-    TrackRow,
 )
 from streettracker.common.recover import needs_recovery, not_finalised_reason
 from streettracker.common.session_files import SessionFiles
@@ -257,9 +256,9 @@ def main(argv: list[str] | None = None) -> int:
     if not args.no_colour_check:
         _mark_other_cars_plates(reads, session_dir)
 
-    atomic_write_text(files.alpr, json.dumps(reads, indent=2))
+    files.alpr.write(reads)
     print(f"[alpr] wrote {files.alpr}")
-    atomic_write_text(files.alpr_by_track, json.dumps(_rollup_by_track(reads), indent=2))
+    files.alpr_by_track.write(_rollup_by_track(reads))
     print(f"[alpr] wrote {files.alpr_by_track}")
     _report_unreadable(reads)
     return 0
@@ -374,22 +373,18 @@ def _mark_static_plates(
         reads, {**boxes.asked, **boxes.landed}, boxes.sub_size, _first_snap_size(snaps)
     )
     n_suspect = mark_static_suspects(reads, spots, consistent)
-    atomic_write_text(
-        files.static_plates,
-        json.dumps(
-            {
-                # Provenance stamp: which crop path produced this
-                # session's ALPR results. The control panel reads it
-                # to badge sessions as re-enriched (fullframe) vs
-                # needing a re-run -- see control.local_sessions.session_info.
-                "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                "crop_mode": crop_mode,
-                "ocr_conf": OCR_CONF_METHOD,
-                "spots": spots,
-                "n_suspect_reads": n_suspect,
-            },
-            indent=2,
-        ),
+    files.static_plates.write(
+        {
+            # Provenance stamp: which crop path produced this
+            # session's ALPR results. The control panel reads it
+            # to badge sessions as re-enriched (fullframe) vs
+            # needing a re-run -- see control.local_sessions.session_info.
+            "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "crop_mode": crop_mode,
+            "ocr_conf": OCR_CONF_METHOD,
+            "spots": spots,
+            "n_suspect_reads": n_suspect,
+        }
     )
     print(
         f"[alpr] static-plate filter: {len(spots)} static spot(s), "
@@ -551,9 +546,8 @@ def _build_pipeline(args: argparse.Namespace) -> PipelineRunner:
 def _direction_by_track(session_dir: Path) -> dict[int, str]:
     """``track_id -> direction`` from the session's ``data.json`` (empty
     when it's missing, which leaves every read unflagged)."""
-    records: list[TrackRow] | None = read_json(SessionFiles(session_dir).data)
     out: dict[int, str] = {}
-    for r in records if isinstance(records, list) else []:
+    for r in SessionFiles(session_dir).data.read([]):
         try:
             out[int(r["track_id"])] = str(r.get("direction") or "")
         except (AttributeError, KeyError, TypeError, ValueError):  # AttributeError: not an object
@@ -564,9 +558,7 @@ def _direction_by_track(session_dir: Path) -> dict[int, str]:
 def _stamp(session_dir: Path, stamps: PlateStamps) -> None:
     """Merge provenance stamps into ``<session>_static_plates.json``."""
     path = SessionFiles(session_dir).static_plates
-    data: PlateStamps | None = read_json(path)
-    data = {**(data if isinstance(data, dict) else {}), **stamps}
-    atomic_write_text(path, json.dumps(data, indent=2))
+    path.write({**path.read({}), **stamps})
 
 
 def _rollup_by_track(records: list[PlateReadRow]) -> PlateRollup:

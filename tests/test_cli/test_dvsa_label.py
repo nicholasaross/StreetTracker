@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 import pytest
 
+from streettracker.analysis.alpr.gate import PlateGate
 from streettracker.analysis.dvsa import MotLookupResult
 from streettracker.cli import dvsa_label
 from streettracker.control.progress import estimate_eta, make_parser
@@ -83,7 +84,7 @@ def test_collect_plate_requests_groups_split_tracks() -> None:
             },
         ]
     }
-    reqs, skipped = dvsa_label._collect_plate_requests(by_track, conf_threshold=0.9)
+    reqs, skipped = dvsa_label._collect_plate_requests(by_track, PlateGate())
     by_plate = {r.plate: r for r in reqs}
     assert set(by_plate) == {"AE13SJX", "LD22BMG"}
     # Two tracks collapsed onto AE13SJX; highest conf preserved.
@@ -119,7 +120,7 @@ def test_collect_plate_requests_drops_below_threshold() -> None:
             },
         ]
     }
-    reqs, skipped = dvsa_label._collect_plate_requests(by_track, conf_threshold=0.9)
+    reqs, skipped = dvsa_label._collect_plate_requests(by_track, PlateGate())
     assert [r.plate for r in reqs] == ["LD22BMG"]
     assert skipped == []
 
@@ -152,7 +153,7 @@ def test_collect_plate_requests_normalises_plate_string() -> None:
             },
         ]
     }
-    reqs, skipped = dvsa_label._collect_plate_requests(by_track, conf_threshold=0.9)
+    reqs, skipped = dvsa_label._collect_plate_requests(by_track, PlateGate())
     assert len(reqs) == 1
     assert reqs[0].plate == "AE13SJX"
     assert sorted(reqs[0].track_ids) == [1, 2]
@@ -205,7 +206,7 @@ def test_collect_plate_requests_skips_non_canonical_by_default() -> None:
             },
         ]
     }
-    reqs, skipped = dvsa_label._collect_plate_requests(by_track, conf_threshold=0.9)
+    reqs, skipped = dvsa_label._collect_plate_requests(by_track, PlateGate())
     assert [r.plate for r in reqs] == ["AE13SJX"]
     assert skipped == ["1157WHT", "123889"]
 
@@ -228,9 +229,7 @@ def test_collect_plate_requests_include_non_canonical_keeps_everything() -> None
             },
         ]
     }
-    reqs, skipped = dvsa_label._collect_plate_requests(
-        by_track, conf_threshold=0.9, canonical_only=False
-    )
+    reqs, skipped = dvsa_label._collect_plate_requests(by_track, PlateGate(), canonical_only=False)
     assert [r.plate for r in reqs] == ["123889"]
     assert skipped == []
 
@@ -253,7 +252,7 @@ def test_collect_plate_requests_accepts_prefix_format() -> None:
             },
         ]
     }
-    reqs, skipped = dvsa_label._collect_plate_requests(by_track, conf_threshold=0.9)
+    reqs, skipped = dvsa_label._collect_plate_requests(by_track, PlateGate())
     assert [r.plate for r in reqs] == ["X123ABC"]
     assert skipped == []
 
@@ -276,7 +275,7 @@ def test_collect_plate_requests_accepts_suffix_format() -> None:
             },
         ]
     }
-    reqs, skipped = dvsa_label._collect_plate_requests(by_track, conf_threshold=0.9)
+    reqs, skipped = dvsa_label._collect_plate_requests(by_track, PlateGate())
     assert [r.plate for r in reqs] == ["ABC123X"]
     assert skipped == []
 
@@ -875,7 +874,7 @@ def test_collect_plate_requests_parked_suppression() -> None:
     )
 
     requests_, skipped = dvsa_label._collect_plate_requests(
-        by_track, 0.9, canonical_only=True, detection=detection
+        by_track, PlateGate(), canonical_only=True, detection=detection
     )
 
     by_plate = {r.plate: r for r in requests_}
@@ -942,7 +941,6 @@ def test_main_clears_track_ids_on_orphaned_labelled_plates(tmp_path: Path) -> No
 def test_collect_plate_requests_combined_gate() -> None:
     """The combined gate keeps a read at >= 0.8 that another snap agrees with
     or that >= 2 tracks share, and drops a lone read however confident."""
-    from streettracker.analysis.alpr.gate import PlateGate
 
     def best(tid: int, plate: str, conf: float, n_agree: int) -> dict:
         return {

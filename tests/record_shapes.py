@@ -1,38 +1,40 @@
-"""Does a session file hold what ``common.records`` says it does?
+"""Does a session file hold what ``SessionFiles`` says it does?
 
 mypy trusts the types, and nothing checks them when the code runs. This does,
-for the tests, on files that the commands really wrote."""
+for the tests, on files that the commands really wrote. It can also check every
+session on this PC, which is the thing to do after a change to
+``common/records.py``. It only reads, and names fields, never what is in them::
+
+    uv run python -m tests.record_shapes output
+"""
 
 from __future__ import annotations
 
-import json
+import sys
 import types
 import typing
 from collections.abc import Iterator
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from streettracker.common import records
+from streettracker.common.fileio import JsonLines
 from streettracker.common.session_files import SessionFiles
 
-#: The type of each file that has one, by its name in ``SessionFiles``.
-FILE_TYPES: dict[str, Any] = {
-    "data": list[records.TrackRow],
-    "meta": records.MetaRow,
-    "alpr": list[records.PlateReadRow],
-    "alpr_by_track": records.PlateRollup,
-    "static_plates": records.PlateStamps,
-    "dvsa_labels": records.DvsaLabels,
-    "makemodel": list[records.MakeSnapRow],
-    "makemodel_by_track": list[records.MakeTrackRow],
-    "bodytype": list[records.BodyTypeSnapRow],
-    "bodytype_by_track": list[records.BodyTypeTrackRow],
-    "colour": list[records.ColourSnapRow],
-    "colour_by_track": list[records.ColourTrackRow],
-    "people": records.PeopleFile,
-    "events": list[records.TrackRow],
-    "trajectories": list[records.TrajectoryRow],
-}
+
+def _file_types() -> dict[str, Any]:
+    """The type of each file, by its name in ``SessionFiles``. For a JSON-lines
+    file it is that of the list of its rows."""
+    found: dict[str, Any] = {}
+    for name, value in vars(SessionFiles).items():
+        if isinstance(value, property):
+            path = typing.get_type_hints(value.fget)["return"]
+            for holds in typing.get_args(path):  # none for the label and the page
+                found[name] = list[holds] if typing.get_origin(path) is JsonLines else holds
+    return found
+
+
+FILE_TYPES = _file_types()
 
 _HINTS: dict[Any, dict[str, Any]] = {}
 
@@ -93,21 +95,28 @@ def file_mismatches(session_dir: Path, *names: str) -> set[str]:
     """What is wrong in the session's files ``names``, or in all it has."""
     found: set[str] = set()
     for name in names or FILE_TYPES:
-        expected = FILE_TYPES[name]
-        path: Path = getattr(SessionFiles(session_dir), name)
-        if not names and not path.is_file():
-            continue
-        text = path.read_text(encoding="utf-8")
-        if path.suffix == ".jsonl":
-            value: Any = [json.loads(line) for line in text.splitlines()]
-        else:
-            value = json.loads(text)
-            if name in ("makemodel_by_track", "bodytype_by_track", "colour_by_track"):
-                value = value["tracks"]  # beside the guard's stamp, which no type covers
-        found.update(mismatches(value, expected, name))
+        path = getattr(SessionFiles(session_dir), name)
+        if names or path.is_file():
+            found.update(mismatches(path.require(), FILE_TYPES[name], name))
     return found
 
 
 def assert_files_fit(session_dir: Path, *names: str) -> None:
     """The session has the files ``names``, and they fit their types."""
     assert file_mismatches(session_dir, *names) == set()
+
+
+def main(output_root: Path) -> int:
+    sessions = sorted(d for d in output_root.glob("session_*") if d.is_dir())
+    with ProcessPoolExecutor() as pool:
+        found = dict(zip(sessions, pool.map(file_mismatches, sessions), strict=True))
+    for session_dir, wrong in found.items():
+        for line in sorted(wrong):
+            print(f"{session_dir.name}: {line}")
+    n_wrong = sum(map(bool, found.values()))
+    print(f"{len(sessions) - n_wrong} of {len(sessions)} sessions fit the types")
+    return 1 if n_wrong or not sessions else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(Path(sys.argv[1])))

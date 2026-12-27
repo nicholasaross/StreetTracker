@@ -29,12 +29,12 @@ import html
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, TypeVar, cast
 
-from streettracker.common.fileio import atomic_write_json, iter_jsonl
+from streettracker.common.fileio import JsonLines
 from streettracker.common.hourly import build_hourly_rollup
 from streettracker.common.output import format_wall
-from streettracker.common.records import IRPeriodRow, MetaRow, TrackRow
+from streettracker.common.records import IREventRow, IRPeriodRow, MetaRow
 from streettracker.common.session_files import SessionFiles
 
 __all__ = [
@@ -51,6 +51,8 @@ __all__ = [
 # HTML-escaped.
 _META_DIV_RE = re.compile(r'<div class="meta">(.*?)</div>', re.S)
 _META_SEP = " · "
+
+T = TypeVar("T")
 
 
 @dataclass(slots=True)
@@ -129,7 +131,7 @@ def meta_from_summary_html(text: str) -> MetaRow | None:
 
 
 def ir_periods_from_events(
-    events: list[dict[str, Any]], *, close_at_unix: float | None
+    events: list[IREventRow], *, close_at_unix: float | None
 ) -> list[IRPeriodRow]:
     """Pair ``_ir_events.jsonl`` start/end lines into ``IRPeriod`` dicts.
 
@@ -163,12 +165,12 @@ def ir_periods_from_events(
     return periods
 
 
-def _read_jsonl(path: Path) -> list[Any]:
-    """Raw dict per line, skipping blank and torn lines (the crash can tear
+def _whole_rows(path: JsonLines[T]) -> list[T]:
+    """The record on each line, without the torn lines (the crash can tear
     the last one)."""
     if not path.is_file():
         return []
-    rows = iter_jsonl(path, on_torn=lambda _line_number, _exc: None)
+    rows = path.rows(on_torn=lambda _line_number, _exc: None)
     return [row for row in rows if isinstance(row, dict)]
 
 
@@ -202,7 +204,7 @@ def recover_session(session_dir: Path) -> RecoveryResult:
     if not files.events.is_file():
         raise FileNotFoundError(f"no {files.events.name} in {session_dir}")
 
-    records: list[TrackRow] = _read_jsonl(files.events)
+    records = _whole_rows(files.events)
     ends = [r["time_end_unix"] for r in records if isinstance(r.get("time_end_unix"), (int, float))]
     last_end = max(ends) if ends else None
 
@@ -228,7 +230,7 @@ def recover_session(session_dir: Path) -> RecoveryResult:
         }
         meta_source = "label"
 
-    ir_events = _read_jsonl(files.ir_events)
+    ir_events = _whole_rows(files.ir_events)
     if ir_events:
         # The open period (if any) ends at the last sign of life.
         alive = [float(e["unix"]) for e in ir_events if isinstance(e.get("unix"), (int, float))]
@@ -251,12 +253,12 @@ def recover_session(session_dir: Path) -> RecoveryResult:
 
     written: list[Path] = []
     if not files.hourly.exists():
-        atomic_write_json(files.hourly, build_hourly_rollup(list(records), meta["ir_periods"]))
+        files.hourly.write(build_hourly_rollup(list(records), meta["ir_periods"]))
         written.append(files.hourly)
     if not files.meta.exists():
-        atomic_write_json(files.meta, meta)
+        files.meta.write(meta)
         written.append(files.meta)
-    atomic_write_json(files.data, records)
+    files.data.write(records)
     written.append(files.data)
 
     frame_size = meta.get("frame_size")
