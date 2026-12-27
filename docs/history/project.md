@@ -1233,8 +1233,11 @@ someone in 97, 97 and 77 %.
 | the old and the new code, each in a live session with a stand-in camera that is slow for one picture in eight and fails for one in twenty | six stretches of 40 s of recorded traffic, stopped in the middle of it | the old code asked for 187 pictures, 4 of them after the last sighting, and left 12 out of the records. The new code asked for 179 and left none out, and its records list 168 pictures against 160 |
 | the tests, with the new code broken in 12 ways | | each one caught |
 
-**Not on the Orin yet.** It needs a `git pull` there and a roll. `camera.json` stays as it is, and nothing on
-the PC runs this code.
+**Live on the Orin since the same morning**, as `2967dbc`, from the panel roll at 08:48 GMT, in
+`session_20261227_084838`. `camera.json` stayed as it was, and nothing on the PC runs this code. Its first cars
+have all their pictures in their records, and none was asked for after the last sighting. It takes about 40 cars
+to be sure, since the fault showed on one car in nine. To go back, `git checkout f888e37` on the Orin and
+restart.
 
 ## The PC's scheduled tasks and CI's versions, kept in the repo (2026-12-27)
 
@@ -1289,13 +1292,19 @@ the gallery's tests use.
 | CI's two package lists, resolved for its Linux machine | every version is the lock's |
 | the tests, with the code broken in 29 ways | each one caught |
 
-**Not on the PC yet.** The old launchers still run there. The change needs the panel to be idle:
+**Live on the PC since the same morning**, 08:45 GMT. Under the real Task Scheduler it does what the tests
+showed:
 
-1. Export both tasks with `schtasks /Query /TN <name> /XML`, to have a way back.
-2. Stop them, and end each site's `cmd.exe` with everything under it (`taskkill /PID <id> /T /F`). This is the
-   last time that a stopped task leaves its site running.
-3. `git pull`, `uv run --no-sync streettracker autostart`, and start both tasks.
-4. Check that both sites answer, that `autostart --check` finds nothing, and that stopping a task frees its port.
+| What ran | Result |
+| --- | --- |
+| both tasks, started three times | the panel answers after 4 s, the showcase after 31 to 35 s, as before. No window opens, and the logs hold what the sites printed |
+| `Stop-ScheduledTask` on each | within 2 s its 7 processes are gone and its port is free |
+| `Stop-ScheduledTask <name>; Start-ScheduledTask <name>`, the line for a restart | both sites come back |
+| every page and answer of the two sites (9,401), before and after | the same, but for the panel's training page, which is different at every load |
+| the panel's **roll**, its first job under the new launcher | the Orin's tracker restarted and the closed session was pulled |
 
-To go back, register the exported files with `schtasks /Create /TN <name> /XML <file> /F`. The old scripts are
-still in `.claude/`.
+The start at logon is the one thing still to be seen, at the PC's next restart. The trigger is the one the tasks
+had before.
+
+To go back, stop each task, register its old definition and start it. The two definitions are on the PC, in
+`runs/backups/scheduled_tasks_2026-12-27/`, with the steps. The scripts that they start are still in `.claude/`.

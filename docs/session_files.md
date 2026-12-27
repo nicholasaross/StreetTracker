@@ -35,7 +35,7 @@ lists its own in `main_snaps`. The tile and the HQ crop have no number: the seco
 track's replace the first's.
 
 **In older sessions, some 4K snaps were asked for after the track was last seen**
-(before the code of 2026-12-27). Few of them are of use: 0.5 % of the cars' gave a
+(before `session_20261227_084838`). Few of them are of use: 0.5 % of the cars' gave a
 usable plate, against 8.4 % of the snaps asked for in view. In a record, such a
 snap has a `main_snap_fire_unix` later than `time_end_unix` (7.6 % of the cars',
 2.5 % of the people's). Others landed after the record was written, so they are on
